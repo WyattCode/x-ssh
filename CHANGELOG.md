@@ -4,8 +4,25 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+## [0.8.3] - 2026-11-27
+
 ### Fixed
 - 标签栏的「+」(和新建标签快捷键)打开的面板里,选一台已经连着的主机现在会新开一个标签页;原来只会跳到已有的那个,同一台主机开不了第二个。Ctrl+K 仍是“跳到已开的会话”。
+- **带口令生成密钥 100% 失败(ssh2@1.17 要求显式 cipher,根治)**:ssh2@1.17.0 的 `convertKeys` 在
+  `opts.passphrase` 非空而 `opts.cipher` 未给时直接抛 `Missing cipher name`(lib/keygen.js:380-381),
+  而 `KeyManager.generate` 从不传 cipher——UI 密钥生成弹窗里凡是填了口令的生成必失败。0.8.3 在主进程侧
+  `buildKeygenOptions` 给口令路径固定配对 `aes256-gcm@openssh.com`:AEAD(AES-256-GCM)认证加密,是
+  ssh2 的 CIPHER_INFO 表里既被 keygen 的 AEAD 序列化路径正确实现、又被它的 `parseKey` 与系统 `ssh-keygen`
+  双向读通的现代算法(实测 OpenSSH_10.5 可读;OpenSSH 自家默认的 chacha20-poly1305@openssh.com 反而
+  因 CIPHER_INFO ivLen=0 让 Node createCipheriv 抛 Invalid initialization vector,ssh2@1.17 根本生不成)。
+  无口令路径不带 passphrase/cipher,行为逐字段不变。
+- **RSA/ECDSA 不填位数直接 TypeError(补安全默认 + 非法位数可读拒绝)**:ssh2@1.17.0 的 `makeArgs` 对
+  rsa/ecdsa 强制要求整数 `bits`(keygen.js:34/43 抛 TypeError),而 UI 生成弹窗根本不传位数——选 RSA/ECDSA
+  必崩;且 ssh2 自身照收 RSA 1024(只挡 <=0/>16384),弱位数能悄悄落盘。0.8.3 在主进程侧补默认:
+  RSA 3072(= `ssh-keygen -t rsa` 自 OpenSSH 7.0 起的默认,~128-bit 安全)、ECDSA 256(= P-256,
+  `ssh-keygen -t ecdsa` 默认且服务器兼容面最广;ssh2 仅认 256/384/521);非整数、RSA <2048(NIST SP
+  800-57 下限)或 >16384(ssh2 上限)、ECDSA 非曲线位数,一律抛稳定机器码 `invalid-bits`(`cause` 带
+  具体原因,IPC 侧映射 `KeyErrorCode`),不再把 ssh2 原始 TypeError 泄到上层。
 
 ## [0.8.2] - 2026-11-26
 

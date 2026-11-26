@@ -25,7 +25,7 @@ const execFileAsync = promisify(execFile)
 export interface Ssh2Keygen {
   generateKeyPair(
     type: 'rsa' | 'ecdsa' | 'ed25519',
-    options: { bits?: number; passphrase?: string; comment: string }
+    options: { bits?: number; passphrase?: string; cipher?: string; comment: string }
   ): Promise<{ private: string; public: string }>
   parseKey(
     key: string,
@@ -51,6 +51,120 @@ const defaultSsh2Keygen: Ssh2Keygen = {
  * broken, and we must fail loudly instead of looping forever.
  */
 export const MAX_KEYGEN_VERIFY_ATTEMPTS = 64
+
+/**
+ * Cipher used for passphrase-encrypted keys in the OpenSSH "new" format.
+ *
+ * ssh2@1.17.0 no longer picks one for you: `convertKeys()` throws
+ * `Error('Missing cipher name')` whenever `opts.passphrase` is set and
+ * `opts.cipher` is undefined (ssh2/lib/keygen.js:380-381), so a passphrase
+ * request that does not name a cipher fails 100%. The name must be a key of
+ * ssh2's CIPHER_INFO table (keygen.js:20,258).
+ *
+ * Chosen: `aes256-gcm@openssh.com` because
+ *  - it is AEAD (AES-256-GCM): authenticated at rest — tampering is detected
+ *    on decrypt, and there is no padding oracle / ciphertext-stitching
+ *    surface, unlike the CBC rows and (unauthenticated) CTR rows;
+ *  - ssh2's keygen actually implements the AEAD serialization path for it
+ *    (its CIPHER_INFO row supplies keyLen 32 / ivLen 12 / authLen 16 to the
+ *    createCipheriv + getAuthTag branch in keygen.js:483-493). Note the
+ *    counter-intuitive part of the selection: OpenSSH's *own* default for
+ *    new-format keys, `chacha20-poly1305@openssh.com`, cannot be produced
+ *    by ssh2@1.17.0 keygen at all — CIPHER_INFO gives it ivLen 0 and Node's
+ *    createCipheriv rejects the empty IV ('Invalid initialization vector',
+ *    probed live);
+ *  - both readers in this app agree on it: ssh2's `parseKey(private,
+ *    passphrase)` decrypts it (used by the round-trip check and by ssh2
+ *    connections), and the system `ssh-keygen` reads the resulting file
+ *    (`-y -P … -f`, probed against OpenSSH_10.5p1). OpenSSH ≥ 6.5 knows
+ *    this cipher name for private keys, so keys stay usable with OpenSSH.
+ *
+ * Probe (ssh2@1.17.0, this repo's node_modules): gcm/ctr/cbc all round-trip
+ * through both readers; AES-256-GCM is the strongest of that set. If a
+ * future ssh2 ever drops the gcm row, `aes256-ctr` is the known-good
+ * fallback (matches ssh-keygen's own default serialization cipher).
+ */
+export const KEYGEN_PASSPHRASE_CIPHER = 'aes256-gcm@openssh.com'
+
+/**
+ * Default RSA modulus size when the caller supplies none. ssh2@1.17.0 makes
+ * bits mandatory for RSA — `makeArgs()` throws `TypeError('RSA bits must be
+ * an integer')` on undefined (keygen.js:34-35) — and the key-generation UI
+ * sends no bits field, so without a default here every RSA request dies.
+ * 3072 is `ssh-keygen -t rsa`'s own default since OpenSSH 7.0 (~128-bit
+ * security), so in-app and CLI keys are equivalent.
+ */
+export const DEFAULT_RSA_BITS = 3072
+/** ssh2 happily generates RSA 1024 (only rejects <=0 / >16384, probed). The
+ *  guard has to be ours: NIST SP 800-57 disallows <2048-bit RSA. */
+export const MIN_RSA_BITS = 2048
+/** Hard ceiling from ssh2 keygen.js:36-37 (RangeError beyond it); rejecting
+ *  here turns that raw RangeError into our readable 'invalid-bits' marker. */
+export const MAX_RSA_BITS = 16384
+/** Default ECDSA curve when bits are omitted. ssh2 accepts exactly
+ *  256/384/521 (prime256v1/secp384r1/secp521r1, keygen.js:46-60). 256 = P-256
+ *  = `ssh-keygen -t ecdsa`'s default, ~128-bit security, and the curve with
+ *  the widest server support (old OpenSSH builds cap out below P-521). */
+export const DEFAULT_ECDSA_BITS = 256
+/** The only bit values ssh2 maps to curves (keygen.js:46-57). */
+export const ECDSA_ALLOWED_BITS: readonly number[] = [256, 384, 521]
+
+/** Stable marker for bad keygen parameters; details ride in `cause`. */
+function invalidBits(detail: string): Error {
+  return Object.assign(new Error('invalid-bits'), { cause: new Error(detail) })
+}
+
+/**
+ * Normalize caller input into safe ssh2 keygen options, in the main process,
+ * before ssh2 ever sees them. Two ssh2@1.17.0 contracts get satisfied here:
+ *  - bits are mandatory for rsa/ecdsa (raw TypeErrors otherwise, see
+ *    DEFAULT_RSA_BITS / DEFAULT_ECDSA_BITS) → fill the default when omitted;
+ *  - a passphrase is rejected without a cipher name (see
+ *    KEYGEN_PASSPHRASE_CIPHER) → always pair them. No passphrase → neither
+ *  key is added, keeping the pre-existing unencrypted behavior byte-identical.
+ * Ed25519 ignores `bits` (its key size is fixed) — same as before.
+ * Invalid bits (non-integer, out of range) throw the stable 'invalid-bits'
+ * marker with a human-readable cause instead of crashing inside ssh2.
+ */
+export function buildKeygenOptions(
+  type: 'rsa' | 'ecdsa' | 'ed25519',
+  opts: { bits?: unknown; passphrase?: string },
+  comment: string
+): { bits?: number; passphrase?: string; cipher?: string; comment: string } {
+  const out: { bits?: number; passphrase?: string; cipher?: string; comment: string } = { comment }
+  if (type === 'rsa') {
+    if (opts.bits === undefined || opts.bits === null) {
+      out.bits = DEFAULT_RSA_BITS
+    } else if (typeof opts.bits !== 'number' || !Number.isInteger(opts.bits)) {
+      throw invalidBits(`RSA bits must be a whole number, got ${JSON.stringify(opts.bits) ?? 'undefined'}`)
+    } else if (opts.bits < MIN_RSA_BITS || opts.bits > MAX_RSA_BITS) {
+      throw invalidBits(
+        `RSA bits must be between ${MIN_RSA_BITS} and ${MAX_RSA_BITS}, got ${opts.bits}`
+      )
+    } else {
+      out.bits = opts.bits
+    }
+  } else if (type === 'ecdsa') {
+    if (opts.bits === undefined || opts.bits === null) {
+      out.bits = DEFAULT_ECDSA_BITS
+    } else if (typeof opts.bits !== 'number' || !Number.isInteger(opts.bits)) {
+      throw invalidBits(
+        `ECDSA bits must be a whole number (${ECDSA_ALLOWED_BITS.join('/')}), got ${JSON.stringify(opts.bits) ?? 'undefined'}`
+      )
+    } else if (!ECDSA_ALLOWED_BITS.includes(opts.bits)) {
+      throw invalidBits(`ECDSA bits must be one of ${ECDSA_ALLOWED_BITS.join('/')}, got ${opts.bits}`)
+    } else {
+      out.bits = opts.bits
+    }
+  }
+  // Truthiness mirrors the previous behavior (`opts.passphrase ? …`): an
+  // empty string meant "no passphrase" then and still does.
+  if (opts.passphrase) {
+    out.passphrase = opts.passphrase
+    out.cipher = KEYGEN_PASSPHRASE_CIPHER
+  }
+  return out
+}
 
 /**
  * Round-trip check for a freshly generated pair:
@@ -276,7 +390,9 @@ export class KeyManager {
   }
 
   /** Generates a new key pair. `type` is the algorithm (default ed25519); a
-   *  non-empty passphrase leaves the private key encrypted on disk. */
+   *  non-empty passphrase leaves the private key encrypted on disk (with
+   *  KEYGEN_PASSPHRASE_CIPHER). Omitted `bits` fall back to the per-type
+   *  defaults (RSA 3072, ECDSA P-256); invalid bits reject with 'invalid-bits'. */
   async generate(opts: { name: string; type?: string; passphrase?: string; bits?: number }): Promise<ManagedKey> {
     const dir = await this.ensureDir()
     await this.readLabels()
@@ -292,17 +408,19 @@ export class KeyManager {
     // on Windows) exposes it to other local users — defeating the very
     // protection the passphrase is for.
     //
+    // Parameters are normalized here, in the main process: ssh2@1.17.0 throws
+    // raw TypeErrors for missing rsa/ecdsa bits and 'Missing cipher name' for
+    // a passphrase without a cipher — none of which the renderer can
+    // translate. buildKeygenOptions supplies the per-type defaults and the
+    // passphrase cipher, and turns bad bits into the stable 'invalid-bits'
+    // marker before any ssh2 call happens.
+    const keygenOptions = buildKeygenOptions(type, opts, `x-ssh-${id}`)
     // Every candidate must survive a parseKey/getPublicSSH round-trip before it
     // is written out (see keyPairRoundTrips): ssh2@1.17.0's keygen serializes
     // ~1/256 of ed25519 keys with a truncated public blob, and one bad key in
     // the user's library is permanent until they notice. Regenerating gets a
     // fresh random key, which fixes the random bug; a hard cap turns a
     // systematic failure into a loud one — never a silently-degraded write.
-    const keygenOptions = {
-      ...(opts.bits && type === 'rsa' ? { bits: opts.bits } : {}),
-      ...(opts.passphrase ? { passphrase: opts.passphrase } : {}),
-      comment: `x-ssh-${id}`
-    }
     let pair: { private: string; public: string } | null = null
     let lastVerifyFailure = '(never reached verify)'
     for (let attempt = 1; attempt <= MAX_KEYGEN_VERIFY_ATTEMPTS && pair === null; attempt++) {

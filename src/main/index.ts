@@ -2955,7 +2955,7 @@ function registerIpc(): void {
    *  anything else keeps the friendly message. */
   function keyFail(e: unknown): { ok: false; code?: KeyErrorCode; error?: string } {
     const msg = (e as Error)?.message ?? ''
-    if (msg === 'invalid-key' || msg === 'bad-id' || msg === 'labels-corrupt') return { ok: false, code: msg }
+    if (msg === 'invalid-key' || msg === 'bad-id' || msg === 'labels-corrupt' || msg === 'invalid-bits') return { ok: false, code: msg }
     return { ok: false, error: friendlyError(msg) }
   }
   handle(IPC.keysList, () => keyManager.list())
