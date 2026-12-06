@@ -439,7 +439,7 @@ struct RootView: View {
         let action: () -> Void
     }
 
-    /// 竖条里现在该有哪些按钮:只有会话按钮(快捷键 / 键盘 / 粘贴 / 断开),抽屉收起时多一颗「回主机列表」;没会话就没有竖条。
+    /// 竖条里现在该有哪些按钮:只有会话按钮(快捷键 / 键盘 / 粘贴 / 端口转发 / 断开),抽屉收起时多一颗「回主机列表」;没会话就没有竖条。
     /// 主机列表自己的「搜索 / 新建」在列表底部(和列表在一起)。
     private var barItems: [BarItem] {
         var items: [BarItem] = []
@@ -450,6 +450,7 @@ struct RootView: View {
             })
             items.append(BarItem(id: "kbd", icon: "keyboard", label: "Keyboard", on: active.wantsKeyboard) { active.wantsKeyboard.toggle() })
             items.append(BarItem(id: "paste", icon: "clipboard", label: "Paste") { active.paste() })
+            items.append(BarItem(id: "fwd", icon: "arrow.left.arrow.right", label: "Port Forwarding") { active.showsForwards = true })
             items.append(BarItem(id: "close", icon: "xmark", label: "Disconnect", role: .destructive) { close() })
         }
         return items

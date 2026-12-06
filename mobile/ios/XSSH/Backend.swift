@@ -120,6 +120,28 @@ final class Backend: @unchecked Sendable {
         queue.async { [self] in currentTerm.scroll(lines: lines); needsFrame = true }
     }
 
+    // MARK: 端口转发
+    // 同终端写入一样放在串行队列上:`add_forward` / `remove_forward` 里有 `block_on`(远程转发要等服务器应答,断网时最长 10 秒),
+    // 放在主线程会卡住界面。结果通过 completion 回到调用方(调用方自己切回主线程)。
+
+    func forwards(completion: @escaping @Sendable ([ForwardInfo]) -> Void) {
+        queue.async { [self] in completion(session?.forwards() ?? []) }
+    }
+
+    func addForward(_ spec: ForwardSpec, completion: @escaping @Sendable (Result<ForwardInfo, Error>) -> Void) {
+        queue.async { [self] in
+            guard let session else { completion(.failure(ForwardUnavailable())); return }
+            completion(Result { try session.addForward(spec: spec) })
+        }
+    }
+
+    func removeForward(id: UInt64, completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        queue.async { [self] in
+            guard let session else { completion(.failure(ForwardUnavailable())); return }
+            completion(Result { try session.removeForward(id: id) })
+        }
+    }
+
     // MARK: 轮询
 
     private func scheduleTick(_ gen: Int) {
@@ -173,3 +195,6 @@ final class Backend: @unchecked Sendable {
         }
     }
 }
+
+/// 会话已经断开(没有可用的连接)时开 / 拆转发。
+struct ForwardUnavailable: Error {}

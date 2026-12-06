@@ -50,10 +50,17 @@ struct TerminalScreen: View {
     private var metrics: TermMetrics { TermMetrics(fontSize: fontSize) }
 
     var body: some View {
-        if embedded {
-            // 内屏关闭会话时整个终端先淡出(`leaving`,动画由 `RootView.close` 编排)。
-            core.opacity(model.leaving ? 0 : 1)
-        } else { navChrome(core) }
+        Group {
+            if embedded {
+                // 内屏关闭会话时整个终端先淡出(`leaving`,动画由 `RootView.close` 编排)。
+                core.opacity(model.leaving ? 0 : 1)
+            } else { navChrome(core) }
+        }
+        // 端口转发面板:内屏的右侧竖条、外屏的系统工具栏、直板机的控制条三处入口都开它。
+        .sheet(isPresented: Bindable(model).showsForwards) {
+            ForwardsSheet(model: model, elevated: sizeClass == .regular)
+                .presentationBackground(sizeClass == .regular ? Color.appSheet : Color.appBackground)
+        }
     }
 
     @ViewBuilder private var core: some View {
@@ -178,6 +185,9 @@ struct TerminalScreen: View {
                     Button("Paste", systemImage: "clipboard") { model.paste() }
                 }
                 ToolbarItem(placement: .bottomBar) {
+                    Button("Port Forwarding", systemImage: "arrow.left.arrow.right") { model.showsForwards = true }
+                }
+                ToolbarItem(placement: .bottomBar) {
                     Button("Disconnect", systemImage: "xmark", role: .destructive, action: onClose)
                 }
                 .visibilityPriority(.low)
@@ -200,6 +210,7 @@ struct TerminalScreen: View {
             barButton("command", "Shortcuts", on: model.showsKeys) { withAnimation(.smooth(duration: 0.25)) { model.showsKeys.toggle() } }
             barButton("keyboard", "Keyboard", on: model.wantsKeyboard) { model.wantsKeyboard.toggle() }
             barButton("clipboard", "Paste") { model.paste() }
+            barButton("arrow.left.arrow.right", "Port Forwarding") { model.showsForwards = true }
             barButton("xmark", "Disconnect", role: .destructive, action: onClose)
         }
         .padding(4)

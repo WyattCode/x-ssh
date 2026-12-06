@@ -29,7 +29,11 @@ final class TerminalModel: Identifiable {
     private(set) var knownKey: String?
 
     private(set) var state: State = .idle {
-        didSet { if state == .connected, oldValue != .connected { connectedAt = Date() } }
+        didSet {
+            if state == .connected, oldValue != .connected { connectedAt = Date() }
+            // 转发长在这条连接上:不再是连着的状态,规则就都没了(重连是一条新连接,从空开始)。
+            if state != .connected, !forwards.isEmpty { forwards = [] }
+        }
     }
     /// 这次会话连上的时刻(主机列表里连着的那一行显示已连接时长)。
     private(set) var connectedAt: Date?
@@ -67,6 +71,59 @@ final class TerminalModel: Identifiable {
     private(set) var hasHardwareKeyboard = false
     /// 快捷键面板(Esc / Tab / Ctrl / 方向键…)。和系统键盘各自独立开关,默认收起 —— 同安卓。
     var showsKeys = false
+
+    // MARK: 端口转发
+    /// 转发面板(弹层)开着没有。
+    var showsForwards = false
+    /// 这条连接上现在开着的转发。
+    private(set) var forwards: [ForwardInfo] = []
+    /// 开 / 拆转发失败的提示(本地化后的整句);下一次操作成功或面板关掉时清掉。
+    private(set) var forwardError: String?
+    /// 有一次开 / 拆还没返回:面板据此禁用按钮,免得连点出重复请求。
+    private(set) var forwardBusy = false
+
+    func refreshForwards() {
+        backend.forwards { [weak self] list in
+            Task { @MainActor [weak self] in
+                guard let self, self.state == .connected else { return }
+                self.forwards = list
+            }
+        }
+    }
+
+    func addForward(_ spec: ForwardSpec) {
+        guard !forwardBusy else { return }
+        forwardBusy = true
+        forwardError = nil
+        backend.addForward(spec) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.forwardBusy = false
+                if case .failure(let error) = result {
+                    self.forwardError = ForwardForm.text(for: ForwardForm.classify(error))
+                }
+                self.refreshForwards()
+            }
+        }
+    }
+
+    func removeForward(id: UInt64) {
+        guard !forwardBusy else { return }
+        forwardBusy = true
+        forwardError = nil
+        backend.removeForward(id: id) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.forwardBusy = false
+                if case .failure(let error) = result {
+                    self.forwardError = ForwardForm.text(for: ForwardForm.classify(error))
+                }
+                self.refreshForwards()
+            }
+        }
+    }
+
+    func clearForwardError() { forwardError = nil }
     /// 点「断开 / 取消」后、会话页正在淡出的那一小段时间(见 `RootView.close`,内屏用)。
     var leaving = false
 
