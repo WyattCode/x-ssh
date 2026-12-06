@@ -332,3 +332,121 @@ fn jump_host_tunnels_to_the_target() {
     ssh.disconnect();
     assert!(started.elapsed() < Duration::from_secs(7), "断开被卡住了");
 }
+
+// ---- 端口转发加固(拆转发断连接 / 并发查重 / SOCKS 握手超时) ----
+
+fn connect_trusted() -> Option<Ssh> {
+    let first = target(None)?;
+    let fingerprint = match Ssh::connect(&first) {
+        Err(SshError::HostKeyUnknown { fingerprint }) => fingerprint,
+        other => panic!("首次握手应得到 HostKeyUnknown,实际: {:?}", other.err()),
+    };
+    Some(Ssh::connect(&target(Some(fingerprint)).unwrap()).expect("带指纹连接"))
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+fn spec(mode: xssh_core::forward::ForwardMode, local_port: u16, remote_port: u16) -> xssh_core::forward::ForwardSpec {
+    xssh_core::forward::ForwardSpec { mode, local_port, remote_host: "127.0.0.1".into(), remote_port }
+}
+
+/// 一个本机回显服务,返回它的端口。
+fn spawn_echo() -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { break };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 256];
+                while let Ok(n) = c.read(&mut buf) {
+                    if n == 0 || c.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+#[ignore = "需要真实 sshd,见文件头"]
+fn removing_a_local_forward_drops_its_established_connections() {
+    use std::io::{Read, Write};
+    use xssh_core::forward::ForwardMode;
+    let Some(ssh) = connect_trusted() else {
+        eprintln!("未设置 XSSH_TEST_* 环境变量,跳过");
+        return;
+    };
+    let echo = spawn_echo();
+    let local = free_port();
+    let info = ssh.add_forward(spec(ForwardMode::Local, local, echo)).expect("开本地转发");
+
+    let mut conn = std::net::TcpStream::connect(("127.0.0.1", local)).expect("连转发口");
+    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    conn.write_all(b"hi").unwrap();
+    let mut buf = [0u8; 2];
+    conn.read_exact(&mut buf).expect("回显");
+    assert_eq!(&buf, b"hi");
+
+    ssh.remove_forward(info.id).expect("拆转发");
+    // 已建立的连接必须随转发一起断(读到 EOF 或连接被重置),而不是继续挂着能用。
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = conn.write_all(b"again");
+    let mut rest = [0u8; 8];
+    match conn.read(&mut rest) {
+        Ok(0) | Err(_) => {}
+        Ok(n) => panic!("拆掉转发后连接还在回显 {n} 字节"),
+    }
+    ssh.disconnect();
+}
+
+#[test]
+#[ignore = "需要真实 sshd,见文件头"]
+fn concurrent_add_forward_on_the_same_port_has_exactly_one_winner() {
+    use xssh_core::forward::ForwardMode;
+    let Some(ssh) = connect_trusted() else {
+        eprintln!("未设置 XSSH_TEST_* 环境变量,跳过");
+        return;
+    };
+    let echo = spawn_echo();
+    let local = free_port();
+    let results: Vec<_> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..6)
+            .map(|_| s.spawn(|| ssh.add_forward(spec(ForwardMode::Local, local, echo))))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let wins = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(wins, 1, "同端口并发开转发应当只成功一个: {results:?}");
+    assert_eq!(ssh.forwards().len(), 1);
+    ssh.disconnect();
+}
+
+#[test]
+#[ignore = "需要真实 sshd,见文件头"]
+fn silent_socks_client_is_cut_off_after_the_handshake_timeout() {
+    use std::io::Read;
+    use xssh_core::forward::ForwardMode;
+    let Some(ssh) = connect_trusted() else {
+        eprintln!("未设置 XSSH_TEST_* 环境变量,跳过");
+        return;
+    };
+    let local = free_port();
+    ssh.add_forward(spec(ForwardMode::Dynamic, local, 0)).expect("开 SOCKS");
+    // 连上却一个字节都不发:服务端应在握手超时(10 秒)后主动断开,而不是一直挂着。
+    let mut conn = std::net::TcpStream::connect(("127.0.0.1", local)).expect("连 SOCKS 口");
+    conn.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let started = Instant::now();
+    let mut buf = [0u8; 1];
+    match conn.read(&mut buf) {
+        Ok(0) | Err(_) if started.elapsed() < Duration::from_secs(14) => {}
+        other => panic!("沉默的 SOCKS 客户端没有在超时内被断开: {other:?} 用时 {:?}", started.elapsed()),
+    }
+    assert!(started.elapsed() >= Duration::from_secs(8), "不该比握手超时早很多就断开");
+    ssh.disconnect();
+}

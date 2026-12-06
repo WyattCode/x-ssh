@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use russh::client::{self, Handle};
+use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::ChannelId;
+use russh::{ChannelId, MethodKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -173,14 +173,15 @@ pub enum HostKeyVerdict {
 /// 主机密钥,服务端轮换时旧的不必作废。指纹是 "SHA256:" + base64,base64 大小写
 /// 有意义 —— 必须逐字节相等;忽略大小写会把两把不同的密钥判成同一把。
 pub fn verify_host_key(known: Option<&str>, actual: &str) -> HostKeyVerdict {
-    let actual = actual.trim();
-    let keys: Vec<&str> = known
+    let actual = canonical_fingerprint(actual);
+    let keys: Vec<String> = known
         .map(str::trim)
         .filter(|k| !k.is_empty())
         .map(|k| {
             k.lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
+                .map(canonical_fingerprint)
                 .collect()
         })
         .unwrap_or_default();
@@ -191,6 +192,20 @@ pub fn verify_host_key(known: Option<&str>, actual: &str) -> HostKeyVerdict {
     } else {
         HostKeyVerdict::Changed
     }
+}
+
+/// 把指纹写法归一:去首尾空白、`SHA256:` 前缀补齐(前缀大小写不论,缺了就补)、去掉末尾的 base64 填充 `=`。
+///
+/// 为什么:`ssh-keygen -lf` 输出不带填充,但从别处(脚本 / 其它客户端)拷来的常带 `=`,也有人只贴了
+/// base64 本体 —— 这些是同一把密钥,不该误报「密钥变了」。只动前缀和填充;base64 本体的大小写
+/// 保持原样(大小写敏感,见 [`verify_host_key`])。
+fn canonical_fingerprint(raw: &str) -> String {
+    let t = raw.trim();
+    let body = match t.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("SHA256:") => &t[7..],
+        _ => t,
+    };
+    format!("SHA256:{}", body.trim().trim_end_matches('='))
 }
 
 /// 服务端消息(按通道标注,为将来的端口转发复用)。
@@ -479,11 +494,66 @@ impl Probe {
     }
 }
 
+/// keyboard-interactive 最多回应几轮服务器的提问。密码型服务器一般 1 轮;
+/// 再多说明在要验证码之类我们答不了的东西,别无限循环。
+const KBDINT_MAX_ROUNDS: usize = 3;
+
+/// 决定对一轮 keyboard-interactive 提问怎么答,返回 (答案, 密码是否已经发出去过);`None` = 答不了。
+/// - 0 个问题(有的服务器先发一个只带说明文字的空请求):答空列表,**不算已经回答过**。
+/// - 还没发过密码:每个问题都答密码(PAM 的 "Password:" 就是这么来的)。
+/// - 密码已经发过、又来新问题(验证码 / 二次密码):`None`,调用方按认证失败处理 ——
+///   不会把密码重复发给第二个问题。
+fn kbdint_step(password_sent: bool, prompt_count: usize, password: &str) -> Option<(Vec<String>, bool)> {
+    if prompt_count == 0 {
+        return Some((Vec::new(), password_sent));
+    }
+    if password_sent {
+        None
+    } else {
+        Some((vec![password.to_string(); prompt_count], true))
+    }
+}
+
+/// 用 keyboard-interactive 把 [password] 答给服务器。成功返回 `true`,被拒或答不了返回 `false`。
+async fn keyboard_interactive_with_password(
+    handle: &mut Handle<Handler>,
+    username: &str,
+    password: &str,
+) -> Result<bool, SshError> {
+    let mut resp = handle.authenticate_keyboard_interactive_start(username.to_string(), None).await?;
+    let mut password_sent = false;
+    for _ in 0..KBDINT_MAX_ROUNDS {
+        match resp {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let Some((answers, sent)) = kbdint_step(password_sent, prompts.len(), password) else {
+                    return Ok(false);
+                };
+                password_sent = sent;
+                resp = handle.authenticate_keyboard_interactive_respond(answers).await?;
+            }
+        }
+    }
+    // 轮数用完还在提问。
+    Ok(matches!(resp, KeyboardInteractiveAuthResponse::Success))
+}
+
 /// 用 [target] 里的凭据认证一条刚握完手的连接(跳板机和目标共用)。
 async fn authenticate(handle: &mut Handle<Handler>, target: &Target) -> Result<(), SshError> {
     let success = match &target.auth {
         Auth::Password(password) => {
-            handle.authenticate_password(target.username.clone(), password.as_str()).await?.success()
+            match handle.authenticate_password(target.username.clone(), password.as_str()).await? {
+                AuthResult::Success => true,
+                // 只开了 keyboard-interactive(没开 password)的服务器很常见(PAM / 2FA 前置):
+                // 密码认证被拒、而服务器点名了 keyboard-interactive 时,用同一个密码再试一遍。
+                AuthResult::Failure { remaining_methods, .. }
+                    if remaining_methods.contains(&MethodKind::KeyboardInteractive) =>
+                {
+                    keyboard_interactive_with_password(handle, &target.username, password.as_str()).await?
+                }
+                AuthResult::Failure { .. } => false,
+            }
         }
         Auth::KeyFile { .. } | Auth::KeyData { .. } => {
             let key = match &target.auth {
@@ -519,6 +589,9 @@ pub struct Ssh {
 /// 一条连接上的转发台账。
 struct ForwardBook {
     next_id: AtomicU64,
+    /// 串行化 `add_forward`:「查重 → 开监听 → 登记」要一气呵成,否则两个并发的同端口请求
+    /// 都能通过查重。只在 `add_forward` 里持有,不碰 `live`,所以 `forwards()` 不会被它卡住。
+    add_lock: Mutex<()>,
     live: Mutex<HashMap<ForwardId, LiveForward>>,
     remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>>,
 }
@@ -532,6 +605,7 @@ impl ForwardBook {
     fn new(remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>>) -> Self {
         Self {
             next_id: AtomicU64::new(1),
+            add_lock: Mutex::new(()),
             live: Mutex::new(HashMap::new()),
             remote_dests,
         }
@@ -773,6 +847,7 @@ impl Ssh {
     /// 开一条端口转发(本机 / 远端 / SOCKS)。失败不伤终端通道。
     pub fn add_forward(&self, spec: ForwardSpec) -> Result<ForwardInfo, SshError> {
         validate_spec(&spec)?;
+        let _adding = self.forwards.add_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.forwards.has(spec.mode, spec.local_port) {
             return Err(ForwardError::Already {
                 port: spec.local_port,
@@ -869,11 +944,15 @@ impl Ssh {
         let dest_port = u32::from(spec.remote_port);
         let origin = u32::from(spec.local_port);
         let join = self.runtime.spawn(async move {
+            // 每条连接放进 JoinSet:监听任务被 abort(拆转发)时 JoinSet 一并析构,
+            // 已建立的连接跟着断,不会拆了转发还有连接挂在后台。
+            let mut conns = tokio::task::JoinSet::new();
             loop {
                 let Ok((tcp, _)) = listener.accept().await else { break };
+                while conns.try_join_next().is_some() {}
                 let handle = handle.clone();
                 let dest = dest.clone();
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     let _ = pipe_direct(handle, tcp, dest, dest_port, origin).await;
                 });
             }
@@ -885,10 +964,12 @@ impl Ssh {
         let listener = self.runtime.block_on(bind_local(local_port))?;
         let handle = self.handle.clone();
         let join = self.runtime.spawn(async move {
+            let mut conns = tokio::task::JoinSet::new();
             loop {
                 let Ok((tcp, _)) = listener.accept().await else { break };
+                while conns.try_join_next().is_some() {}
                 let handle = handle.clone();
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     let _ = pipe_socks(handle, tcp).await;
                 });
             }
@@ -982,7 +1063,13 @@ async fn pipe_direct(
     Ok(())
 }
 
-async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<(), ()> {
+/// SOCKS5 握手(问候 + CONNECT 请求)的总时限。本机别的应用连上来却不说话,不能把任务挂一辈子。
+const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 握手阶段最多缓存多少字节:合法的问候 + CONNECT 请求远小于这个数,超了就是乱发的。
+const SOCKS_HANDSHAKE_MAX_BYTES: usize = 1024;
+
+/// 读完 SOCKS5 握手,返回要连的目标。出错时已按协议给客户端回过失败码。
+async fn socks_handshake(tcp: &mut TcpStream) -> Result<(String, u16), ()> {
     let mut buf = Vec::with_capacity(64);
     loop {
         let mut tmp = [0u8; 64];
@@ -991,6 +1078,9 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
             return Err(());
         }
         buf.extend_from_slice(&tmp[..n]);
+        if buf.len() > SOCKS_HANDSHAKE_MAX_BYTES {
+            return Err(());
+        }
         match socks5_greeting(&buf) {
             None => continue,
             Some(Err(_)) => {
@@ -1005,7 +1095,7 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
             }
         }
     }
-    let (host, port) = loop {
+    loop {
         match socks5_parse_connect(&buf) {
             Ok(None) => {
                 let mut tmp = [0u8; 256];
@@ -1014,8 +1104,11 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
                     return Err(());
                 }
                 buf.extend_from_slice(&tmp[..n]);
+                if buf.len() > SOCKS_HANDSHAKE_MAX_BYTES {
+                    return Err(());
+                }
             }
-            Ok(Some(target)) => break target,
+            Ok(Some(target)) => return Ok(target),
             Err(SocksErr::BadCommand) => {
                 let _ = tcp.write_all(&socks5_fail_reply(0x07)).await;
                 return Err(());
@@ -1025,7 +1118,13 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
                 return Err(());
             }
         }
-    };
+    }
+}
+
+async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<(), ()> {
+    let (host, port) = tokio::time::timeout(SOCKS_HANDSHAKE_TIMEOUT, socks_handshake(&mut tcp))
+        .await
+        .map_err(|_| ())??;
     let channel = match handle
         .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
         .await
@@ -1139,7 +1238,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_private_key, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
+    use super::{inspect_private_key, kbdint_step, socks_handshake, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
 
     // 测试夹具:一把从生成起就公开的密钥,从未用于任何服务器。
     // 它在这份源码里明文可见是有意为之——公开的东西不是秘密。
@@ -1160,6 +1259,98 @@ SZ5ZidCSqnNMXPH47150yMU4/wxo48fVIC4v9IlGPuQhO8CX0mRlNlDrsHZ4TFuDh7XiZq
 2I/teVSBhyAAreknBV2mEbE8i5kwQlizrjw+SE0UVMSiJRT9TuQtVM1/xEaGFpZmHZZoYn
 dioxMPLPFmeyBOpHWcVTyesLJHbIA37SLvbIV0s0xJX2B2Es0mLxalNy7d
 -----END OPENSSH PRIVATE KEY-----";
+
+    /// 在回环上起一对 TCP:返回 (客户端流, 服务端流)。
+    async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        (client.unwrap(), server.unwrap().0)
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn socks_handshake_parses_greeting_and_connect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        block_on(async {
+            let (mut client, mut server) = tcp_pair().await;
+            let driver = async {
+                client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+                let mut reply = [0u8; 2];
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(reply, [0x05, 0x00]);
+                let mut req = vec![0x05, 0x01, 0x00, 0x03, 11];
+                req.extend_from_slice(b"example.com");
+                req.extend_from_slice(&443u16.to_be_bytes());
+                client.write_all(&req).await.unwrap();
+            };
+            let (got, ()) = tokio::join!(socks_handshake(&mut server), driver);
+            assert_eq!(got, Ok(("example.com".to_string(), 443)));
+        });
+    }
+
+    #[test]
+    fn socks_handshake_rejects_oversized_garbage_instead_of_buffering_forever() {
+        use tokio::io::AsyncWriteExt;
+        block_on(async {
+            let (mut client, mut server) = tcp_pair().await;
+            // 不是合法问候、也一直凑不成完整一条:原来会无限攒进缓冲区。
+            let flood = async {
+                for _ in 0..40 {
+                    if client.write_all(&[0x05; 64]).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            let (got, ()) = tokio::join!(socks_handshake(&mut server), flood);
+            assert_eq!(got, Err(()));
+        });
+    }
+
+    #[test]
+    fn socks_handshake_ends_when_client_hangs_up() {
+        block_on(async {
+            let (client, mut server) = tcp_pair().await;
+            drop(client);
+            assert_eq!(socks_handshake(&mut server).await, Err(()));
+        });
+    }
+
+    #[test]
+    fn kbdint_first_prompts_are_answered_with_the_password() {
+        assert_eq!(kbdint_step(false, 1, "pw"), Some((vec!["pw".to_string()], true)));
+        assert_eq!(
+            kbdint_step(false, 2, "pw"),
+            Some((vec!["pw".to_string(), "pw".to_string()], true))
+        );
+    }
+
+    #[test]
+    fn kbdint_empty_request_is_answered_with_nothing_and_does_not_count_as_answered() {
+        assert_eq!(kbdint_step(false, 0, "pw"), Some((vec![], false)));
+        assert_eq!(kbdint_step(true, 0, "pw"), Some((vec![], true)));
+    }
+
+    #[test]
+    fn kbdint_new_prompts_after_the_password_are_not_answered_with_it() {
+        // 密码已经发过,又来验证码 / 二次密码:不重复发密码,直接放弃。
+        assert_eq!(kbdint_step(true, 1, "pw"), None);
+        assert_eq!(kbdint_step(true, 3, "pw"), None);
+    }
+
+    #[test]
+    fn kbdint_password_prompt_after_a_leading_empty_request_still_gets_the_password() {
+        // 服务器先发只带说明文字的空请求、真正的密码提示在第二轮:第二轮仍要答密码;之后再来问题才放弃。
+        let (a1, sent) = kbdint_step(false, 0, "pw").unwrap();
+        assert!(a1.is_empty() && !sent);
+        let (a2, sent) = kbdint_step(sent, 1, "pw").unwrap();
+        assert_eq!(a2, vec!["pw".to_string()]);
+        assert!(sent);
+        assert_eq!(kbdint_step(sent, 1, "pw"), None);
+    }
 
     #[test]
     fn inspects_an_unencrypted_key() {
@@ -1228,6 +1419,22 @@ dioxMPLPFmeyBOpHWcVTyesLJHbIA37SLvbIV0s0xJX2B2Es0mLxalNy7d
             verify_host_key(Some("SHA256:aaa"), "SHA256:AAA"),
             HostKeyVerdict::Changed
         );
+    }
+
+    #[test]
+    fn fingerprint_spelling_is_normalized_but_body_case_is_not() {
+        // 末尾 base64 填充 `=`、缺 `SHA256:` 前缀、前缀大小写:都是同一把密钥。
+        assert_eq!(verify_host_key(Some("SHA256:aaa="), "SHA256:aaa"), HostKeyVerdict::Trusted);
+        assert_eq!(verify_host_key(Some("SHA256:aaa"), "SHA256:aaa=="), HostKeyVerdict::Trusted);
+        assert_eq!(verify_host_key(Some("aaa"), "SHA256:aaa"), HostKeyVerdict::Trusted);
+        assert_eq!(verify_host_key(Some("sha256:aaa"), "SHA256:aaa"), HostKeyVerdict::Trusted);
+        // 多行里每一行都归一。
+        assert_eq!(verify_host_key(Some("bbb=\nSHA256:aaa="), "SHA256:aaa"), HostKeyVerdict::Trusted);
+        // 归一不放宽比对:本体大小写、内容仍要逐字符相同。
+        assert_eq!(verify_host_key(Some("aaa="), "SHA256:AAA"), HostKeyVerdict::Changed);
+        assert_eq!(verify_host_key(Some("SHA256:aaa="), "SHA256:aab"), HostKeyVerdict::Changed);
+        // 只剩前缀 / 只剩空白的"指纹"不会误配真实指纹。
+        assert_eq!(verify_host_key(Some("SHA256:"), "SHA256:aaa"), HostKeyVerdict::Changed);
     }
 
     #[test]

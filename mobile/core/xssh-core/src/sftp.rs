@@ -41,6 +41,13 @@ pub struct Sftp {
     session: SftpSession,
 }
 
+/// 目录项的名字必须是"一个文件名":不为空、不是 `.` / `..`、不含路径分隔符和 NUL。
+/// 服务器是对端,不可信 —— 叫 `../../etc/x` 的"文件名"拼进路径就逃出了当前目录
+/// (后面的下载 / 删除 / 改名都会按它拼路径)。这类条目直接丢掉,不显示。
+fn is_plain_entry_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
 fn sftp_err(err: impl std::fmt::Display) -> SshError {
     SshError::Sftp(err.to_string())
 }
@@ -156,10 +163,7 @@ impl Sftp {
     fn read_entries(&self, path: &str) -> Result<Vec<RemoteEntry>, SshError> {
         let dir = self.block(self.session.read_dir(path)).map_err(sftp_err)?;
         let mut entries: Vec<RemoteEntry> = dir
-            .filter(|entry| {
-                let name = entry.file_name();
-                name != "." && name != ".."
-            })
+            .filter(|entry| is_plain_entry_name(&entry.file_name()))
             .map(|entry| {
                 let meta = entry.metadata();
                 let kind = entry.file_type();
@@ -468,6 +472,22 @@ impl Sftp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn entry_names_that_could_escape_the_directory_are_dropped() {
+        use super::is_plain_entry_name as ok;
+        assert!(ok("report.txt"));
+        assert!(ok(".hidden"));
+        assert!(ok("a..b"));
+        assert!(ok("中文 名字"));
+        assert!(!ok(""));
+        assert!(!ok("."));
+        assert!(!ok(".."));
+        assert!(!ok("../x"));
+        assert!(!ok("a/b"));
+        assert!(!ok("/etc/passwd"));
+        assert!(!ok("a\0b"));
+    }
+
     use super::{join, parent, unique_suffix, require_staging, owned_names, expired_owned, backup_cleanup, BackupCleanup, OWNER_MAGIC};
 
     #[test]
