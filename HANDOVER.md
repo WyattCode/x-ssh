@@ -1,4 +1,4 @@
-# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;0.8.3 未打标签)
+# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;v0.8.3 已推送并打标签,另有 iOS 真机安装 + TestFlight 新构建)
 
 ## 做了什么(细节见 CHANGELOG [0.8.2] / [0.8.3])
 
@@ -14,7 +14,7 @@
 
 - **开关的键盘操作没在真窗口里点过**(只有静态测试 + 类型检查):Tab 顺序、空格切换、焦点描边的实际观感待看。
 - 0.8.2 的 Windows 真静默安装、NSIS 命名修复、清单断言只有单测与 CI 依据,**Windows 真机仍没验**。
-- **本机没有 Rust 工具链(无 `~/.cargo` / `rustup`)也没有 `xcodegen`**:`mobile/core` 的加固、iOS 补功能(依赖 Rust xcframework)在本机无法编译验证,只能靠 CI `rust-core` 或先装工具链。node 在 `~/.local/node/bin`,不在默认 PATH。
+- **本机原先没有 Rust 工具链和 `xcodegen`,本轮已装 / 下载**(见下一条);node 在 `~/.local/node/bin`,不在默认 PATH,跑 npm / npx 前先 `export PATH=$HOME/.local/node/bin:$PATH`。
 - 上一条记录点名但没做的里,**Rust 核心已做完下面 6 项(本轮装了 rustup stable 1.100.1 + iOS 两个目标,装在 `~/.cargo` / `~/.rustup`,没改 PATH,用时 `export PATH=$HOME/.cargo/bin:$PATH`)**,见下一节;**没做**:密钥 / 密码用完抹除(`Auth` 在 UniFFI 边界是普通 `String`,要改类型,动面太大)、服务端数据队列 `mpsc::unbounded`(换成有界会改背压语义,要单独设计)、转发监听在 127.0.0.1 且 SOCKS 无认证(产品取舍)、`HostKeyChanged.expected` 带整个信任列表。
 - iOS:**端口转发已做**(见下一节);SFTP / 多标签 / 快照**还没做**。`xcodegen` 本机原本没有,本轮由用户在终端里跑过(官方 2.49.0,放在 scratchpad,用完会丢),**新增 Swift 文件后要重新 `xcodegen generate`**;新版 xcodegen 会把 `LastUpgradeCheck` 改成 1600、给 scheme 加 `buildArchitectures`,已手动还原成原值,免得提交里带无关改动。
 
@@ -32,8 +32,18 @@
 - **SOCKS 握手**:握手抽成 `socks_handshake`,总时限 10 秒(`SOCKS_HANDSHAKE_TIMEOUT`)、缓冲上限 1024 字节;沉默 / 乱发的本机客户端会被断开。
 - **转发**:`add_forward` 加 `add_lock` 串行化「查重→开监听→登记」;本地 / 动态转发的每条连接放进 `JoinSet`,拆转发(监听任务被 abort)时已建立的连接一并断开,原来拆了转发连接还挂在后台。**注意**:并发查重那条真机测试没有变异敏感性(同端口 `bind` 本来就会撞),锁是防御性的;拆转发断连接、SOCKS 超时两条还原代码后确实会红。
 - **SFTP 列表**:丢掉名字为空 / `.` / `..` / 含 `/` 或 NUL 的目录项(恶意服务器可借 `../../x` 逃出当前目录)。
-- **验证**:核心库 70 条单测通过,`clippy -D warnings` 干净;**对本机 `sshd`(127.0.0.1:2222,临时起、已关)跑了 `live_ssh` 全部 7 条**:原有 4 条(shell 往返、SFTP 往返、取消上传不动目标、跳板机)+ 新增 3 条(拆转发断连接、并发同端口只一个赢、沉默 SOCKS 被断开)全过。iOS:重新编 `XSSHCore.xcframework` 后 `xcodebuild test` 全过(FFI 接口没变,绑定不用重新生成)。
+- **验证**:核心库 71 条单测通过,`clippy -D warnings` 干净;**对本机 `sshd`(127.0.0.1:2222,临时起、已关)跑了 `live_ssh` 全部 7 条**:原有 4 条(shell 往返、SFTP 往返、取消上传不动目标、跳板机)+ 新增 3 条(拆转发断连接、并发同端口只一个赢、沉默 SOCKS 被断开)全过。iOS:重新编 `XSSHCore.xcframework` 后 `xcodebuild test` 全过(FFI 接口没变,绑定不用重新生成)。
 - **Android 要拿到这些改动必须重打 `.so`**(本机没有 NDK / `cargo-ndk`,没打);iOS 的 `XSSHCore.xcframework` 本机已按新核心重编(在 `mobile/ios/Core/`,被 gitignore)。
+
+
+## 提交、推送、发版与真机(本轮收尾)
+
+- **提交与推送**:本轮改动按区域拆成 5 个提交并已推到 `origin/main`:`ee5edfb` 桌面端、`4c29dae` Rust 核心、`1e97db9` iOS 端口转发、`f932b9d` 交接、`70f2c2c` 登录回退收紧。**`v0.8.3` 标签已打在 `f932b9d` 并推送**(CI 在标签推送时构建发布 GitHub Release,我没看 CI 结果)。`70f2c2c` 在标签之后,只改 Rust 核心与交接,不影响桌面包。CHANGELOG 里 `[0.8.3]` 的日期仍是 2026-11-27,没改。
+- **三次复核发现并修了一个真问题(`70f2c2c`)**:原来密码被拒、只要服务器点名 keyboard-interactive 就用同一个密码再试一遍。OpenSSH 默认两样都开,密码输错时清单里两样都在,于是一次输错记成两次失败,更容易撞 `MaxAuthTries` / fail2ban / `pam_faillock`。现在只有清单里有 keyboard-interactive **且没有 password** 时才回退(`should_try_kbdint`,+1 条单测)。仍没对真实的「只开 keyboard-interactive」服务器跑过。
+- **复核时留着没改的小问题**:① 转发面板点「添加」会立刻清空端口输入框,添加失败(比如端口被占)时要重输;② 本地 / 动态转发的 `accept` 出错(如文件描述符耗尽)会让监听循环退出,转发连同已建立的连接一起断(原有行为,现在多了连接一并断开)。
+- **真机安装**:用 Debug 配置、团队 `U94V7JWVGH` 构建并 `devicectl device install app` 装到用户的真机「Wy?s iPhone Air」(UDID `00008150-001219A60288401C`)。装前先 `mobile/tools/build-ios-core.sh` 重编了 xcframework(含 `70f2c2c`)。**没启动、没在真机上操作过**;首次运行要在「设置 → 通用 → VPN 与设备管理」信任开发者。
+- **TestFlight 上传(用户明确要求后做的)**:`xcodebuild archive`(`generic/platform=iOS`、`DEVELOPMENT_TEAM=U94V7JWVGH`、`-allowProvisioningUpdates`)→ `xcodebuild -exportArchive`,`ExportOptions.plist` 为 `method=app-store-connect`、`destination=upload`、`teamID=U94V7JWVGH`、`manageAppVersionAndBuildNumber=true`、`signingStyle=automatic`。输出 `Upload succeeded` / `EXPORT SUCCEEDED`。版本号仍是 0.1.0,构建号由 Xcode 自动递增。**我没登录 App Store Connect,不知道具体构建号,也没看处理结果**;出口合规若还在等回答,要在网页上点掉,构建才能分发给测试员。`ExportOptions.plist` 和归档只放在 scratchpad,**仓库里没有**,下次要用得重写(内容就是上面这几项)。
+- 这个构建含 iOS 端口转发,但**外屏 / 直板机入口、远程与 SOCKS 转发、错误文案、英文与繁体界面仍没人在屏上看过**,测试员反馈前别当已验证。
 
 ---
 
