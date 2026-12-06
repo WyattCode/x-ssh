@@ -126,11 +126,26 @@ export function feedOverrideFromEnv(
  * Node 网络错误带 E* 码;超时由 check() 自己抛出含 "timed out" 的 Error。
  */
 export function classifyUpdateError(e: unknown): string {
-  const err = (e ?? {}) as { statusCode?: unknown; code?: unknown; message?: unknown }
+  const err = (e ?? {}) as {
+    statusCode?: unknown
+    code?: unknown
+    message?: unknown
+    headers?: unknown
+  }
   const status = Number(err.statusCode)
   const text = `${String(err.message ?? e ?? '')} ${String(err.code ?? '')}`.toLowerCase()
   if (status === 404 || text.includes('cannot find channel')) return 'update-channel-404'
-  if (status === 403 || status === 429 || text.includes('rate limit')) return 'update-rate-limited'
+  // 403 不一概当限流:GitHub 限流的 403 带 x-ratelimit-remaining: 0(HttpError.headers,
+  // 或 message 里的 Headers 转储)或 "rate limit" 文本;代理 / 仓库权限类的 403 没有这些,
+  // 落到 update-check-failed,免得被"太频繁"误导。429 一定是限流。
+  const hdr = (err.headers ?? {}) as Record<string, unknown>
+  const remaining = String(hdr['x-ratelimit-remaining'] ?? '').trim()
+  const rateLimited =
+    status === 429 ||
+    text.includes('rate limit') ||
+    remaining === '0' ||
+    /x-ratelimit-remaining"?\s*:\s*"?0\b/.test(text)
+  if (rateLimited) return 'update-rate-limited'
   if (/etimedout|esockettimedout|timed out|timeout/.test(text)) return 'update-check-timeout'
   if (
     /enotfound|econnreset|econnrefused|econnaborted|enetunreach|ehostunreach|getaddrinfo|self[- ]signed|certificate|ssl|tls|network|socket hang up/.test(

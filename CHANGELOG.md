@@ -7,6 +7,14 @@
 ## [0.8.3] - 2026-11-27
 
 ### Fixed
+- **设置里的开关键盘够不着(全仓 22 个同构问题)**:开关行是不带 `tabindex` 的 `<label>`,Tab 键跳过、读屏也念不出
+  是开关。现在每行带 `role="switch"` / `tabindex="0"` / `aria-checked`,空格键切换,焦点有内描边;只绑空格不绑
+  回车(回车绑 `.prevent` 会违反仓库的中文输入法规则,ARIA switch 本来也只要求空格)。新增 `settingsSwitchA11y.test.ts`
+  按源码静态钉住每一行。
+- **「＋新建片段」出现两个加号**:按钮已经带加号图标,文案里又写了 `+`;三语文案去掉前导加号。
+- **更新检查的 403 不再一律说「检查太频繁」**:只有 429、带 `x-ratelimit-remaining: 0`(`HttpError.headers` 或
+  message 里的 Headers 转储)或含 "rate limit" 文本的才算 `update-rate-limited`;代理 / 仓库权限类的 403 落到
+  `update-check-failed`,免得被误导。
 - 标签栏的「+」(和新建标签快捷键)打开的面板里,选一台已经连着的主机现在会新开一个标签页;原来只会跳到已有的那个,同一台主机开不了第二个。Ctrl+K 仍是“跳到已开的会话”。
 - **带口令生成密钥 100% 失败(ssh2@1.17 要求显式 cipher,根治)**:ssh2@1.17.0 的 `convertKeys` 在
   `opts.passphrase` 非空而 `opts.cipher` 未给时直接抛 `Missing cipher name`(lib/keygen.js:380-381),

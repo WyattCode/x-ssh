@@ -1135,6 +1135,14 @@ async function loadHelloStatus(): Promise<void> {
     helloAvailable.value = s.available
   } catch { /* ignore */ }
 }
+/** 开关行是带 role=switch 的 label:键盘按空格 / 回车时等同于点击它。 */
+function clickSelf(e: Event): void {
+  // 只处理焦点就在开关行自己身上的按键;行里将来若嵌了输入框 / 按钮,它们的空格不能被抢走。
+  if (e.target !== e.currentTarget) return
+  e.preventDefault()
+  ;(e.currentTarget as HTMLElement).click()
+}
+
 async function toggleHello(): Promise<void> {
   if (!helloSupported.value || helloAvailable.value === 'unavailable') return
   helloBusy.value = true
@@ -1319,7 +1327,7 @@ function onLockPassEnter(e: KeyboardEvent): void {
             <section class="group">
               <h3>{{ t('set.hostList') }}</h3>
               <div class="card">
-                <label class="row toggle" @click="store.setAutoGroup(!store.autoGroup)">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.autoGroup)" @keydown.space="clickSelf" @click="store.setAutoGroup(!store.autoGroup)">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.autoGroup') }}</span>
                     <span class="r-desc">{{ t('set.autoGroupDesc') }}</span>
@@ -1378,42 +1386,42 @@ function onLockPassEnter(e: KeyboardEvent): void {
             <section class="group">
               <h3>{{ t('set.gen.startup') }}</h3>
               <div class="card">
-                <label class="row toggle" @click="toggleRestore">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.restoreTabs)" @keydown.space="clickSelf" @click="toggleRestore">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.restoreTabs') }}</span>
                     <span class="r-desc">{{ t('set.gen.restoreTabsDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.restoreTabs }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleRestoreConnect">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.restoreConnect)" @keydown.space="clickSelf" @click="toggleRestoreConnect">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.restoreConnect') }}</span>
                     <span class="r-desc">{{ t('set.gen.restoreConnectDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.restoreConnect }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleRestoreCwd">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.restoreCwd)" @keydown.space="clickSelf" @click="toggleRestoreCwd">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.restoreCwd') }}</span>
                     <span class="r-desc">{{ t('set.gen.restoreCwdDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.restoreCwd }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleMinimizeToTray">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.minimizeToTray)" @keydown.space="clickSelf" @click="toggleMinimizeToTray">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.minimizeToTray') }}</span>
                     <span class="r-desc">{{ t('set.gen.minimizeToTrayDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.minimizeToTray }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleConnectionMultiplex">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.connectionMultiplex)" @keydown.space="clickSelf" @click="toggleConnectionMultiplex">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.connectionMultiplex') }}</span>
                     <span class="r-desc">{{ t('set.gen.connectionMultiplexDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.connectionMultiplex }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleTmuxOnConnect">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.tmuxOnConnect)" @keydown.space="clickSelf" @click="toggleTmuxOnConnect">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.tmuxOnConnect') }}</span>
                     <span class="r-desc">{{ t('set.gen.tmuxOnConnectDesc') }}</span>
@@ -1495,7 +1503,7 @@ function onLockPassEnter(e: KeyboardEvent): void {
               <h3>{{ t('set.gen.update') }}</h3>
               <p class="g-desc">{{ t('set.gen.updateDesc') }}</p>
               <div class="card">
-                <label class="row toggle" @click="toggleAutoUpdateCheck">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.autoUpdateCheck)" @keydown.space="clickSelf" @click="toggleAutoUpdateCheck">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.gen.autoUpdateCheck') }}</span>
                     <span class="r-desc">{{ t('set.gen.autoUpdateCheckDesc') }}</span>
@@ -1574,35 +1582,35 @@ function onLockPassEnter(e: KeyboardEvent): void {
             <section class="group">
               <h3>{{ t('set.term.safety') }}</h3>
               <div class="card">
-                <label class="row toggle" @click="toggleConfirmPaste">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.confirmPaste)" @keydown.space="clickSelf" @click="toggleConfirmPaste">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.term.confirmPaste') }}</span>
                     <span class="r-desc">{{ t('set.term.confirmPasteDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.confirmPaste }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleSanitizePaste">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.sanitizePaste)" @keydown.space="clickSelf" @click="toggleSanitizePaste">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.term.sanitizePaste') }}</span>
                     <span class="r-desc">{{ t('set.term.sanitizePasteDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.sanitizePaste }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleAllowRemoteClipboard">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.allowRemoteClipboard)" @keydown.space="clickSelf" @click="toggleAllowRemoteClipboard">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.term.allowRemoteClipboard') }}</span>
                     <span class="r-desc">{{ t('set.term.allowRemoteClipboardDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.allowRemoteClipboard }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleMiddleClickPaste">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.middleClickPaste)" @keydown.space="clickSelf" @click="toggleMiddleClickPaste">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.term.middleClickPaste') }}</span>
                     <span class="r-desc">{{ t('set.term.middleClickPasteDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.middleClickPaste }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleRightClickPaste">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.rightClickPaste)" @keydown.space="clickSelf" @click="toggleRightClickPaste">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.term.rightClickPaste') }}</span>
                     <span class="r-desc">{{ t('set.term.rightClickPasteDesc') }}</span>
@@ -1615,7 +1623,7 @@ function onLockPassEnter(e: KeyboardEvent): void {
             <section class="group">
               <h3>{{ t('set.term.integration') }}</h3>
               <div class="card">
-                <label class="row toggle" @click="toggleShell">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.shellIntegration)" @keydown.space="clickSelf" @click="toggleShell">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.term.cwdSync') }}</span>
                     <span class="r-desc">{{ t('set.term.cwdSyncDesc') }}</span>
@@ -1641,7 +1649,7 @@ function onLockPassEnter(e: KeyboardEvent): void {
                     <span class="unit">{{ t('set.conn.seconds') }}</span>
                   </span>
                 </div>
-                <label class="row toggle" @click="toggleAutoDetectOs">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.autoDetectOs)" @keydown.space="clickSelf" @click="toggleAutoDetectOs">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.conn.autoDetectOs') }}</span>
                     <span class="r-desc">{{ t('set.conn.autoDetectOsDesc') }}</span>
@@ -1697,7 +1705,7 @@ function onLockPassEnter(e: KeyboardEvent): void {
                     <span class="unit">{{ t('set.conn.kbps') }}</span>
                   </span>
                 </div>
-                <label class="row toggle" @click="toggleVerifyChecksums">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.verifyChecksums)" @keydown.space="clickSelf" @click="toggleVerifyChecksums">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.conn.verifyChecksums') }}</span>
                     <span class="r-desc">{{ t('set.conn.verifyChecksumsDesc') }}</span>
@@ -1710,28 +1718,28 @@ function onLockPassEnter(e: KeyboardEvent): void {
             <section class="group">
               <h3>{{ t('set.conn.drop') }}</h3>
               <div class="card">
-                <label class="row toggle" @click="toggleAutoReconnect">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.autoReconnect)" @keydown.space="clickSelf" @click="toggleAutoReconnect">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.conn.autoReconnect') }}</span>
                     <span class="r-desc">{{ t('set.conn.autoReconnectDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.autoReconnect }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleNotifications">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.notifications)" @keydown.space="clickSelf" @click="toggleNotifications">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.conn.notify') }}</span>
                     <span class="r-desc">{{ t('set.conn.notifyDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.notifications }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleNotifySound">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.notifySound)" @keydown.space="clickSelf" @click="toggleNotifySound">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.conn.notifySound') }}</span>
                     <span class="r-desc">{{ t('set.conn.notifySoundDesc') }}</span>
                   </div>
                   <span class="switch" :class="{ on: store.notifySound }"><i /></span>
                 </label>
-                <label class="row toggle" @click="toggleConfirmClose">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.confirmClose)" @keydown.space="clickSelf" @click="toggleConfirmClose">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.conn.confirmClose') }}</span>
                     <span class="r-desc">{{ t('set.conn.confirmCloseDesc') }}</span>
@@ -1807,7 +1815,9 @@ function onLockPassEnter(e: KeyboardEvent): void {
               <div class="card">
                 <label
                   class="row toggle"
+                  role="switch" tabindex="0" :aria-checked="!!(helloEnabled)" @keydown.space="clickSelf"
                   :class="{ disabled: helloAvailable === 'unavailable' || helloBusy }"
+                  :aria-disabled="helloAvailable === 'unavailable' || helloBusy"
                   @click="toggleHello"
                 >
                   <div class="r-text">
@@ -1840,7 +1850,7 @@ function onLockPassEnter(e: KeyboardEvent): void {
                   <button class="btn sm" :disabled="backupBusy" @click="exportAllData">{{ t('set.sec.exportAll') }}</button>
                   <button class="btn sm" :disabled="backupBusy" @click="importAllData">{{ t('set.sec.importAll') }}</button>
                 </div>
-                <label class="row toggle" @click="toggleAutoBackup">
+                <label class="row toggle" role="switch" tabindex="0" :aria-checked="!!(store.autoBackup)" @keydown.space="clickSelf" @click="toggleAutoBackup">
                   <div class="r-text">
                     <span class="r-title">{{ t('set.sec.autoBackup') }}</span>
                     <span class="r-desc">{{ t('set.sec.autoBackupDesc') }}</span>
@@ -2153,6 +2163,10 @@ function onLockPassEnter(e: KeyboardEvent): void {
 }
 .row.toggle:hover {
   background: var(--hover);
+}
+.row.toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .row.list {
   min-height: 48px;

@@ -144,10 +144,29 @@ describe('classifyUpdateError', () => {
 
   it('403 / 429 / rate limit 文本 → update-rate-limited', () => {
     expect(classifyUpdateError(httpError('Too Many Requests', 429))).toBe('update-rate-limited')
-    expect(classifyUpdateError(httpError('Forbidden', 403))).toBe('update-rate-limited')
+    // 带 x-ratelimit-remaining: 0 的 403 才是限流(头在 headers 或 message 的 Headers 转储里)。
+    expect(
+      classifyUpdateError(
+        Object.assign(httpError('Forbidden', 403), { headers: { 'x-ratelimit-remaining': '0' } })
+      )
+    ).toBe('update-rate-limited')
+    expect(
+      classifyUpdateError(
+        new Error('403 "Forbidden"\n Headers: { "x-ratelimit-remaining": "0", "server": "github" }')
+      )
+    ).toBe('update-rate-limited')
     expect(classifyUpdateError(new Error("API rate limit exceeded for IP address"))).toBe(
       'update-rate-limited'
     )
+  })
+
+  it('不带限流特征的 403(代理 / 权限)不被归为限流', () => {
+    expect(classifyUpdateError(httpError('Forbidden', 403))).toBe('update-check-failed')
+    expect(
+      classifyUpdateError(
+        Object.assign(httpError('Forbidden', 403), { headers: { 'x-ratelimit-remaining': '42' } })
+      )
+    ).toBe('update-check-failed')
   })
 
   it('超时(含 check() 自己抛的)→ update-check-timeout', () => {
