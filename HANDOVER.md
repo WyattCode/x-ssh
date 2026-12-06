@@ -1,3 +1,42 @@
+# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;0.8.3 未打标签)
+
+## 做了什么(细节见 CHANGELOG [0.8.2] / [0.8.3])
+
+- **补记(这两版当时没写交接)**:v0.8.2(11-26,已发)修 Windows 自动更新 404(NSIS 产物名钉成 `X-SSH-Setup-${version}.exe`)、产物改 `oneClick:true` 真静默安装、生成密钥后 `parseKey` 往返校验、CI 发布前 `scripts/verify-release-manifest.mjs` 校验清单与产物一致。0.8.3(11-27,**已写进 CHANGELOG、`package.json` 已是 0.8.3,但没打标签、没发**)含:「+」选已连着的主机新开标签页、带口令生成密钥补显式 cipher(`aes256-gcm@openssh.com`)、RSA/ECDSA 补默认位数(3072 / 256)并对非法位数抛 `invalid-bits`。Android 另有 `1efa462`(平板侧栏键盘选中项自动滚进可见区)尚未进任何 Android 标签。
+- **本轮新修(已并入 [0.8.3] 一节)**:①设置里 22 个开关行加 `role="switch"` / `tabindex` / `aria-checked` + 空格键切换 + 焦点描边(只绑空格,回车绑 `.prevent` 违反 `imeEnterCoverage` 规则);②「＋新建片段」三语文案去掉重复的前导 `+`;③更新检查 403 不再一律归限流,只认 429 / `x-ratelimit-remaining: 0` / "rate limit" 文本。
+
+## 验证
+
+- vitest **111 文件 1012 通过 | 2 skip**、`typecheck` 0 错、`lint:i18n`、`check:contrast` 通过。新增 `settingsSwitchA11y.test.ts`(源码静态钉住 22 行)与 `updater.test.ts` 两条 403 用例。
+- 基线(改动前)是 110 文件 1009 通过。
+
+## 没验证 / 已知
+
+- **开关的键盘操作没在真窗口里点过**(只有静态测试 + 类型检查):Tab 顺序、空格切换、焦点描边的实际观感待看。
+- 0.8.2 的 Windows 真静默安装、NSIS 命名修复、清单断言只有单测与 CI 依据,**Windows 真机仍没验**。
+- **本机没有 Rust 工具链(无 `~/.cargo` / `rustup`)也没有 `xcodegen`**:`mobile/core` 的加固、iOS 补功能(依赖 Rust xcframework)在本机无法编译验证,只能靠 CI `rust-core` 或先装工具链。node 在 `~/.local/node/bin`,不在默认 PATH。
+- 上一条记录点名但没做的里,**Rust 核心已做完下面 6 项(本轮装了 rustup stable 1.100.1 + iOS 两个目标,装在 `~/.cargo` / `~/.rustup`,没改 PATH,用时 `export PATH=$HOME/.cargo/bin:$PATH`)**,见下一节;**没做**:密钥 / 密码用完抹除(`Auth` 在 UniFFI 边界是普通 `String`,要改类型,动面太大)、服务端数据队列 `mpsc::unbounded`(换成有界会改背压语义,要单独设计)、转发监听在 127.0.0.1 且 SOCKS 无认证(产品取舍)、`HostKeyChanged.expected` 带整个信任列表。
+- iOS:**端口转发已做**(见下一节);SFTP / 多标签 / 快照**还没做**。`xcodegen` 本机原本没有,本轮由用户在终端里跑过(官方 2.49.0,放在 scratchpad,用完会丢),**新增 Swift 文件后要重新 `xcodegen generate`**;新版 xcodegen 会把 `LastUpgradeCheck` 改成 1600、给 scheme 加 `buildArchitectures`,已手动还原成原值,免得提交里带无关改动。
+
+## iOS 端口转发(本轮)
+
+- 新增 `ForwardForm.swift`(纯逻辑:端口 / 主机校验、`ForwardSpec` 生成、一行描述 `-L 8080 → host:80`、核心 `forward: …` 错误分类)、`ForwardsSheet.swift`(弹层:已开的转发列表 + 新建本地 / 远程 / SOCKS)、`XSSHTests/ForwardFormTests.swift`(6 条)。`Backend` 新增 `forwards` / `addForward` / `removeForward`(都在串行队列上,`add_forward` 里有 `block_on`,不能放主线程);`TerminalModel` 新增 `forwards` / `forwardError` / `forwardBusy` 与开 / 拆方法,离开 `.connected` 状态时清空列表。入口:外屏系统工具栏、直板机控制条、内屏右侧竖条各一颗 `arrow.left.arrow.right`。25 条三语文案进了 `Localizable.xcstrings`。
+- **验证(模拟器 iPhone Duo + 本机临时 sshd)**:内屏连上后点竖条里的按钮开弹层 → 本地端口 18022 → 目标 127.0.0.1:2222 → 添加 → 列表出现 `-L 18022 → 127.0.0.1:2222`,Mac 上 `lsof` 看到 `XSSH` 进程监听 127.0.0.1:18022,**用 `ssh -p 18022` 穿过它真的登录并执行了命令**;点「停止」后监听消失、列表回到「还没有转发」。过程中发现并修了一个真问题:数字键盘没有回车 / 完成键,还盖住「添加」按钮(第一次手测点到键盘上,把端口敲成 22221)——现在键盘上方有「完成」按钮,表单可下划收键盘,内屏弹层默认大尺寸。
+- **没验证**:外屏(窄)和直板机控制条里的入口没在屏上看过(第 6 颗按钮会不会把控制条撑得太宽 / 外屏竖条放不放得下);远程转发和 SOCKS 两种没从界面开过(核心层有真服务器测试);错误文案(端口占用等)没在界面上触发过;App 切后台后转发是否被系统挂起没测;英文 / 繁体界面没看。
+- 手测时第一次点「添加」被键盘收起的动画吞掉了,要点第二次才生效——模拟器里的点击时机问题还是真有的小延迟,没深究。
+
+## Rust 核心加固(本轮,`mobile/core/xssh-core`)
+
+- **键盘交互式登录**:密码认证被拒、且服务器 `remaining_methods` 点名 `keyboard-interactive` 时,用同一个密码回答(`keyboard_interactive_with_password`)。第 1 轮每个问题都答密码;之后再出现新问题(验证码 / 二次密码)就放弃按 `AuthFailed` 处理,不会把密码重复发给第二个问题;最多 3 轮。判定逻辑是纯函数 `kbdint_step`(状态:密码是否已发出去过),有 4 条单测;二次复核时发现并修了一个真 bug:服务器先发一个不带问题的空请求、真正的密码提示在第二轮时,按"轮次"判断会把它当成第二个问题放弃,现在按"密码是否已发过"判断。**没对真实的只开 keyboard-interactive 的服务器跑过**(本机 sshd 走 PAM 要真实系统密码,没配)。
+- **指纹规范化**:`canonical_fingerprint` 去末尾 base64 填充 `=`、补缺的 `SHA256:` 前缀(前缀大小写不论),两边都归一后再比;本体大小写和内容仍逐字符比对。
+- **SOCKS 握手**:握手抽成 `socks_handshake`,总时限 10 秒(`SOCKS_HANDSHAKE_TIMEOUT`)、缓冲上限 1024 字节;沉默 / 乱发的本机客户端会被断开。
+- **转发**:`add_forward` 加 `add_lock` 串行化「查重→开监听→登记」;本地 / 动态转发的每条连接放进 `JoinSet`,拆转发(监听任务被 abort)时已建立的连接一并断开,原来拆了转发连接还挂在后台。**注意**:并发查重那条真机测试没有变异敏感性(同端口 `bind` 本来就会撞),锁是防御性的;拆转发断连接、SOCKS 超时两条还原代码后确实会红。
+- **SFTP 列表**:丢掉名字为空 / `.` / `..` / 含 `/` 或 NUL 的目录项(恶意服务器可借 `../../x` 逃出当前目录)。
+- **验证**:核心库 70 条单测通过,`clippy -D warnings` 干净;**对本机 `sshd`(127.0.0.1:2222,临时起、已关)跑了 `live_ssh` 全部 7 条**:原有 4 条(shell 往返、SFTP 往返、取消上传不动目标、跳板机)+ 新增 3 条(拆转发断连接、并发同端口只一个赢、沉默 SOCKS 被断开)全过。iOS:重新编 `XSSHCore.xcframework` 后 `xcodebuild test` 全过(FFI 接口没变,绑定不用重新生成)。
+- **Android 要拿到这些改动必须重打 `.so`**(本机没有 NDK / `cargo-ndk`,没打);iOS 的 `XSSHCore.xcframework` 本机已按新核心重编(在 `mobile/ios/Core/`,被 gitignore)。
+
+---
+
 # 会话记录:M3.220(2026-11-25,应用内更新一轮二次审核 + 独立审查的收尾修复:v0.8.1 已发)
 
 ## 做了什么(细节见 CHANGELOG [0.8.1])
