@@ -514,6 +514,14 @@ fn kbdint_step(password_sent: bool, prompt_count: usize, password: &str) -> Opti
     }
 }
 
+/// 密码认证被拒后要不要再用 keyboard-interactive 试同一个密码。
+/// 只在服务器点名了 keyboard-interactive、**并且已经不再接受 password** 时才试:
+/// OpenSSH 默认两样都开,密码输错时两样都还在清单里 —— 那时再试一遍只会让一次输错记成两次失败
+/// (更容易撞上 MaxAuthTries / fail2ban / pam_faillock),而且不会有不同的结果。
+fn should_try_kbdint(remaining: &[MethodKind]) -> bool {
+    remaining.contains(&MethodKind::KeyboardInteractive) && !remaining.contains(&MethodKind::Password)
+}
+
 /// 用 keyboard-interactive 把 [password] 答给服务器。成功返回 `true`,被拒或答不了返回 `false`。
 async fn keyboard_interactive_with_password(
     handle: &mut Handle<Handler>,
@@ -547,9 +555,7 @@ async fn authenticate(handle: &mut Handle<Handler>, target: &Target) -> Result<(
                 AuthResult::Success => true,
                 // 只开了 keyboard-interactive(没开 password)的服务器很常见(PAM / 2FA 前置):
                 // 密码认证被拒、而服务器点名了 keyboard-interactive 时,用同一个密码再试一遍。
-                AuthResult::Failure { remaining_methods, .. }
-                    if remaining_methods.contains(&MethodKind::KeyboardInteractive) =>
-                {
+                AuthResult::Failure { remaining_methods, .. } if should_try_kbdint(&remaining_methods) => {
                     keyboard_interactive_with_password(handle, &target.username, password.as_str()).await?
                 }
                 AuthResult::Failure { .. } => false,
@@ -1238,7 +1244,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_private_key, kbdint_step, socks_handshake, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
+    use super::{inspect_private_key, kbdint_step, should_try_kbdint, socks_handshake, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
 
     // 测试夹具:一把从生成起就公开的密钥,从未用于任何服务器。
     // 它在这份源码里明文可见是有意为之——公开的东西不是秘密。
@@ -1317,6 +1323,18 @@ dioxMPLPFmeyBOpHWcVTyesLJHbIA37SLvbIV0s0xJX2B2Es0mLxalNy7d
             drop(client);
             assert_eq!(socks_handshake(&mut server).await, Err(()));
         });
+    }
+
+    #[test]
+    fn kbdint_fallback_only_when_password_method_is_gone() {
+        use russh::MethodKind::{KeyboardInteractive as K, Password as P, PublicKey as Pk};
+        // 只开 keyboard-interactive:密码方式已被服务器关掉,值得换这条路。
+        assert!(should_try_kbdint(&[K]));
+        assert!(should_try_kbdint(&[Pk, K]));
+        // 默认的 OpenSSH:两样都开,密码输错 —— 不再多试一次。
+        assert!(!should_try_kbdint(&[P, K]));
+        assert!(!should_try_kbdint(&[P]));
+        assert!(!should_try_kbdint(&[]));
     }
 
     #[test]

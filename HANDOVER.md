@@ -27,7 +27,7 @@
 
 ## Rust 核心加固(本轮,`mobile/core/xssh-core`)
 
-- **键盘交互式登录**:密码认证被拒、且服务器 `remaining_methods` 点名 `keyboard-interactive` 时,用同一个密码回答(`keyboard_interactive_with_password`)。第 1 轮每个问题都答密码;之后再出现新问题(验证码 / 二次密码)就放弃按 `AuthFailed` 处理,不会把密码重复发给第二个问题;最多 3 轮。判定逻辑是纯函数 `kbdint_step`(状态:密码是否已发出去过),有 4 条单测;二次复核时发现并修了一个真 bug:服务器先发一个不带问题的空请求、真正的密码提示在第二轮时,按"轮次"判断会把它当成第二个问题放弃,现在按"密码是否已发过"判断。**没对真实的只开 keyboard-interactive 的服务器跑过**(本机 sshd 走 PAM 要真实系统密码,没配)。
+- **键盘交互式登录**:密码认证被拒、且服务器 `remaining_methods` 点名 `keyboard-interactive` **并且已不再列 `password`** 时(`should_try_kbdint`),用同一个密码回答(`keyboard_interactive_with_password`);默认的 OpenSSH 两样都开,密码输错时不再多试一次,免得一次输错记成两次失败(三次复核时改的)。第 1 轮每个问题都答密码;之后再出现新问题(验证码 / 二次密码)就放弃按 `AuthFailed` 处理,不会把密码重复发给第二个问题;最多 3 轮。判定逻辑是纯函数 `kbdint_step`(状态:密码是否已发出去过),有 4 条单测;二次复核时发现并修了一个真 bug:服务器先发一个不带问题的空请求、真正的密码提示在第二轮时,按"轮次"判断会把它当成第二个问题放弃,现在按"密码是否已发过"判断。**没对真实的只开 keyboard-interactive 的服务器跑过**(本机 sshd 走 PAM 要真实系统密码,没配)。
 - **指纹规范化**:`canonical_fingerprint` 去末尾 base64 填充 `=`、补缺的 `SHA256:` 前缀(前缀大小写不论),两边都归一后再比;本体大小写和内容仍逐字符比对。
 - **SOCKS 握手**:握手抽成 `socks_handshake`,总时限 10 秒(`SOCKS_HANDSHAKE_TIMEOUT`)、缓冲上限 1024 字节;沉默 / 乱发的本机客户端会被断开。
 - **转发**:`add_forward` 加 `add_lock` 串行化「查重→开监听→登记」;本地 / 动态转发的每条连接放进 `JoinSet`,拆转发(监听任务被 abort)时已建立的连接一并断开,原来拆了转发连接还挂在后台。**注意**:并发查重那条真机测试没有变异敏感性(同端口 `bind` 本来就会撞),锁是防御性的;拆转发断连接、SOCKS 超时两条还原代码后确实会红。
