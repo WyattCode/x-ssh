@@ -1,4 +1,4 @@
-# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;v0.8.3 已推送并打标签,另有 iOS 真机安装 + TestFlight 新构建;12-14 四、五次复核的修复已提交未推送)
+# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;v0.8.3 已推送并打标签,另有 iOS 真机安装 + TestFlight 新构建;12-14 四、五次复核的修复已推送,TestFlight 构建 4,两台 iPhone 真机已装)
 
 ## 做了什么(细节见 CHANGELOG [0.8.2] / [0.8.3])
 
@@ -33,7 +33,7 @@
 - **转发**:`add_forward` 加 `add_lock` 串行化「查重→开监听→登记」;本地 / 动态转发的每条连接放进 `JoinSet`,拆转发(监听任务被 abort)时已建立的连接一并断开,原来拆了转发连接还挂在后台。**注意**:并发查重那条真机测试没有变异敏感性(同端口 `bind` 本来就会撞),锁是防御性的;拆转发断连接、SOCKS 超时两条还原代码后确实会红。
 - **SFTP 列表**:丢掉名字为空 / `.` / `..` / 含 `/` 或 NUL 的目录项(恶意服务器可借 `../../x` 逃出当前目录)。
 - **验证**:核心库 71 条单测通过,`clippy -D warnings` 干净;**对本机 `sshd`(127.0.0.1:2222,临时起、已关)跑了 `live_ssh` 全部 7 条**:原有 4 条(shell 往返、SFTP 往返、取消上传不动目标、跳板机)+ 新增 3 条(拆转发断连接、并发同端口只一个赢、沉默 SOCKS 被断开)全过。iOS:重新编 `XSSHCore.xcframework` 后 `xcodebuild test` 全过(FFI 接口没变,绑定不用重新生成)。
-- **Android 要拿到这些改动必须重打 `.so`**(本机没有 NDK / `cargo-ndk`,没打);iOS 的 `XSSHCore.xcframework` 本机已按新核心重编(在 `mobile/ios/Core/`,被 gitignore)。
+- **Android 要拿到这些改动必须重打 `.so`**(当时以为本机没有 NDK;其实工具链在 `/Volumes/MDATA/android-toolchain`,见下面 12-14 一节。**安卓不归这条线管**);iOS 的 `XSSHCore.xcframework` 本机已按新核心重编(在 `mobile/ios/Core/`,被 gitignore)。
 
 
 ## 提交、推送、发版与真机(本轮收尾)
@@ -45,7 +45,7 @@
 - **TestFlight 上传(用户明确要求后做的)**:`xcodebuild archive`(`generic/platform=iOS`、`DEVELOPMENT_TEAM=U94V7JWVGH`、`-allowProvisioningUpdates`)→ `xcodebuild -exportArchive`,`ExportOptions.plist` 为 `method=app-store-connect`、`destination=upload`、`teamID=U94V7JWVGH`、`manageAppVersionAndBuildNumber=true`、`signingStyle=automatic`。输出 `Upload succeeded` / `EXPORT SUCCEEDED`。版本号仍是 0.1.0,构建号由 Xcode 自动递增。**我没登录 App Store Connect,不知道具体构建号,也没看处理结果**;出口合规若还在等回答,要在网页上点掉,构建才能分发给测试员。`ExportOptions.plist` 和归档只放在 scratchpad,**仓库里没有**,下次要用得重写(内容就是上面这几项)。
 - 这个构建含 iOS 端口转发,但**外屏 / 直板机入口、远程与 SOCKS 转发、错误文案、英文与繁体界面仍没人在屏上看过**,测试员反馈前别当已验证。
 
-## 四、五次复核(2026-12-14,已提交,**未推送**;已另传 TestFlight 构建 4)
+## 四、五次复核(2026-12-14,已推送;TestFlight 构建 4;两台 iPhone 真机已装)
 
 上面「复核时留着没改的小问题」两条这一轮都修了;「没人在屏上看过」的那几项这一轮在模拟器里看过了(见下)。
 
@@ -66,10 +66,14 @@
 - **仍没验证**:
   - 桌面端没在真实窗口里看过 —— 本机 `node_modules/electron/dist/Electron.app` 缺 `Contents/Frameworks`(Electron 安装不完整),`npm run dev` 起不来;要先重装 electron。
   - Windows Hello 开关禁用样式(只在 Windows 出现)、真机、键盘交互式登录对真实服务器、375pt 宽屏上的控制条(没有对应尺寸的模拟器)。
-  - Android 的 `.so` 没重编(本机没有 NDK),`accept_next` 这条修复要等重编才进 Android。
+  - Android 没有带这轮修复的正式构建:`accept_next` 这条核心修复要等负责安卓的人重编 `.so` 才进 Android(见下面「安卓的边界」)。
 - **留着没动**:keyboard-interactive 对 `echo=true` 的提示也会答密码(同一台服务器,风险低);`invalid-bits` 在渲染端没有专门译文(界面上选不到非法位数,走通用的「操作失败」)。
-- **提交**:`03d04ed` 核心、`71d8a03` iOS、`f472c80` 桌面、`1e6e9ce` 交接,都在本地 `main`,没推。
+- **提交**:`03d04ed` 核心、`71d8a03` iOS、`f472c80` 桌面、`1e6e9ce` 交接,另有 `858cb75` 交接。**已全部推到 `origin/main`**(用户确认后推的)。**没有打新标签**:桌面端这轮的两处修复(新开标签标记、禁用开关样式)还没进任何已发布版本,线上仍是 0.8.3。
 - **TestFlight(用户明确要求后上传)**:同上一次的流程(`xcodebuild archive` → `-exportArchive`,ExportOptions 不变),日志 `UPLOAD SUCCEEDED with no errors`,**版本 0.1.0、构建号 4**,含上面全部 iOS / 核心修改。App Store Connect 那边的处理结果、出口合规问答没看,要在网页上确认。
+- **TestFlight「测试内容」文案**:上一次给用户的那份对构建 4 仍适用,只有键盘那条过时了 —— 现在是带回车键的键盘(回车跳下一格、最后一格回车直接添加),不再有键盘上方的「完成」;另加了「`exit` 后转发失效、按钮变暗、重连恢复」「失败时内容不清空」「长主机名」「小屏控制条」几条。新文案已在对话里给了用户,由用户自己贴到 App Store Connect。
+- **真机安装(用户要求)**:Debug 配置、团队 `U94V7JWVGH`、`-destination generic/platform=iOS` 构建一次,`xcrun devicectl device install app` 装到两台:「Wy 的 iPhone Air」(`00008150-001219A60288401C`)和「Wy 的 iPhone Duo」(`00008160-00014C6436D0000A`),都返回 `App installed`。**只装了,没在真机上启动或操作**,真机表现仍待用户反馈。
+- **安卓的边界(用户 12-14 明确说「安卓不归你管」)**:这条线只管桌面、Rust 核心和 iOS;不构建 `mobile/android`、不对用户的安卓手机跑 adb、不改安卓代码,除非用户明确要求。核心改动影响安卓时在汇报里说一声即可。
+  - 这次在用户说这句话之前已经动过的:用 `/Volumes/MDATA/android-toolchain`(`env.sh` + 里面的 `cargo-ndk`、NDK 28.2、Gradle 9.8)重编了 `app/src/main/jniLibs/arm64-v8a/libxssh_ffi.so`、重打了 `app/build/outputs/apk/debug/app-debug.apk`(都被 gitignore,没进提交,安卓代码一行没改);对无线调试连着的 `192.168.10.164:36073`(型号 `M261DB`)发过几次 adb 查询和一次安装,全部超时,**没装上任何东西**。
 - **现场**:两台模拟器(`QA iPhone Air`、`iPhone Duo`)里留着一台测试主机 `Local`(`127.0.0.1:2222`);测试 sshd 已停。
 
 ---
