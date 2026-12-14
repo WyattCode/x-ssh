@@ -45,7 +45,7 @@
 - **TestFlight 上传(用户明确要求后做的)**:`xcodebuild archive`(`generic/platform=iOS`、`DEVELOPMENT_TEAM=U94V7JWVGH`、`-allowProvisioningUpdates`)→ `xcodebuild -exportArchive`,`ExportOptions.plist` 为 `method=app-store-connect`、`destination=upload`、`teamID=U94V7JWVGH`、`manageAppVersionAndBuildNumber=true`、`signingStyle=automatic`。输出 `Upload succeeded` / `EXPORT SUCCEEDED`。版本号仍是 0.1.0,构建号由 Xcode 自动递增。**我没登录 App Store Connect,不知道具体构建号,也没看处理结果**;出口合规若还在等回答,要在网页上点掉,构建才能分发给测试员。`ExportOptions.plist` 和归档只放在 scratchpad,**仓库里没有**,下次要用得重写(内容就是上面这几项)。
 - 这个构建含 iOS 端口转发,但**外屏 / 直板机入口、远程与 SOCKS 转发、错误文案、英文与繁体界面仍没人在屏上看过**,测试员反馈前别当已验证。
 
-## 四、五次复核(2026-12-14,已提交,**未推送**;TestFlight 上的构建不含这些)
+## 四、五次复核(2026-12-14,已提交,**未推送**;已另传 TestFlight 构建 4)
 
 上面「复核时留着没改的小问题」两条这一轮都修了;「没人在屏上看过」的那几项这一轮在模拟器里看过了(见下)。
 
@@ -68,6 +68,8 @@
   - Windows Hello 开关禁用样式(只在 Windows 出现)、真机、键盘交互式登录对真实服务器、375pt 宽屏上的控制条(没有对应尺寸的模拟器)。
   - Android 的 `.so` 没重编(本机没有 NDK),`accept_next` 这条修复要等重编才进 Android。
 - **留着没动**:keyboard-interactive 对 `echo=true` 的提示也会答密码(同一台服务器,风险低);`invalid-bits` 在渲染端没有专门译文(界面上选不到非法位数,走通用的「操作失败」)。
+- **提交**:`03d04ed` 核心、`71d8a03` iOS、`f472c80` 桌面、`1e6e9ce` 交接,都在本地 `main`,没推。
+- **TestFlight(用户明确要求后上传)**:同上一次的流程(`xcodebuild archive` → `-exportArchive`,ExportOptions 不变),日志 `UPLOAD SUCCEEDED with no errors`,**版本 0.1.0、构建号 4**,含上面全部 iOS / 核心修改。App Store Connect 那边的处理结果、出口合规问答没看,要在网页上确认。
 - **现场**:两台模拟器(`QA iPhone Air`、`iPhone Duo`)里留着一台测试主机 `Local`(`127.0.0.1:2222`);测试 sshd 已停。
 
 ---
