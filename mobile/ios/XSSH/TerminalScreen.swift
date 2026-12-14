@@ -186,6 +186,8 @@ struct TerminalScreen: View {
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button("Port Forwarding", systemImage: "arrow.left.arrow.right") { model.showsForwards = true }
+                        // 转发长在连接上:还没连上 / 会话已结束时开不了。
+                        .disabled(model.state != .connected)
                 }
                 ToolbarItem(placement: .bottomBar) {
                     Button("Disconnect", systemImage: "xmark", role: .destructive, action: onClose)
@@ -210,28 +212,31 @@ struct TerminalScreen: View {
             barButton("command", "Shortcuts", on: model.showsKeys) { withAnimation(.smooth(duration: 0.25)) { model.showsKeys.toggle() } }
             barButton("keyboard", "Keyboard", on: model.wantsKeyboard) { model.wantsKeyboard.toggle() }
             barButton("clipboard", "Paste") { model.paste() }
-            barButton("arrow.left.arrow.right", "Port Forwarding") { model.showsForwards = true }
+            barButton("arrow.left.arrow.right", "Port Forwarding", disabled: model.state != .connected) { model.showsForwards = true }
             barButton("xmark", "Disconnect", role: .destructive, action: onClose)
         }
         .padding(4)
         // 液态玻璃,可交互:按住时整条会像系统工具栏那样微微放大、随手指流动。
         .glassEffect(.regular.interactive(), in: Capsule())
         .environment(\.colorScheme, .dark)
-        // 这一排五个按钮居中(它比主机页的两颗按钮宽得多,靠右会偏)。
+        // 这一排六个按钮居中(它比主机页的两颗按钮宽得多,靠右会偏)。
         // 底边:没有键盘时离屏幕底 28pt(和系统底栏同一高度);键盘弹着时浮在键盘上方 8pt。
         .padding(.horizontal, 12).padding(.bottom, bottomInset < 60 ? 28 - bottomInset : 8)
     }
 
     private func barButton(_ icon: String, _ label: LocalizedStringKey, on: Bool = false, role: ButtonRole? = nil,
-                           action: @escaping () -> Void) -> some View {
+                           disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(role: role, action: action) {
             Image(systemName: icon)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(on ? Color.accentColor : (role == .destructive ? Color.red : Color.white))
-                .frame(width: 56, height: 44)
+                // 六颗按钮 56pt 一颗时整条 364pt,375pt 宽的屏幕放不下(两边还各有 12pt 边距):窄屏上每颗收窄,最窄 44pt。
+                .frame(minWidth: 44, maxWidth: 56, minHeight: 44, maxHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(disabled ? 0.35 : 1)
+        .disabled(disabled)
         .accessibilityLabel(Text(label))
     }
 

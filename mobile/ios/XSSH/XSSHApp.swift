@@ -436,6 +436,8 @@ struct RootView: View {
         let label: LocalizedStringKey
         var on = false
         var role: ButtonRole?
+        /// 现在点了没用(会话已结束时的端口转发):变暗、点不动。
+        var disabled = false
         let action: () -> Void
     }
 
@@ -450,7 +452,9 @@ struct RootView: View {
             })
             items.append(BarItem(id: "kbd", icon: "keyboard", label: "Keyboard", on: active.wantsKeyboard) { active.wantsKeyboard.toggle() })
             items.append(BarItem(id: "paste", icon: "clipboard", label: "Paste") { active.paste() })
-            items.append(BarItem(id: "fwd", icon: "arrow.left.arrow.right", label: "Port Forwarding") { active.showsForwards = true })
+            // 转发长在连接上:还没连上 / 会话已结束时开不了,按钮变暗(点进去也只会得到一句「会话未连接」)。
+            items.append(BarItem(id: "fwd", icon: "arrow.left.arrow.right", label: "Port Forwarding",
+                                 disabled: active.state != .connected) { active.showsForwards = true })
             items.append(BarItem(id: "close", icon: "xmark", label: "Disconnect", role: .destructive) { close() })
         }
         return items
@@ -465,10 +469,12 @@ struct RootView: View {
                         Image(systemName: item.icon)
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(item.on ? Color.accentColor : Color.white)
+                            .opacity(item.disabled ? 0.35 : 1)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(item.disabled)
                     .accessibilityLabel(Text(item.label))
                     .transition(.scale(scale: 0.5).combined(with: .opacity))
                 }

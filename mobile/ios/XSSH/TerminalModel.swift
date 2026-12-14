@@ -91,7 +91,8 @@ final class TerminalModel: Identifiable {
         }
     }
 
-    func addForward(_ spec: ForwardSpec) {
+    /// `onAdded`:真的开成了才调(面板据此清空输入框;失败时留着,改一个数就能再试)。
+    func addForward(_ spec: ForwardSpec, onAdded: @escaping @MainActor () -> Void = {}) {
         guard !forwardBusy else { return }
         forwardBusy = true
         forwardError = nil
@@ -99,8 +100,9 @@ final class TerminalModel: Identifiable {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.forwardBusy = false
-                if case .failure(let error) = result {
-                    self.forwardError = ForwardForm.text(for: ForwardForm.classify(error))
+                switch result {
+                case .success: onAdded()
+                case .failure(let error): self.forwardError = ForwardForm.text(for: ForwardForm.classify(error))
                 }
                 self.refreshForwards()
             }

@@ -6,6 +6,7 @@ struct ForwardsSheet: View {
     let model: TerminalModel
     var elevated = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var mode: ForwardMode = .local
     @State private var listenPort = ""
@@ -17,6 +18,7 @@ struct ForwardsSheet: View {
     private enum Field { case listen, host, port }
 
     private var card: Color { elevated ? .appSheetCard : .appCard }
+    private var page: Color { elevated ? .appSheet : .appBackground }
 
     var body: some View {
         NavigationStack {
@@ -25,21 +27,31 @@ struct ForwardsSheet: View {
                 newSection
             }
             .scrollContentBackground(.hidden)
-            // 数字键盘没有「完成 / 回车」键,还会盖住下面的「添加」:往下划表单收键盘,键盘上方也放一颗「完成」。
+            .background(page)
+            // 和主机编辑页同一套终端风格:等宽字体,小节标题前面一个绿色的 `# `。
+            .font(.system(.body, design: .monospaced))
+            // 上下拖表单就收键盘;端口框用带回车键的数字键盘(见主机编辑页的说明),回车跳到下一格 / 收键盘。
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Port Forwarding")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") { focused = nil }
+                // 同主机编辑页:紧凑宽度(外屏竖条 / 直板机)按钮放底部工具栏,竖条最上面一格紧挨状态区,不放那儿。
+                if sizeClass == .compact {
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("Done", systemImage: "checkmark") { dismiss() }
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done", systemImage: "checkmark") { dismiss() }
+                    }
                 }
             }
         }
         .environment(\.colorScheme, .dark)
-        // 内屏(宽)直接开到大尺寸:表单有五六行,半高放不下;窄屏保留半高,可上拉。
-        .presentationDetents(elevated ? [.large] : [.medium, .large])
+        // 一律开到大尺寸:表单有五六行加说明,半高时「添加」和说明都被裁在屏幕外;
+        // 而且窄屏上弹层和终端都是黑底,半高时分不出哪里是弹层。
+        .presentationDetents([.large])
         .onAppear { model.refreshForwards() }
         .onDisappear { model.clearForwardError() }
     }
@@ -47,13 +59,15 @@ struct ForwardsSheet: View {
     // MARK: 已开的转发
 
     private var activeSection: some View {
-        Section("Active") {
+        Section {
             if model.forwards.isEmpty {
                 Text("No forwards yet.").foregroundStyle(.secondary).listRowBackground(card)
             }
             ForEach(model.forwards, id: \.id) { f in
                 HStack {
+                    // 目标主机名可能很长:一行放不下就先缩小、再从中间省略,别把「停止」挤走或折成两行。
                     Text(verbatim: ForwardForm.summary(f)).font(.system(.body, design: .monospaced))
+                        .lineLimit(1).minimumScaleFactor(0.75).truncationMode(.middle)
                     Spacer(minLength: 8)
                     Button("Stop", role: .destructive) { model.removeForward(id: f.id) }
                         .buttonStyle(.borderless)
@@ -64,6 +78,8 @@ struct ForwardsSheet: View {
                     Button("Stop", role: .destructive) { model.removeForward(id: f.id) }
                 }
             }
+        } header: {
+            Text(verbatim: "# ").foregroundStyle(Color.green) + Text("Active")
         }
     }
 
@@ -78,26 +94,33 @@ struct ForwardsSheet: View {
             }
             .pickerStyle(.segmented)
             .listRowBackground(card)
-            .onChange(of: mode) { _, _ in inputError = nil }
+            .onChange(of: mode) { _, _ in clearErrors() }
+            // 改了任何一格,上一次的错误提示就过时了(「2222 端口已被占用」还挂着,而框里已经是别的端口)。
+            .onChange(of: listenPort) { _, _ in clearErrors() }
+            .onChange(of: targetHost) { _, _ in clearErrors() }
+            .onChange(of: targetPort) { _, _ in clearErrors() }
 
-            TextField(listenLabel, text: $listenPort)
-                .keyboardType(.numberPad).focused($focused, equals: .listen)
-                .listRowBackground(card)
+            field(listenLabel, text: $listenPort, example: mode == .dynamic ? "1080" : "8080", id: .listen)
+                .keyboardType(.numbersAndPunctuation)
+                .submitLabel(mode == .dynamic ? .done : .next)
+                .onSubmit { if mode == .dynamic { submit() } else { focused = .host } }
             if mode != .dynamic {
-                TextField(mode == .local ? "Destination host (on the server)" : "Destination host (on this device)",
-                          text: $targetHost, prompt: Text(verbatim: "127.0.0.1"))
+                field(mode == .local ? "Destination host (on the server)" : "Destination host (on this device)",
+                      text: $targetHost, example: "127.0.0.1", id: .host)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .focused($focused, equals: .host)
-                    .listRowBackground(card)
-                TextField("Destination port", text: $targetPort)
-                    .keyboardType(.numberPad).focused($focused, equals: .port)
-                    .listRowBackground(card)
+                    .keyboardType(.URL)
+                    .submitLabel(.next)
+                    .onSubmit { focused = .port }
+                field("Destination port", text: $targetPort, example: "80", id: .port)
+                    .keyboardType(.numbersAndPunctuation)
+                    .submitLabel(.done)
+                    .onSubmit(submit)
             }
             Button("Add", action: submit)
                 .disabled(model.forwardBusy)
                 .listRowBackground(card)
         } header: {
-            Text("New forward")
+            Text(verbatim: "# ").foregroundStyle(Color.green) + Text("New forward")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(modeHint)
@@ -105,7 +128,20 @@ struct ForwardsSheet: View {
                     Text(message).foregroundStyle(.red)
                 }
             }
+            // 表单整体设了正文大小的等宽字体,说明文字要自己收回到脚注大小。
+            .font(.system(.footnote, design: .monospaced))
         }
+    }
+
+    /// 一格输入:标题常驻在上面一行小字,下面是输入框(占位文字只是个例子)。
+    /// 标题不能只当占位文字:三格里两格是纯数字,填上以后就分不清哪格是哪个端口了。
+    private func field(_ label: LocalizedStringKey, text: Binding<String>, example: String, id: Field) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            TextField(text: text, prompt: Text(verbatim: example)) { Text(label) }
+                .focused($focused, equals: id)
+        }
+        .listRowBackground(card)
     }
 
     private var listenLabel: LocalizedStringKey {
@@ -133,6 +169,11 @@ struct ForwardsSheet: View {
         }
     }
 
+    private func clearErrors() {
+        inputError = nil
+        model.clearForwardError()
+    }
+
     private func submit() {
         switch ForwardForm.makeSpec(mode: mode, localPort: listenPort, remoteHost: targetHost, remotePort: targetPort) {
         case .failure(let error):
@@ -140,9 +181,11 @@ struct ForwardsSheet: View {
         case .success(let spec):
             inputError = nil
             focused = nil
-            model.addForward(spec)
-            listenPort = ""
-            targetPort = ""
+            // 开成了才清空:失败(端口被占 / 服务器拒绝)时留着填的内容,改一个数就能再试。
+            model.addForward(spec) {
+                listenPort = ""
+                targetPort = ""
+            }
         }
     }
 }

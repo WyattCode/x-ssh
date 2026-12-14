@@ -192,6 +192,9 @@ final class Backend: @unchecked Sendable {
         if closed {
             running = false
             onOutput?(.closed(exitStatus: exitStatus))
+            // shell 结束了(远端 `exit`)但 SSH 连接本身还活着:不收掉的话,这条连接上的端口转发会一直开着
+            // (界面上已经显示「会话已结束」、转发列表也清空了,端口却还被占着、流量还在走),直到重连或关页面。
+            tearDown()
         }
     }
 }
