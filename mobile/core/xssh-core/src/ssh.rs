@@ -311,7 +311,7 @@ struct Handler {
     /// 它一关闭,终端还会以为自己断了。
     shell_channel: Arc<Mutex<Option<ChannelId>>>,
     /// 远端端口转发(-R):服务器监听端口 → 本机目标。没有对应规则的 forwarded-tcpip 直接拒。
-    remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>>,
+    remote_dests: RemoteDests,
 }
 
 impl Handler {
@@ -413,21 +413,31 @@ impl client::Handler for Handler {
             .remote_dests
             .lock()
             .ok()
-            .and_then(|m| m.get(&connected_port).cloned());
+            .and_then(|m| m.get(&connected_port).map(|d| (d.host.clone(), d.port)));
         let Some((host, port)) = dest else {
             // 丢掉 reply = 拒绝这条通道。
             drop(reply);
             return Ok(());
         };
         reply.accept().await;
-        tokio::spawn(async move {
+        let conn = tokio::spawn(async move {
             let mut tcp = match TcpStream::connect((host.as_str(), port)).await {
                 Ok(t) => t,
                 Err(_) => return,
             };
             let mut stream = channel.into_stream();
             let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
-        });
+        })
+        .abort_handle();
+        // 记在这条转发名下:拆转发时连同已建立的连接一起断(见 `RemoteDest`)。
+        // 接受通道的这一小段时间里转发已经被拆了,就当场断掉。
+        match self.remote_dests.lock().ok().as_mut().and_then(|m| m.get_mut(&connected_port)) {
+            Some(dest) => {
+                dest.conns.retain(|c| !c.is_finished());
+                dest.conns.push(conn);
+            }
+            None => conn.abort(),
+        }
         Ok(())
     }
 
@@ -460,7 +470,7 @@ impl Probe {
         tx: mpsc::UnboundedSender<ServerMsg>,
         known_key: Option<String>,
         shell_channel: Arc<Mutex<Option<ChannelId>>>,
-        remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>>,
+        remote_dests: RemoteDests,
     ) -> Handler {
         Handler {
             tx,
@@ -592,6 +602,28 @@ pub struct Ssh {
     forwards: ForwardBook,
 }
 
+/// 一条远程转发:服务器那头的连接要接到本机的哪里,以及这条转发上正开着的连接。
+///
+/// 从表里拿掉(拆转发 / 断开 / 会话析构)就把这些连接一起断:本地和 SOCKS 转发拆掉时
+/// 已建立的连接会跟着断(监听任务里的 `JoinSet`),远程转发原来不会 —— 界面上已经「停止」,
+/// 连进来的连接却还在后台继续走。
+struct RemoteDest {
+    host: String,
+    port: u16,
+    conns: Vec<AbortHandle>,
+}
+
+impl Drop for RemoteDest {
+    fn drop(&mut self) {
+        for conn in &self.conns {
+            conn.abort();
+        }
+    }
+}
+
+/// 服务器端口 → 那条远程转发。连接处理器(收到服务器开来的通道)和台账共用。
+type RemoteDests = Arc<Mutex<HashMap<u32, RemoteDest>>>;
+
 /// 一条连接上的转发台账。
 struct ForwardBook {
     next_id: AtomicU64,
@@ -599,7 +631,7 @@ struct ForwardBook {
     /// 都能通过查重。只在 `add_forward` 里持有,不碰 `live`,所以 `forwards()` 不会被它卡住。
     add_lock: Mutex<()>,
     live: Mutex<HashMap<ForwardId, LiveForward>>,
-    remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>>,
+    remote_dests: RemoteDests,
 }
 
 struct LiveForward {
@@ -608,7 +640,7 @@ struct LiveForward {
 }
 
 impl ForwardBook {
-    fn new(remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>>) -> Self {
+    fn new(remote_dests: RemoteDests) -> Self {
         Self {
             next_id: AtomicU64::new(1),
             add_lock: Mutex::new(()),
@@ -691,7 +723,7 @@ impl Ssh {
                 }
             };
 
-            let remote_dests: Arc<Mutex<HashMap<u32, (String, u16)>>> =
+            let remote_dests: RemoteDests =
                 Arc::new(Mutex::new(HashMap::new()));
             let handler = probe.handler(
                 tx,
@@ -998,10 +1030,11 @@ impl Ssh {
                     }),
                 }
             })?;
-        let dest = (
-            dest_host(&spec.remote_host).to_string(),
-            spec.remote_port,
-        );
+        let dest = RemoteDest {
+            host: dest_host(&spec.remote_host).to_string(),
+            port: spec.remote_port,
+            conns: Vec::new(),
+        };
         if let Ok(mut map) = self.forwards.remote_dests.lock() {
             map.insert(port, dest);
         }

@@ -633,6 +633,8 @@ struct HostEditor: View {
     @State private var keyProblem: String?
     @State private var importing = false
     @State private var copied = false
+    /// 已经有一把密钥时点「生成」:先确认,别一下把能用的密钥换掉。
+    @State private var confirmingGenerate = false
     @State private var saveFailed = false
     @FocusState private var focus: Field?
     let onSave: (Host, Credentials) -> Bool
@@ -688,7 +690,9 @@ struct HostEditor: View {
                     Text(verbatim: "# ") .foregroundStyle(Color.green) + Text("Server")
                 } footer: {
                     if !portText.isEmpty, port == nil {
+                        // 表单整体设了正文大小的等宽字体,脚注要自己收回到脚注大小(下面私钥那段说明同理)。
                         Text("Port must be between 1 and 65535.").foregroundStyle(.red)
+                            .font(.system(.footnote, design: .monospaced))
                     }
                 }
                 .listRowBackground(cardColor)
@@ -794,13 +798,25 @@ struct HostEditor: View {
                 .onSubmit { focus = nil; refreshKeyInfo() }
                 .onChange(of: credentials.passphrase) { _, _ in refreshKeyInfo() }
             // 一行一个按钮:三个并排在窄的弹层里会把文字挤成竖排。
-            Button("Generate", systemImage: "key", action: generate).fullWidthSeparator()
+            // 已经有密钥时「生成」是破坏性的:新密钥的公钥还没上服务器,保存后旧私钥就从钥匙串里没了、找不回来。
+            // 界面上换前换后几乎一样(都是一行算法 + 指纹),手滑点到很难发现 —— 先问一句。
+            Button("Generate", systemImage: "key") {
+                if credentials.privateKey.isEmpty { generate() } else { focus = nil; confirmingGenerate = true }
+            }
+            .fullWidthSeparator()
+            .confirmationDialog("Replace the current key?", isPresented: $confirmingGenerate, titleVisibility: .visible) {
+                Button("Replace", role: .destructive, action: generate)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The new key won't sign in until its public key is added to the server. The current key is removed from this device when you save.")
+            }
             Button("Import…", systemImage: "arrow.down.doc") { importing = true }.fullWidthSeparator()
             Button("Paste", systemImage: "clipboard", action: pasteKey).fullWidthSeparator()
         } header: {
             Text(verbatim: "# ") .foregroundStyle(Color.green) + Text("Private Key")
         } footer: {
             Text("The key is stored in the Keychain on this device. Add the public key to ~/.ssh/authorized_keys on the server.")
+                .font(.system(.footnote, design: .monospaced))
         }
                 .listRowBackground(cardColor)
     }
