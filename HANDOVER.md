@@ -1,4 +1,4 @@
-# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;v0.8.3 已推送并打标签,另有 iOS 真机安装 + TestFlight 新构建)
+# 会话记录:M3.221(2026-12-06,补记 v0.8.2 / 0.8.3 的缺口 + 桌面端三个遗留小问题;v0.8.3 已推送并打标签,另有 iOS 真机安装 + TestFlight 新构建;12-14 四、五次复核的修复已提交未推送)
 
 ## 做了什么(细节见 CHANGELOG [0.8.2] / [0.8.3])
 
@@ -44,6 +44,31 @@
 - **真机安装**:用 Debug 配置、团队 `U94V7JWVGH` 构建并 `devicectl device install app` 装到用户的真机「Wy?s iPhone Air」(UDID `00008150-001219A60288401C`)。装前先 `mobile/tools/build-ios-core.sh` 重编了 xcframework(含 `70f2c2c`)。**没启动、没在真机上操作过**;首次运行要在「设置 → 通用 → VPN 与设备管理」信任开发者。
 - **TestFlight 上传(用户明确要求后做的)**:`xcodebuild archive`(`generic/platform=iOS`、`DEVELOPMENT_TEAM=U94V7JWVGH`、`-allowProvisioningUpdates`)→ `xcodebuild -exportArchive`,`ExportOptions.plist` 为 `method=app-store-connect`、`destination=upload`、`teamID=U94V7JWVGH`、`manageAppVersionAndBuildNumber=true`、`signingStyle=automatic`。输出 `Upload succeeded` / `EXPORT SUCCEEDED`。版本号仍是 0.1.0,构建号由 Xcode 自动递增。**我没登录 App Store Connect,不知道具体构建号,也没看处理结果**;出口合规若还在等回答,要在网页上点掉,构建才能分发给测试员。`ExportOptions.plist` 和归档只放在 scratchpad,**仓库里没有**,下次要用得重写(内容就是上面这几项)。
 - 这个构建含 iOS 端口转发,但**外屏 / 直板机入口、远程与 SOCKS 转发、错误文案、英文与繁体界面仍没人在屏上看过**,测试员反馈前别当已验证。
+
+## 四、五次复核(2026-12-14,已提交,**未推送**;TestFlight 上的构建不含这些)
+
+上面「复核时留着没改的小问题」两条这一轮都修了;「没人在屏上看过」的那几项这一轮在模拟器里看过了(见下)。
+
+- **Bug(iOS / Rust)**:
+  - 远端 `exit` 后转发还活着:shell 结束时界面显示「会话已结束」、转发列表清空,但 SSH 连接和监听端口没收掉,端口继续被占、流量继续走,直到重连或关页面。`Backend.tick()` 在 `closed` 时调 `tearDown()`。
+  - `accept` 出错后转发"假死":监听循环一出错就退出,台账里还显示开着、端口没人接、已建立的连接也被掐。改成 `accept_next()`:出错歇 100ms 接着接(`mobile/core/xssh-core/src/ssh.rs`,本地和 SOCKS 两处)。
+  - 添加失败时表单被清空:`TerminalModel.addForward(_:onAdded:)`,只有开成功才清空输入框。
+- **Bug(桌面)**:「+」/ 新建标签快捷键的 `paletteNewTab` 标记会漏到下一次 Ctrl+K —— 命令面板已经开着时再按快捷键,面板的 open watch 不会再跑,标记没人消费,下一次 Ctrl+K 对已连接主机按回车会开出重复标签。`openNewTabPalette()` 在面板已开时直接返回,`togglePalette()` 关闭时清标记;`paletteNewTab.test.ts` 补 2 条。
+- **iOS 端口转发面板重做(`ForwardsSheet.swift`)**,对齐主机编辑页:
+  - 每格输入的标题常驻在上方一行小字(原来标题只是占位文字,填上数字就分不清哪格是哪个端口,目标主机那格只显示 `127.0.0.1`)。
+  - 弹层一律 `.large`(原来直板机半高:「添加」贴底、说明被裁、黑底弹层压黑底终端分不出边界)。
+  - 等宽字体、绿色 `# ` 小节标题、关闭按钮在紧凑宽度下放底部工具栏。
+  - 端口框改 `.numbersAndPunctuation`(带回车键),回车跳下一格、最后一格回车直接添加;去掉键盘上方悬浮的「完成」。
+  - 改了任意一格就清掉上一次的错误提示;已开启列表里很长的主机名先缩小再从中间省略。
+- **其它界面**:会话未连接 / 已结束时三处端口转发入口变暗、点不动(`TerminalScreen` 的工具栏项和 `barButton`、`RootView.BarItem.disabled`);直板机控制条按钮宽度改成 44–56pt 自适应(六颗 56pt 的按钮在 375pt 宽屏上放不下)。桌面设置里 `.row.toggle.disabled` 原来只有类名没有样式(Windows Hello 不可用时那一行和能点的一样),补了禁止光标 / 不变色 / 开关变淡。
+- **模拟器实测**(回环测试 sshd,`-seedHostKey` + `-autoOpen` + `-autoTrust`):直板机(iPhone Air)上本地 / 远程 / SOCKS 三种转发都开成功并从 Mac 连通;停止后端口关闭;`exit` 后端口关闭、服务器端会话进程消失、「重新连接」可用;端口被占时提示正确且内容保留;iPhone Duo 外屏 / 内屏的入口和面板正常,折叠切换不断线;简中 / 英文 / 繁中文案完整。
+- **门禁**:vitest 111 文件 1014 通过 | 2 skip、`typecheck`、`lint:i18n`;Rust `cargo test -p xssh-core --lib` 71 通过、clippy `-D warnings` 干净;iOS `xcodebuild test` 16 通过。`ios/Core` 的 xcframework 已按新核心重编。
+- **仍没验证**:
+  - 桌面端没在真实窗口里看过 —— 本机 `node_modules/electron/dist/Electron.app` 缺 `Contents/Frameworks`(Electron 安装不完整),`npm run dev` 起不来;要先重装 electron。
+  - Windows Hello 开关禁用样式(只在 Windows 出现)、真机、键盘交互式登录对真实服务器、375pt 宽屏上的控制条(没有对应尺寸的模拟器)。
+  - Android 的 `.so` 没重编(本机没有 NDK),`accept_next` 这条修复要等重编才进 Android。
+- **留着没动**:keyboard-interactive 对 `echo=true` 的提示也会答密码(同一台服务器,风险低);`invalid-bits` 在渲染端没有专门译文(界面上选不到非法位数,走通用的「操作失败」)。
+- **现场**:两台模拟器(`QA iPhone Air`、`iPhone Duo`)里留着一台测试主机 `Local`(`127.0.0.1:2222`);测试 sshd 已停。
 
 ---
 
