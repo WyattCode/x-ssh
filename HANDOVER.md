@@ -80,6 +80,33 @@
 
 # 会话记录:M3.220(2026-11-25,应用内更新一轮二次审核 + 独立审查的收尾修复:v0.8.1 已发)
 
+## 六次复核(2026-12-14,提交 `d795b0e`,**未推送**;真机和 TestFlight 上仍是旧代码)
+
+范围:Rust 核心、iOS、桌面端 `keyManager.ts`(只读,没发现问题)。安卓没碰。
+
+**修了什么**
+
+- **停止远程转发不断已建立的连接**(`mobile/core/xssh-core/src/ssh.rs`):`server_channel_open_forwarded_tcpip` 里接进来的连接原来是裸 `tokio::spawn`,拆转发只取消了服务器上的监听,已连进来的连接照旧在后台走;本地 / SOCKS 转发靠监听任务里的 `JoinSet` 会一起断。现在 `remote_dests` 的值换成 `RemoteDest { host, port, conns: Vec<AbortHandle> }`(类型别名 `RemoteDests`),`Drop` 时中止名下所有连接 —— 拆转发、`disconnect`、`Ssh` 析构都是从表里拿掉这一项,所以三条路都覆盖了。接受通道那一小段时间里转发已被拆的,当场中止。
+- **已有密钥时点「生成」直接换掉**(`mobile/ios/XSSH/HostsView.swift`):换前换后界面几乎一样,保存后旧私钥从钥匙串删除、找不回来。现在已有密钥时先弹 `confirmationDialog`(三个新文案,简 / 繁 / 英都在 `Localizable.xcstrings`);没有密钥时仍直接生成。
+- **主机编辑页脚注字号偏大**(同文件):表单整体设了正文大小的等宽字体,脚注(私钥说明、端口错误提示)要自己收回 `.footnote`,和端口转发面板一致。
+
+**验证**
+
+- `cargo test -p xssh-core --lib` 71 通过;`cargo clippy -p xssh-core -p xssh-ffi --all-targets -- -D warnings` 干净。
+- `xcodebuild test`(QA iPhone Air)16 通过;重编了 `XSSHCore.xcframework`。
+- 模拟器实测(loopback sshd):远程转发 18090 上挂一条连接,点「停止」—— 修之前连接一直开着,修之后约 2 秒内关闭。替换密钥的确认弹窗出现,点外面取消后指纹不变。
+- 桌面端这轮没改动,没重跑。
+
+**没做 / 没验**
+
+- 没推送、没重传 TestFlight、没重装真机。
+- 信任 / 密钥变更 / 连接失败卡片这轮没看;确认弹窗只看了简体,英文和繁体只确认了文案在 catalog 里。
+- `server_channel_open_forwarded_tcpip` 里连本机目标的 `TcpStream::connect` 仍没有超时(目标不通时靠系统默认超时),没改。
+- **核心改动影响安卓**:安卓重编 `.so` 后远程转发的行为会跟着变(停止时断开已有连接)。安卓不归这条线管,没动、没编。
+- 提交时工作区里还有别人未提交的安卓文件和 `mobile/HANDOVER.md` 里一行安卓记录,没带进提交。
+- **写交接文档时出过一次事故**:我的脚本把 `mobile/HANDOVER.md` 的工作区副本清空了。已提交内容从 `HEAD` 恢复;那一行未提交的安卓记录(「二次复核后又看了…」)是照安卓那个会话记录里的编辑命令重新套上去的,`git diff` 与事故前一致(仍是那 1 行改动),但请负责安卓的人提交前再看一眼。
+
+
 ## 做了什么(细节见 CHANGELOG [0.8.1])
 
 - v0.8.0 发布后对 updater 做**二次审核 + 独立代码审查**,修 9 条:①打包形态彻底忽略 `XSSH_UPDATE_FEED_URL`(electron-builder 26 不签更新清单,客户端只校验清单自述的 sha512,打包态认环境变量 = 能设变量的人可以让 Windows 静默装任意代码,且版本只升不降、装上洗不掉;覆盖改为仅未打包生效,打包版带该变量启动打醒目日志);②删掉 `before-quit` 里的手动 `quitAndInstall`(`autoInstallOnAppQuit=true` 时库自带退出安装钩子,而 `will-quit` 的 preventDefault 会让 before-quit 多轮派发、手动调用又把内部的 `quitAndInstallCalled` 复位开门,可能并发两个安装器,且手动调用是非静默会弹向导);③异常原文不再上界面(主进程分 5 个稳定机器码 `update-channel-404`/`update-rate-limited`/`update-check-timeout`/`update-network`/`update-check-failed`,广播与 IPC 只带码、原文只进 `host.log`,三语短句);④检查更新加 20 s 超时;⑤新增 `app:getUpdateState` 回读并把 `start()` 移到建窗口之后;⑥「已是最新」不再挂「前往下载」;⑦删卡片里死的名/备注展示与占位;⑧`scripts/lint-i18n.mjs` 加中文半角标点禁令(半角逗号、半角冒号后接汉字即报错);⑨切语言时错误文案跟随重算(展示走 computed,不存成品文案)。
