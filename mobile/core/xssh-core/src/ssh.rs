@@ -954,7 +954,7 @@ impl Ssh {
             // 已建立的连接跟着断,不会拆了转发还有连接挂在后台。
             let mut conns = tokio::task::JoinSet::new();
             loop {
-                let Ok((tcp, _)) = listener.accept().await else { break };
+                let Some(tcp) = accept_next(&listener).await else { continue };
                 while conns.try_join_next().is_some() {}
                 let handle = handle.clone();
                 let dest = dest.clone();
@@ -972,7 +972,7 @@ impl Ssh {
         let join = self.runtime.spawn(async move {
             let mut conns = tokio::task::JoinSet::new();
             loop {
-                let Ok((tcp, _)) = listener.accept().await else { break };
+                let Some(tcp) = accept_next(&listener).await else { continue };
                 while conns.try_join_next().is_some() {}
                 let handle = handle.clone();
                 conns.spawn(async move {
@@ -1068,6 +1068,24 @@ async fn pipe_direct(
     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
     Ok(())
 }
+
+/// 接一条进来的连接。出错返回 `None`(调用方接着等下一条),不结束监听。
+///
+/// `accept` 的错几乎都是一时的:文件描述符用光(手机上每个进程的上限很低,SOCKS 代理后面挂个浏览器就可能撞上)、
+/// 对端在排队时就断了。原来一出错就退出循环 —— 转发在台账里还"开着",端口却再也没人接,
+/// 已经建立的连接也跟着被掐掉。歇一下再接:描述符是别的连接关掉后才会空出来的,立刻重试只会空转。
+async fn accept_next(listener: &TcpListener) -> Option<TcpStream> {
+    match listener.accept().await {
+        Ok((tcp, _)) => Some(tcp),
+        Err(_) => {
+            tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+            None
+        }
+    }
+}
+
+/// `accept` 出错后隔多久再试。
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// SOCKS5 握手(问候 + CONNECT 请求)的总时限。本机别的应用连上来却不说话,不能把任务挂一辈子。
 const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
