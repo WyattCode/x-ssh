@@ -1511,9 +1511,14 @@ export const useSessions = defineStore('sessions', {
 
     togglePalette(open?: boolean): void {
       this.paletteOpen = open ?? !this.paletteOpen
+      // A new-tab request nobody consumed dies with the palette, never with the next open.
+      if (!this.paletteOpen) this.paletteNewTab = false
     },
     /** "+" / new-tab shortcut: the palette, where picking a host always opens a new tab. */
     openNewTabPalette(): void {
+      // Already open (the shortcut pressed over a Ctrl+K palette): the palette's open watch does
+      // not run again, so the flag would sit there and turn the NEXT Ctrl+K into new-tab mode.
+      if (this.paletteOpen) return
       this.paletteNewTab = true
       this.togglePalette(true)
     },

@@ -1135,7 +1135,7 @@ async function loadHelloStatus(): Promise<void> {
     helloAvailable.value = s.available
   } catch { /* ignore */ }
 }
-/** 开关行是带 role=switch 的 label:键盘按空格 / 回车时等同于点击它。 */
+/** 开关行是带 role=switch 的 label:键盘按空格时等同于点击它(只绑空格:ARIA switch 只要求空格,回车留给输入法)。 */
 function clickSelf(e: Event): void {
   // 只处理焦点就在开关行自己身上的按键;行里将来若嵌了输入框 / 按钮,它们的空格不能被抢走。
   if (e.target !== e.currentTarget) return
@@ -2167,6 +2167,17 @@ function onLockPassEnter(e: KeyboardEvent): void {
 .row.toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+/* 点了没反应的开关行(Windows Hello 不可用 / 正在切换)得看得出来:原来只挂了 class、没有样式,
+   它和能点的行长得一模一样(手型光标、悬停变色)。 */
+.row.toggle.disabled {
+  cursor: not-allowed;
+}
+.row.toggle.disabled:hover {
+  background: none;
+}
+.row.toggle.disabled .switch {
+  opacity: 0.45;
 }
 .row.list {
   min-height: 48px;

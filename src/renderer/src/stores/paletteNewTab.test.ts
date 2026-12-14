@@ -98,6 +98,27 @@ describe('sessions: the palette new-tab flag', () => {
     expect(s.paletteNewTab, 'the next Ctrl+K is jump-to-session mode again').toBe(false)
   })
 
+  it('the new-tab shortcut over an already-open palette leaves no flag behind', () => {
+    // Ctrl+K, then the new-tab shortcut while the palette is up: the palette's
+    // open watch does not fire again, so a flag set here would never be consumed
+    // and the next Ctrl+K would silently open duplicates instead of jumping.
+    const s = useSessions()
+    s.togglePalette(true)
+    s.openNewTabPalette()
+    expect(s.paletteOpen).toBe(true)
+    expect(s.paletteNewTab).toBe(false)
+    s.togglePalette(false)
+    s.togglePalette(true)
+    expect(s.paletteNewTab).toBe(false)
+  })
+
+  it('closing the palette drops a new-tab request that was never consumed', () => {
+    const s = useSessions()
+    s.openNewTabPalette()
+    s.togglePalette(false)
+    expect(s.paletteNewTab).toBe(false)
+  })
+
   it('the two paths the flag picks between show different verbs', () => {
     // enterVerb() falls through to pal.connect when newTabMode skips the
     // live-pane lookup, and to pal.switch when it does not. If the two ever
