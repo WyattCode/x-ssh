@@ -23,4 +23,14 @@ describe('设置开关行的键盘可达性', () => {
       expect(r).toContain('@keydown.space="clickSelf"')
     }
   })
+
+  it('toggleHello 在 helloBusy 时直接返回(禁用行不重入)', () => {
+    const start = src.indexOf('async function toggleHello')
+    expect(start, 'toggleHello() 不见了').toBeGreaterThanOrEqual(0)
+    const body = src.slice(start, src.indexOf('async function testHello', start))
+    expect(
+      body,
+      'helloBusy 期间行显示禁用样式,但点击/空格仍会再发一次 setEnabled 并把 helloBusy 提前清掉'
+    ).toMatch(/helloAvailable\.value === 'unavailable'\s*\|\|\s*helloBusy\.value\s*\)\s*return/)
+  })
 })

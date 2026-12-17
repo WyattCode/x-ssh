@@ -4,12 +4,19 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+### Fixed
+- **Windows Hello 开关在切换进行中仍可重入**:`toggleHello` 只判了 `unavailable`、没判 `helloBusy`,
+  `helloBusy` 期间行显示为禁用样式,但点击/空格仍会再发一次 `setEnabled` 并把 `helloBusy` 提前置回
+  `false`。现在 `helloBusy` 时直接返回。(2026-12-18 二次审核发现的既有问题)
+
 ## [0.8.4] - 2026-12-18
 
 ### Fixed
-- **命令面板「+」的新开标签标记会漏到下一次 Ctrl+K**:面板已经开着时再按新建标签快捷键(「+」/快捷键),
-  `paletteNewTab` 标记没人消费,下一次 Ctrl+K 对已连接主机按回车会开出重复标签(应该跳回已开的会话)。
-  现在面板已开时不再设标记,关闭面板时把标记清掉。
+- **命令面板新开标签标记的存储层不变量加固**:`openNewTabPalette()` 在面板已开时早退、关闭面板时清掉
+  `paletteNewTab`,面板打开时 `newTabMode` 只消费一次。原实现只在「面板已开着时又调用
+  `openNewTabPalette()`」时泄漏标记,下一次 Ctrl+K 对已连接主机按回车会开出重复标签;当前快捷键在面板
+  打开时被 `App.vue` 的 `modalCount()` 守卫拦住、`+` 按钮也被 `inset:0` 的 `.overlay` 盖住,该路径
+  实际不可达——这次是把不变量钉进 store 并补测试(2026-12-18 二次审核更正措辞)。
 - **设置里禁用的开关行看不出禁用**(Windows Hello 不可用、正在切换时):`.row.toggle.disabled`
   原来只挂了类名没有样式,和能点的行一模一样;补上禁止光标、悬停不变色、开关变淡。
 

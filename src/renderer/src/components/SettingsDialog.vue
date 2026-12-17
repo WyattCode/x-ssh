@@ -1144,7 +1144,7 @@ function clickSelf(e: Event): void {
 }
 
 async function toggleHello(): Promise<void> {
-  if (!helloSupported.value || helloAvailable.value === 'unavailable') return
+  if (!helloSupported.value || helloAvailable.value === 'unavailable' || helloBusy.value) return
   helloBusy.value = true
   try {
     const s = await window.api.userVerify.setEnabled(!helloEnabled.value)
