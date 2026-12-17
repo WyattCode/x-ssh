@@ -1,11 +1,11 @@
-# 会话记录:M3.222(2026-12-18,v0.8.4 发布;真机更新检查被仓库转私有卡住;二次审核两处小修)
+# 会话记录:M3.222(2026-12-18,v0.8.4 发布 + Windows 真机自动更新链路验通;真机更新检查曾被仓库转私有卡住;二次审核两处小修)
 
 ## 做了什么(细节见 CHANGELOG [0.8.4])
 
 - **发 v0.8.4**:本地门禁通过(typecheck 0 错、vitest **111 文件 1015 通过** | 2 个 `localAccess.test.ts` 软链接 EPERM 失败——Windows 无建软链接权限的原有环境失败,非 skip;`lint:i18n`、`check:contrast`、`build` 通过);`849cd6a` `chore: release 0.8.4`(package.json + package-lock 0.8.4;package-lock 之前还停在 0.8.1,借补装依赖一并同步),打 tag `v0.8.4` 并推 `origin/main`。CI 四个 job 全绿;Release 9 个资产齐全(`X-SSH-Setup-0.8.4.exe` 81199326 B + blockmap + `latest.yml` + mac dmg/zip/blockmap/`latest-mac.yml`/`SHA256SUMS-macos.txt`),下载的安装包 sha512/size 与 `latest.yml` 一致。0.8.4 桌面端内容 = `f472c80`(命令面板新开标签标记不变量 + 设置禁用开关行样式)+ 12-14 已审过的核心 / iOS 改动(见 M3.221)。
 - **本机 Windows 环境备忘**:PATH 里没有 node/npm;`D:\Apps\WinPlay\resources\node\node.exe`(v24.19.0)可直接跑 `node_modules` 里的工具;缺 npm 时从 registry 下 npm tarball 跑 `npm-cli.js`(npm 12.2.3)补装依赖(`node_modules` 原来停在 0.8.0 前,缺 `electron-updater`,typecheck 报 Cannot find module;`npm install` 补了 8 个包)。
-- **真机升级(做到一半)**:本机原来装的是 0.7.1(`D:\Apps\X-SSH`,用户手动关掉后)用 `X-SSH-Setup-0.8.3.exe /S` 原地升级成 0.8.3(oneClick 会先按卸载注册表 `UninstallString` 把旧的卸掉;注册表 DisplayVersion 0.8.3、exe ProductVersion 0.8.3.0)。启动 0.8.3 后经 CDP(`--remote-debugging-port=9222` 读 `window.api.getUpdateState()`)看到更新状态是 `error: update-channel-404`、没有开始下载(`%LOCALAPPDATA%\x-ssh-updater` 没有 pending 目录,只有一份 0.8.3 安装器副本 `installer.exe`)。
-- **根因:仓库现在是 private**。未认证访问 `api.github.com/repos/WyattCode/x-ssh/releases/latest` 与 `releases/latest/download/latest.yml` 都是 404(GitHub 对私有仓库匿名返回 404);应用里 electron-updater 不带 token,拿不到更新清单。仓库 `updated_at` 为 `2026-12-06T19:56:52Z`(约 12-07 03:56 +0800,0.8.3 发完不久);README 的下载链接、更新说明都依赖公开 Releases(11-01 起仓库是 public)。**待用户拍板**:转回 public,或保持私有另建公开 feed(独立 releases 仓库 / 静态 feed,改 `build.publish` 发 0.8.5)。
+- **真机升级**:本机原来装的是 0.7.1(`D:\Apps\X-SSH`,用户手动关掉后)用 `X-SSH-Setup-0.8.3.exe /S` 原地升级成 0.8.3(oneClick 会先按卸载注册表 `UninstallString` 把旧的卸掉;注册表 DisplayVersion 0.8.3、exe ProductVersion 0.8.3.0)。第一次启动 0.8.3 经 CDP(`--remote-debugging-port=9222` 读 `window.api.getUpdateState()`)看到 `error: update-channel-404`、没开始下载——**根因是仓库当时是 private**:未认证访问 `api.github.com/repos/WyattCode/x-ssh/releases/latest` 与 `releases/latest/download/latest.yml` 都是 404(GitHub 对私有仓库匿名返回 404),electron-updater 不带 token 拿不到清单。仓库 `updated_at` 为 `2026-12-06T19:56:52Z`(约 12-07 03:56 +0800,0.8.3 发完不久);README 的下载链接、更新说明都依赖公开 Releases(11-01 起仓库是 public)。
+- **转回 public 后验通整条链路**(用户确认):`gh repo edit WyattCode/x-ssh --visibility public`;匿名 `releases/latest/download/latest.yml` 可读(0.8.4)。启动 0.8.3 → CDP 看到状态 `available(0.8.4)` → `downloaded`(约 6 s;`%LOCALAPPDATA%\x-ssh-updater\pending\X-SSH-Setup-0.8.4.exe` 81199326 B,实算 sha512 与 `latest.yml` 一致,`update-info.json` 齐全)→ CDP `window.close()` 正常退出 → 库内建退出安装静默跑完(约 8–10 s,无向导)→ `X-SSH.exe` ProductVersion 0.8.4.0、注册表 DisplayVersion 0.8.4 → 启动 0.8.4,状态 `idle + fresh + latest 0.8.4`,UA `x-ssh/0.8.4`。**0.8.2 的 NSIS 命名修复、oneClick 静默安装、库内建退出安装钩子在真 Windows 上全部验过。**
 - **二次审核(2026-12-18)**:独立审查代理 + 自查——`f472c80` 逻辑无缺陷(所有入口/关闭路径核过)、发布元数据一致、12-14 核心/iOS 改动无新问题。两处小发现已修:
   1. CHANGELOG [0.8.4] 原措辞说「面板已开着时再按新建标签快捷键」会触发泄漏,实际 v0.8.3 里 `App.vue` 的 `modalCount()` 守卫已拦掉非 palette 快捷键、`+` 按钮也被 `inset:0` 的 `.overlay` 盖住,该路径不可达;`f472c80` 的修复是存储层不变量加固。措辞已改准确。
   2. 既有小 bug:`toggleHello` 只判 `unavailable` 不判 `helloBusy`,`helloBusy` 期间行显示禁用样式但点击/空格仍会重入、并把 `helloBusy` 提前清掉;已加 `|| helloBusy.value` 守卫 + 静态测试(`settingsSwitchA11y.test.ts`),记在 CHANGELOG [Unreleased]。
@@ -13,13 +13,15 @@
 ## 验证
 
 - 本地门禁 + 构建通过;CI 四个 job 全绿;v0.8.4 产物 sha512/size 与清单一致;0.8.3 安装器 sha512 与 v0.8.3 `latest.yml` 一致。
-- 真机:0.8.3 已装、能启动、CDP 可读状态机、更新失败被正确归成稳定机器码(界面不露原文)。
+- **Windows 真机自动更新全链路**:0.8.3 → 检查到 0.8.4 → 自动下载(sha512 核对一致)→ 退出静默安装 → 0.8.4 启动且「已是最新」(见上)。
+- 仓库私有期间的 404 被正确归成稳定机器码 `update-channel-404`(界面不露原文)。
 
 ## 没验证 / 已知
 
-- **Windows 自动下载 + 退出静默安装仍未验**:卡在仓库私有导致检查更新 404(见上)。仓库公开或换 feed 后,再启动 0.8.3 走一次 0.8.3 → 0.8.4 升级。
-- 本机现停在 0.8.3(`D:\Apps\X-SSH`);测试实例已关;`%LOCALAPPDATA%\x-ssh-updater\installer.exe` 里是 0.8.3 安装器副本。
-- 仓库私有时 0.8.x 客户端都会显示「找不到更新源(清单不存在)」(错误分类正确,但功能不可用)。
+- 本机现停在 0.8.4(`D:\Apps\X-SSH`,已是真机升级上来的);`%LOCALAPPDATA%\x-ssh-updater\pending\` 留着 0.8.4 的下载缓存(下次检查会复用/清理,没删)。
+- 本机 `api.github.com` 匿名限额(60/h/IP)当时已打满(403),但 electron-updater 走的是 `github.com/.../releases/latest` 网页端点 + `releases/download/...` 直链,不经过 api.github.com;限额耗尽时的客户端行为仍未测。
+- **仓库别再转 private**:私有期间匿名 `latest.yml` 404,0.8.x 客户端全部显示「找不到更新源(清单不存在)」。要私有化必须先另建公开 feed(独立 releases 仓库 / 静态 feed,改 `build.publish` 发新版)。
+- tag 之后的两处小修(`5e60d10` `toggleHello` 守卫 + CHANGELOG 措辞)尚未进任何已发布版本(记在 [Unreleased]);线上仍以 v0.8.4 为准。
 
 ---
 
