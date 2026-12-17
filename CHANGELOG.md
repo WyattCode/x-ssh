@@ -4,6 +4,8 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-18
+
 ### Changed
 - **更新提示 toast 文案压到单行**:Windows 的「发现新版本 {v}，正在后台下载」/「新版本 {v} 已下载，下次退出时
   自动安装」与 macOS 的提示在 toast 的 360px 宽度里折成两行;三语文案压短(英文、繁中同步),在应用真实
