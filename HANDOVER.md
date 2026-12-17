@@ -1,4 +1,4 @@
-# 会话记录:M3.222(2026-12-18,v0.8.4 发布 + Windows 真机自动更新链路验通;真机更新检查曾被仓库转私有卡住;二次审核两处小修)
+# 会话记录:M3.222(2026-12-18,v0.8.4 发布 + Windows 真机自动更新链路验通;真机更新检查曾被仓库转私有卡住;二次审核两处小修;v0.8.5 已发并真机验通)
 
 ## 做了什么(细节见 CHANGELOG [0.8.4])
 
@@ -19,10 +19,10 @@
 
 ## 没验证 / 已知
 
-- 本机现停在 0.8.4(`D:\Apps\X-SSH`,已是真机升级上来的);`%LOCALAPPDATA%\x-ssh-updater\pending\` 留着 0.8.4 的下载缓存(下次检查会复用/清理,没删)。
+- 本机现停在 0.8.5(`D:\Apps\X-SSH`,真机升级上来的);`%LOCALAPPDATA%\x-ssh-updater\pending\` 留着 0.8.5 的下载缓存(下次检查会复用/清理,没删)。
 - 本机 `api.github.com` 匿名限额(60/h/IP)当时已打满(403),但 electron-updater 走的是 `github.com/.../releases/latest` 网页端点 + `releases/download/...` 直链,不经过 api.github.com;限额耗尽时的客户端行为仍未测。
 - **仓库别再转 private**:私有期间匿名 `latest.yml` 404,0.8.x 客户端全部显示「找不到更新源(清单不存在)」。要私有化必须先另建公开 feed(独立 releases 仓库 / 静态 feed,改 `build.publish` 发新版)。
-- tag 之后的两处小修(`5e60d10` `toggleHello` 守卫 + CHANGELOG 措辞)尚未进任何已发布版本(记在 [Unreleased]);线上仍以 v0.8.4 为准。
+- **v0.8.5 已发并真机验通(同日)**:`ba9da46` `chore: release 0.8.5`(含 `5e60d10` `toggleHello` 守卫、`91516d1` 更新 toast 文案压单行、CHANGELOG 措辞更正),tag `v0.8.5` 推送;CI 四个 job 全绿,Release 9 个资产,`X-SSH-Setup-0.8.5.exe` 81789042 B 与 `latest.yml` 一致。真机 0.8.4 → 0.8.5:`available(0.8.5)` → `downloading` 3%→78% → `downloaded`(12 s,pending exe sha512 与清单一致)→ 关窗约 8 s 静默装成 0.8.5.0(注册表 0.8.5)→ 启动 `idle/fresh/latest 0.8.5`、UA `x-ssh/0.8.5`;安装包 `app.asar` 里新文案在、旧句 0 处。
 
 ---
 
