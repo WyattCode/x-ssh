@@ -9,6 +9,7 @@
 - **二次审核(2026-12-18)**:独立审查代理 + 自查——`f472c80` 逻辑无缺陷(所有入口/关闭路径核过)、发布元数据一致、12-14 核心/iOS 改动无新问题。两处小发现已修:
   1. CHANGELOG [0.8.4] 原措辞说「面板已开着时再按新建标签快捷键」会触发泄漏,实际 v0.8.3 里 `App.vue` 的 `modalCount()` 守卫已拦掉非 palette 快捷键、`+` 按钮也被 `inset:0` 的 `.overlay` 盖住,该路径不可达;`f472c80` 的修复是存储层不变量加固。措辞已改准确。
   2. 既有小 bug:`toggleHello` 只判 `unavailable` 不判 `helloBusy`,`helloBusy` 期间行显示禁用样式但点击/空格仍会重入、并把 `helloBusy` 提前清掉;已加 `|| helloBusy.value` 守卫 + 静态测试(`settingsSwitchA11y.test.ts`),记在 CHANGELOG [Unreleased]。
+- **更新提示 toast 文案压到单行(同日)**:`app.updateAvailableWin` / `app.updateDownloaded` / `app.updateAvailableMac` 三语共 9 条压短(原 Windows 两句在 toast 360px 宽里折成两行);在运行中的 0.8.4 里注入真实 `.toast` DOM(含 15px 图标 + gap)实测:旧文案 52px 高 → 新文案 36px 单行,英文两条原超宽的两句也换成了单行版本(记在 CHANGELOG [Unreleased])。
 
 ## 验证
 
