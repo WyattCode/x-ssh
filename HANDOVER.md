@@ -1,3 +1,26 @@
+# 会话记录:M3.223(2026-12-18,右键菜单「复制」在占用鼠标的程序里不再变灰;v0.8.6 已发并真机验通)
+
+## 做了什么(细节见 CHANGELOG [0.8.6])
+
+- **起因**:用户反馈「右键复制经常被抢占」,具体是菜单「复制」是灰的——在 Codex / tmux / vim 这类占用鼠标的程序里,程序自己画选区、终端没有选区,右键「复制」靠 `lastAppCopy`(程序上一次 OSC 52 复制的文本);但它在任意按键(`term.onKey`)和 2 分钟 TTL(`APP_COPY_TTL_MS`)后就被清掉,在 Codex 里选完字接着打字、或稍等一会儿再右键就灰了。
+- **改法**(`TerminalView.vue`):删掉 `term.onKey` 的清零与 `APP_COPY_TTL_MS` 过期;`openMenu` 里用 `programOwnsTerminal`(备用屏或鼠标跟踪)判断是否把 `lastAppCopy` 作为菜单「复制」的目标,不再只看鼠标跟踪。没有任何程序复制可用时仍显示「按住 Shift 拖动」提示。新增 `terminalAppCopy.test.ts` 静态钉住(无按键清零 / 无 TTL / 按 programOwnsTerminal 取值)。
+- **发 v0.8.6**:本地门禁通过(typecheck、vitest **112 文件 1018 通过** | 2 个 `localAccess.test.ts` 软链接 EPERM 环境失败、lint:i18n、check:contrast);`b8ee958` `chore: release 0.8.6`(package.json + package-lock 0.8.6,CHANGELOG `[0.8.6]`),打 tag `v0.8.6` 并推 `origin/main`。
+
+## 验证
+
+- CI:Windows 侧 `test-build` / `rust-core` / `release` 全绿,Release v0.8.6 已发布(`latest.yml` + `X-SSH-Setup-0.8.6.exe` 81789369 B + blockmap);`release-mac` 长时间 queued 等 macOS runner(用户问「为什么这么久」:Windows 已发完,卡的是 mac 排队,不阻塞 Windows 包)。
+- 真机 0.8.5 → 0.8.6:`available(0.8.6)` → `downloading` 4% → `downloaded`(约 6 s;pending exe sha512 与 `latest.yml` 一致)→ 关窗约 8 s 静默装成 0.8.6.0(注册表 0.8.6)→ 启动 `idle/fresh/latest 0.8.6`、UA `x-ssh/0.8.6`;连启两次都正常。
+- 首次启动 0.8.6 时有一次 CDP 连不上、进程退出(疑与安装器刚结束的竞态),无崩溃事件 / 转储,随后三次启动都正常,未深究。
+
+## 没验证 / 已知
+
+- **右键复制修复没在真实 Codex / tmux 会话里手测**(只有静态测试 + typecheck);需用户在实际会话里选字→打字→右键确认。
+- 若程序从不发 OSC 52(或 base64 超过 65536 字节上限被闸门拒绝),菜单「复制」仍会是灰的并显示 Shift 拖动提示。
+- `release-mac` 截至写完仍在 queued,不影响 Windows 发布。
+- 顺带发现:`HANDOVER.md` 第 602–605 行有一段字面量 `... [OUTPUT TRUNCATED - 201,391 chars omitted ...] ...`(之前某次会话把截断的工具输出写进了交接文档,丢了一段历史记录),本次未动。
+
+---
+
 # 会话记录:M3.222(2026-12-18,v0.8.4 发布 + Windows 真机自动更新链路验通;真机更新检查曾被仓库转私有卡住;二次审核两处小修;v0.8.5 已发并真机验通)
 
 ## 做了什么(细节见 CHANGELOG [0.8.4])
