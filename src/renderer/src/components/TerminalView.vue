@@ -211,11 +211,12 @@ const menu = reactive({ open: false, x: 0, y: 0, hasSel: false, appCopy: null as
  * The last text a program copied through OSC 52 (Codex / Claude Code / vim …).
  * Those programs take over the mouse: a drag selects inside *their* UI, the
  * terminal itself has no selection, and the right-click Copy used to be greyed
- * out even though the text is highlighted on screen. Copy now uses this text
- * when the terminal has no selection of its own (only while it's recent).
+ * out even though the text is highlighted on screen. Copy uses this text while
+ * the program still owns the terminal — it is deliberately NOT cleared on key
+ * presses (typing right after selecting is the normal Codex/tmux flow) nor
+ * expired after a timeout: both used to turn the menu's Copy grey again.
  */
-let lastAppCopy: { text: string; at: number } | null = null
-const APP_COPY_TTL_MS = 2 * 60 * 1000
+let lastAppCopy: string | null = null
 /** The context menu element — measured after it opens so it can be kept inside the window. */
 const menuEl = ref<HTMLElement | null>(null)
 
@@ -279,11 +280,16 @@ function openMenu(e: MouseEvent): void {
   // A program owns the mouse (Codex, vim, tmux mouse mode…): a plain drag goes to
   // it, Shift+drag makes a terminal selection. Say so when Copy has nothing to copy.
   menu.mouseApp = !!term && term.modes.mouseTrackingMode !== 'none'
-  // The program's own copy only counts while it still owns the mouse (its
-  // highlight is what the user sees) and it's recent. Otherwise an old OSC 52
-  // text could overwrite whatever the user copied elsewhere since.
-  const recent = lastAppCopy && Date.now() - lastAppCopy.at < APP_COPY_TTL_MS ? lastAppCopy.text : null
-  menu.appCopy = menu.hasSel || !menu.mouseApp ? null : recent
+  // A program that owns the terminal (alternate screen or mouse tracking) draws its
+  // own selection — the terminal has none of its own. Copy then uses the program's
+  // last OSC 52 copy, for as long as the program still owns the terminal.
+  const owns =
+    !!term &&
+    programOwnsTerminal({
+      mouseTracking: term.modes.mouseTrackingMode,
+      altScreen: term.buffer.active.type === 'alternate'
+    })
+  menu.appCopy = menu.hasSel || !owns ? null : lastAppCopy
   menu.x = e.clientX
   menu.y = e.clientY
   menu.open = true
@@ -724,7 +730,7 @@ onMounted(() => {
       toast(t('term.copyFail'), 'error')
       return true
     }
-    lastAppCopy = { text, at: Date.now() }
+    lastAppCopy = text
     return true
   })
 
@@ -865,9 +871,6 @@ onMounted(() => {
     }
   }
   imeBridge = attachImeBridge(term, send, imeAbort.signal)
-  term.onKey(() => {
-    lastAppCopy = null
-  })
   offData = window.api.ssh.onData((payload) => {
     if (payload.sessionId === props.sessionId) {
       if (pendingFit) writeWithPendingFit(payload.data)

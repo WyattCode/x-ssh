@@ -4,6 +4,13 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+### Fixed
+- **占用鼠标的程序里右键菜单「复制」经常是灰的**:Codex / tmux / vim 这类程序自己画选区,终端没有选区,
+  右键「复制」靠程序上一次 OSC 52 复制的文本(`lastAppCopy`);但它原来在任意按键(`term.onKey`)或 2 分钟
+  后就被清掉——在 Codex 里选完字接着打字、或稍等一会儿再右键,「复制」就灰了。现在只要程序仍占着终端
+  (备用屏或鼠标跟踪),菜单「复制」一直可用程序最近一次 OSC 52 复制的文本(不再因按键或时间失效);
+  没有任何程序复制可用时仍显示「按住 Shift 拖动」提示。新增 `terminalAppCopy.test.ts` 静态钉住。
+
 ## [0.8.5] - 2026-12-18
 
 ### Changed
