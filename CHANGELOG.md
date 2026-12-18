@@ -4,6 +4,8 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-18
+
 ### Fixed
 - **占用鼠标的程序里右键菜单「复制」经常是灰的**:Codex / tmux / vim 这类程序自己画选区,终端没有选区,
   右键「复制」靠程序上一次 OSC 52 复制的文本(`lastAppCopy`);但它原来在任意按键(`term.onKey`)或 2 分钟
