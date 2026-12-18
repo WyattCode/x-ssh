@@ -214,7 +214,8 @@ const menu = reactive({ open: false, x: 0, y: 0, hasSel: false, appCopy: null as
  * out even though the text is highlighted on screen. Copy uses this text while
  * the program still owns the terminal — it is deliberately NOT cleared on key
  * presses (typing right after selecting is the normal Codex/tmux flow) nor
- * expired after a timeout: both used to turn the menu's Copy grey again.
+ * expired after a timeout: both used to turn the menu's Copy grey again. It is
+ * dropped once the program releases the terminal (see the onWriteParsed hook).
  */
 let lastAppCopy: string | null = null
 /** The context menu element — measured after it opens so it can be kept inside the window. */
@@ -274,6 +275,17 @@ watch(
   }
 )
 
+/** Does a full-screen / mouse-owning program have this terminal right now? */
+function terminalOwnedByProgram(): boolean {
+  return (
+    !!term &&
+    programOwnsTerminal({
+      mouseTracking: term.modes.mouseTrackingMode,
+      altScreen: term.buffer.active.type === 'alternate'
+    })
+  )
+}
+
 function openMenu(e: MouseEvent): void {
   e.preventDefault()
   menu.hasSel = !!term?.hasSelection()
@@ -283,12 +295,7 @@ function openMenu(e: MouseEvent): void {
   // A program that owns the terminal (alternate screen or mouse tracking) draws its
   // own selection — the terminal has none of its own. Copy then uses the program's
   // last OSC 52 copy, for as long as the program still owns the terminal.
-  const owns =
-    !!term &&
-    programOwnsTerminal({
-      mouseTracking: term.modes.mouseTrackingMode,
-      altScreen: term.buffer.active.type === 'alternate'
-    })
+  const owns = terminalOwnedByProgram()
   menu.appCopy = menu.hasSel || !owns ? null : lastAppCopy
   menu.x = e.clientX
   menu.y = e.clientY
@@ -629,13 +636,7 @@ onMounted(() => {
   // Only an action made while a program already has the terminal opens the window:
   // Enter on `cat file` at a shell prompt is a key press too, and must not.
   markUserAction = () => {
-    if (!term) return
-    remoteClipboard.userActed(
-      programOwnsTerminal({
-        mouseTracking: term.modes.mouseTrackingMode,
-        altScreen: term.buffer.active.type === 'alternate'
-      })
-    )
+    remoteClipboard.userActed(terminalOwnedByProgram())
   }
   /** A press that started on this terminal is still held. */
   let pressedHere = false
@@ -732,6 +733,18 @@ onMounted(() => {
     }
     lastAppCopy = text
     return true
+  })
+
+  // lastAppCopy belongs to the program that owns the terminal. Once it lets go
+  // (leaves the alternate screen and stops tracking the mouse), forget the text:
+  // the next program (vim, less…) has no copy of its own and must not offer an
+  // earlier program's text in the right-click menu. Mode changes are escape
+  // sequences, so onWriteParsed is where the new ownership is visible.
+  let programOwned = false
+  term.onWriteParsed(() => {
+    const owns = terminalOwnedByProgram()
+    if (programOwned && !owns) lastAppCopy = null
+    programOwned = owns
   })
 
   // Terminal-style copy/paste shortcuts. Ctrl+C only copies when text is

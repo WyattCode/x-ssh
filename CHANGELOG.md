@@ -4,6 +4,17 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+### Fixed
+- **程序释放终端后右键「复制」不再残留上一个程序的文本**:0.8.6 让 `lastAppCopy` 在程序占用终端期间
+  一直可用,但程序退出(离开备用屏并关闭鼠标跟踪)后没有清掉——之后在 vim / less 这类没复制过的程序
+  里右键「复制」会把上一个程序(Codex / tmux)的旧文本写进剪贴板。现在终端输出解析后一旦发现程序已
+  不再占用终端,就清空 `lastAppCopy`;`terminalAppCopy.test.ts` 同步补钉。
+- **CI 发布前校验 macOS 更新清单**:`scripts/verify-release-manifest.mjs` 支持第二参数指定清单文件
+  (默认 `latest.yml`),`release-mac` 作业发布前对 `latest-mac.yml` 与 dmg / zip 逐项核对 sha512 与
+  大小;两个发布步骤的 `fail_on_unmatched_files` 改为 `true`,文件没匹配上会直接失败而不是静默少传。
+- **文档更正**:README 下载表的 Windows 文件名改为 `X-SSH-Setup-<version>.exe`(与 0.8.2 起的实际资产名
+  一致);CHANGELOG [0.8.6] 的提示文案补上 macOS 的 Option。
+
 ## [0.8.6] - 2026-12-18
 
 ### Fixed
@@ -11,7 +22,7 @@
   右键「复制」靠程序上一次 OSC 52 复制的文本(`lastAppCopy`);但它原来在任意按键(`term.onKey`)或 2 分钟
   后就被清掉——在 Codex 里选完字接着打字、或稍等一会儿再右键,「复制」就灰了。现在只要程序仍占着终端
   (备用屏或鼠标跟踪),菜单「复制」一直可用程序最近一次 OSC 52 复制的文本(不再因按键或时间失效);
-  没有任何程序复制可用时仍显示「按住 Shift 拖动」提示。新增 `terminalAppCopy.test.ts` 静态钉住。
+  没有任何程序复制可用时仍显示「按住 Shift（macOS 为 Option）拖动」提示。新增 `terminalAppCopy.test.ts` 静态钉住。
 
 ## [0.8.5] - 2026-12-18
 
