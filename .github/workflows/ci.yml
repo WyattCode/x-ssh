@@ -131,7 +131,7 @@ jobs:
             release/*.exe
             release/*.blockmap
             release/latest.yml
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
 
   # ---------------------------------------------------------------------------
   # macOS (Apple Silicon / arm64). Runs *after* the Windows release job:
@@ -187,6 +187,12 @@ jobs:
           # keychain we do not control; we explicitly ship unsigned.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      - name: Verify update manifest against artifacts
+        # Same tripwire as the Windows job (0.8.1 post-mortem): latest-mac.yml is
+        # the feed electron-updater reads on macOS — assert every entry exists in
+        # release/ with matching sha512/size before anything is uploaded or published.
+        run: node scripts/verify-release-manifest.mjs release latest-mac.yml
+
       - name: Write checksums
         run: |
           set -euo pipefail
@@ -223,4 +229,4 @@ jobs:
             release/*.blockmap
             release/latest-mac.yml
             release/SHA256SUMS-macos.txt
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true

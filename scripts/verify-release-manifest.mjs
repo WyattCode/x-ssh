@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * verify-release-manifest.mjs — assert release/latest.yml matches the artifacts on disk.
+ * verify-release-manifest.mjs — assert an update manifest (latest.yml or latest-mac.yml) matches the artifacts on disk.
  *
  * Why this exists (v0.8.1 post-mortem): electron-builder's NSIS manifest and the
  * published asset names were produced by two different space-normalizations of a
@@ -20,7 +20,13 @@
  *   - the manifest's `size` equals the file's byte size.
  *
  * Any problem prints "manifest value vs actual value" and the process exits 1.
- * Usage: node scripts/verify-release-manifest.mjs [releaseDir]   (default: release)
+ * The same shape is used by electron-builder for both feeds (files[].url /
+ * sha512 / size, top-level path), so the second argument picks the manifest:
+ *   - Windows: latest.yml      (the release job's default)
+ *   - macOS:   latest-mac.yml  (release-mac passes it explicitly)
+ *
+ * Usage: node scripts/verify-release-manifest.mjs [releaseDir] [manifestFile]
+ *        (defaults: release, latest.yml)
  */
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -29,7 +35,11 @@ import { join, resolve, sep } from 'node:path'
 import process from 'node:process'
 
 const releaseDir = resolve(process.argv[2] ?? 'release')
-const manifestPath = join(releaseDir, 'latest.yml')
+const manifestName = process.argv[3] ?? 'latest.yml'
+if (manifestName.includes('/') || manifestName.includes('\\') || manifestName === '.' || manifestName === '..') {
+  fail(`manifest name "${manifestName}" must be a bare file name inside ${releaseDir}`)
+}
+const manifestPath = join(releaseDir, manifestName)
 
 function fail(msg) {
   console.error(`FAIL: ${msg}`)
@@ -166,7 +176,7 @@ for (const entry of entries) {
   try {
     actual = await stat(filePath)
   } catch {
-    console.error(`FAIL: ${entry.name}: listed in latest.yml but does not exist in ${releaseDir}`)
+    console.error(`FAIL: ${entry.name}: listed in ${manifestName} but does not exist in ${releaseDir}`)
     problems++
     continue
   }
@@ -196,4 +206,4 @@ for (const entry of entries) {
 if (problems > 0) {
   fail(`${problems} problem(s) in ${manifestPath} vs ${releaseDir} — do NOT publish this manifest`)
 }
-console.log(`latest.yml verified: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} against ${releaseDir}`)
+console.log(`${manifestName} verified: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} against ${releaseDir}`)

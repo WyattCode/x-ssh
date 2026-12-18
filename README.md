@@ -13,7 +13,7 @@
 
 | 平台 | 文件 |
 | --- | --- |
-| Windows x64 | `X-SSH Setup <version>.exe` |
+| Windows x64 | `X-SSH-Setup-<version>.exe` |
 | macOS (Apple Silicon) | `X-SSH-<version>-arm64.dmg`,或 `X-SSH-<version>-arm64-mac.zip`(解压得到 `X-SSH.app`) |
 
 发布页同时附 `SHA256SUMS-macos.txt`(dmg 与 zip 各一行,共两行)。在安装目录里执行下面
