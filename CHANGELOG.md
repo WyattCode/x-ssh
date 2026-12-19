@@ -4,6 +4,8 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-19
+
 ### Fixed
 - **程序释放终端后右键「复制」不再残留上一个程序的文本**:0.8.6 让 `lastAppCopy` 在程序占用终端期间
   一直可用,但程序退出(离开备用屏并关闭鼠标跟踪)后没有清掉——之后在 vim / less 这类没复制过的程序
