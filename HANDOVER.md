@@ -12,18 +12,21 @@
   2. `scripts/verify-release-manifest.mjs` 支持第二参数指定清单文件(默认 `latest.yml`);`release-mac` 构建后新增「Verify update manifest against artifacts」对 `latest-mac.yml` 校验;两个发布步骤 `fail_on_unmatched_files` 改 `true`。
   3. 文档:README Windows 文件名 `X-SSH Setup <version>.exe` → `X-SSH-Setup-<version>.exe`;CHANGELOG [0.8.6] 提示文案补「macOS 为 Option」。
 - **二次复核**(`e28985f`):读了本机 xterm 5.5 `WriteBuffer` 源码,发现 `onWriteParsed` 只在 `write()` 排空后触发、`writeSync` 不触发——① `writeWithPendingFit` 走 `core.writeSync`,延迟 fit 的 120ms 窗口内清不到,现在 `writeSync` 后也调 `syncProgramOwnership()`;② 只在「占用→释放」跳变时清不够(OSC 52 gate 10 秒窗口残留可能让提示符下写入的 `lastAppCopy` 活到下一个程序),改成非占用一律清、删掉 `programOwned` 状态。顺手修了测试正则被注释打断的问题。
+- **发 v0.8.7**:本地门禁通过(typecheck、lint:i18n、check:contrast;vitest/build 本机缺 `@rollup/rollup-darwin-arm64` 没跑,由 CI 跑);`b140e56` `chore: release 0.8.7`(package.json + package-lock 0.8.7,CHANGELOG `[0.8.7]`),打 tag `v0.8.7` 并推 `origin/main`。
 
 ## 验证
 
 - 本机:`typecheck:node` / `typecheck:web` 通过;`terminalAppCopy.test.ts` 的 9 条断言用 node 直接跑过;`verify-release-manifest.mjs` 夹具测试(mac 清单 2 条 / 默认 latest.yml / 缺文件 exit 1 / `../` 路径拦截 exit 1);ci.yml 用 js-yaml 解析确认新步骤与发布配置。
 - 推送 `a9c449c..e28985f` 到 `origin/main`,CI run `50501275220` 四个 job 全绿(test-build 含完整 vitest / rust-core / release / release-mac),其中 release-mac 新增的「Verify update manifest against artifacts」步骤对真实构建产出的 `latest-mac.yml` 校验通过。
-- 工作区 321 个文件显示 M 只是 CRLF/LF 差异(HEAD 是 LF,工作区是 CRLF,`git diff --ignore-cr-at-eol` 为空);本次改过的 6 个文件已转回 LF,真实改动为 0。
+- **v0.8.7 发布**:tag CI run `50502920834` 四个 job 全绿(两个 Publish 步骤都成功);Release v0.8.7 非 draft/prerelease,9 个资产齐全:`X-SSH-Setup-0.8.7.exe` 81,789,487 B、`X-SSH-0.8.7-arm64.dmg` 101,154,271 B、`X-SSH-0.8.7-arm64-mac.zip` 101,159,433 B、两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。下载三件套实算 sha256(`shasum -a 256 -c` 两行 OK)/ sha512(base64) / size 与两份清单完全一致;zip 内 app 0.8.7、渲染包里有 `syncProgramOwnership`(无 `APP_COPY_TTL_MS`、`writeSync` 后也调用)。main push 与 docs 的 run 也都绿。
+- 工作区 321 个文件显示 M 只是 CRLF/LF 差异(HEAD 是 LF,工作区是 CRLF,`git diff --ignore-cr-at-eol` 为空);本次改过的文件已转回 LF,真实改动为 0。
 
 ## 没验证 / 已知
 
-- **右键复制修复(0.8.6 + 本次)仍未在真实 Codex / tmux 会话手测**(Windows / macOS 都没测)。
+- **右键复制修复(0.8.6 的改动 + 0.8.7 的残留修复)仍未在真实 Codex / tmux 会话手测**(Windows / macOS 都没测)。
+- **0.8.6 → 0.8.7 真机自动更新没验**(需 Windows 真机);mac 包仍未在 GUI 里启动过(只核对了产物内容与二进制可执行)。
 - 完整 vitest 本机跑不了(缺 `@rollup/rollup-darwin-arm64`),以 CI 为准。
-- 0.8.6 已发布、带「跨程序残留旧文本」的回归;本次修复只在 `main`,要发需出 v0.8.7。
+- 0.8.6 已发布且带「跨程序残留旧文本」的回归;修复随 v0.8.7 发布。
 - `HANDOVER.md` 602–605 行的字面截断占位仍未动。
 
 ---
