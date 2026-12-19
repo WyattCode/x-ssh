@@ -31,9 +31,11 @@ describe('终端右键菜单的程序复制回退(Codex / tmux)', () => {
     expect(src).toMatch(/menu\.appCopy\s*=\s*menu\.hasSel\s*\|\|\s*!owns\s*\?\s*null\s*:\s*lastAppCopy/)
   })
 
-  it('程序释放终端后清掉 lastAppCopy', () => {
+  it('程序不占用终端时清掉 lastAppCopy(含 writeSync 路径)', () => {
     expect(src).toMatch(
-      /term\.onWriteParsed\(\(\) => \{\s*const owns = terminalOwnedByProgram\(\)\s*if \(programOwned && !owns\) lastAppCopy = null\s*programOwned = owns\s*\}\)/
+      /function syncProgramOwnership\(\): void \{\s*if \(!terminalOwnedByProgram\(\)\) lastAppCopy = null\s*\}/
     )
+    expect(src).toMatch(/term\.onWriteParsed\(\(\) => syncProgramOwnership\(\)\)/)
+    expect(src).toMatch(/core\.writeSync\(data\)\s*syncProgramOwnership\(\)/)
   })
 })

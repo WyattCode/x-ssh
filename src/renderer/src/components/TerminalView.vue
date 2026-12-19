@@ -215,7 +215,7 @@ const menu = reactive({ open: false, x: 0, y: 0, hasSel: false, appCopy: null as
  * the program still owns the terminal — it is deliberately NOT cleared on key
  * presses (typing right after selecting is the normal Codex/tmux flow) nor
  * expired after a timeout: both used to turn the menu's Copy grey again. It is
- * dropped once the program releases the terminal (see the onWriteParsed hook).
+ * dropped whenever no program owns the terminal any more (see syncProgramOwnership).
  */
 let lastAppCopy: string | null = null
 /** The context menu element — measured after it opens so it can be kept inside the window. */
@@ -284,6 +284,16 @@ function terminalOwnedByProgram(): boolean {
       altScreen: term.buffer.active.type === 'alternate'
     })
   )
+}
+
+/**
+ * lastAppCopy only makes sense while a program owns the terminal (alternate
+ * screen or mouse tracking). Once none does — the program exited, or a shell
+ * script printed OSC 52 at the prompt — forget the text: the next program
+ * (vim, less…) has no copy of its own and must not offer an old one.
+ */
+function syncProgramOwnership(): void {
+  if (!terminalOwnedByProgram()) lastAppCopy = null
 }
 
 function openMenu(e: MouseEvent): void {
@@ -501,8 +511,11 @@ function writeWithPendingFit(data: string): void {
   doFit(false)
   try {
     const core = (term as unknown as { _core?: { writeSync?: (d: string) => void } })._core
-    if (core?.writeSync) core.writeSync(data)
-    else term.write(data)
+    if (core?.writeSync) {
+      // writeSync parses directly and never fires onWriteParsed — sync here too.
+      core.writeSync(data)
+      syncProgramOwnership()
+    } else term.write(data)
   } catch {
     term.write(data)
   }
@@ -735,17 +748,10 @@ onMounted(() => {
     return true
   })
 
-  // lastAppCopy belongs to the program that owns the terminal. Once it lets go
-  // (leaves the alternate screen and stops tracking the mouse), forget the text:
-  // the next program (vim, less…) has no copy of its own and must not offer an
-  // earlier program's text in the right-click menu. Mode changes are escape
-  // sequences, so onWriteParsed is where the new ownership is visible.
-  let programOwned = false
-  term.onWriteParsed(() => {
-    const owns = terminalOwnedByProgram()
-    if (programOwned && !owns) lastAppCopy = null
-    programOwned = owns
-  })
+  // Ownership changes are escape sequences in the output, so onWriteParsed is
+  // where the new state is visible (writeWithPendingFit's writeSync path calls
+  // syncProgramOwnership itself).
+  term.onWriteParsed(() => syncProgramOwnership())
 
   // Terminal-style copy/paste shortcuts. Ctrl+C only copies when text is
   // selected, otherwise it passes through as SIGINT.

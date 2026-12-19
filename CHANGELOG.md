@@ -7,8 +7,9 @@
 ### Fixed
 - **程序释放终端后右键「复制」不再残留上一个程序的文本**:0.8.6 让 `lastAppCopy` 在程序占用终端期间
   一直可用,但程序退出(离开备用屏并关闭鼠标跟踪)后没有清掉——之后在 vim / less 这类没复制过的程序
-  里右键「复制」会把上一个程序(Codex / tmux)的旧文本写进剪贴板。现在终端输出解析后一旦发现程序已
-  不再占用终端,就清空 `lastAppCopy`;`terminalAppCopy.test.ts` 同步补钉。
+  里右键「复制」会把上一个程序(Codex / tmux)的旧文本写进剪贴板。现在终端每次解析完输出都会检查
+  程序是否仍占着终端(备用屏或鼠标跟踪),不占着就清空 `lastAppCopy`(延迟 fit 期间的 `writeSync`
+  路径也一并检查);`terminalAppCopy.test.ts` 同步补钉。
 - **CI 发布前校验 macOS 更新清单**:`scripts/verify-release-manifest.mjs` 支持第二参数指定清单文件
   (默认 `latest.yml`),`release-mac` 作业发布前对 `latest-mac.yml` 与 dmg / zip 逐项核对 sha512 与
   大小;两个发布步骤的 `fail_on_unmatched_files` 改为 `true`,文件没匹配上会直接失败而不是静默少传。
