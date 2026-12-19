@@ -1,3 +1,33 @@
+# 会话记录:M3.224(2026-12-19,macOS v0.8.6 全面审查 + 三条审查发现的修复 + 二次复核两处补洞)
+
+## 做了什么(细节见 CHANGELOG [Unreleased])
+
+- **macOS v0.8.6 全面审查**(用户问「macOS版本呢？审查了吗？」→「全面审查」):
+  - 发布链路:tag `v0.8.6` → `b8ee958`;CI run `50289037609` 四个 job 全绿,`release-mac` 12:00:10→12:01:54 UTC(交接写时还 queued,之后跑完);日志 `[build-mac] icon: build/icon.icon (Liquid Glass via actool)`;Release 非 draft/prerelease。
+  - 产物核对:下载 dmg(101,153,789 B)/ zip(101,159,006 B),`shasum -a 256 -c SHA256SUMS-macos.txt` 两行 OK,sha512(base64)/size 与 `latest-mac.yml` 完全一致;zip 与 dmg 内 `app.asar`/`Info.plist` 字节相同;Info.plist 0.8.6 / arm64 / Electron 33.4.11 / `CFBundleIdentifier=com.wyatt.ssh`(有意,`2465b7c`)/ `CFBundleIconName=Icon` / 最低 11.0;`Assets.car` 1.53MB + `icon.icns` 43KB;二进制 `ELECTRON_RUN_AS_NODE` 可执行;asar 内 `package.json` 0.8.6、`allowsAutoDownload` 仅 win32 为 true;渲染包里确认无 `APP_COPY_TTL_MS`、`openMenu` 用 `programOwnsTerminal({mouseTracking, altScreen})`。
+  - 签名:ad-hoc/linker-signed,`codesign -v` 不通过——README 写明的未签名未公证预期状态。
+  - 没做:没在 GUI 里启动 mac 包;本机 `node_modules` 缺 `@rollup/rollup-darwin-arm64`(Windows 装的依赖),本地跑不了 vitest / 重建 renderer,改为直接查产物内代码。
+- **修复三条审查发现**(`2c82710`、`c0bd995`,CHANGELOG [Unreleased]):
+  1. `TerminalView.vue`:释放终端后 `lastAppCopy` 残留——之前程序退出后进 vim/less 右键「复制」会拿到上一个程序(Codex/tmux)的旧文本。新增 `syncProgramOwnership()`:终端每次解析完输出,只要当前没有程序占着终端(备用屏或鼠标跟踪)就清空 `lastAppCopy`;占用判定抽成 `terminalOwnedByProgram()`,`openMenu` 与 OSC 52 gate 共用。`terminalAppCopy.test.ts` 同步更新。
+  2. `scripts/verify-release-manifest.mjs` 支持第二参数指定清单文件(默认 `latest.yml`);`release-mac` 构建后新增「Verify update manifest against artifacts」对 `latest-mac.yml` 校验;两个发布步骤 `fail_on_unmatched_files` 改 `true`。
+  3. 文档:README Windows 文件名 `X-SSH Setup <version>.exe` → `X-SSH-Setup-<version>.exe`;CHANGELOG [0.8.6] 提示文案补「macOS 为 Option」。
+- **二次复核**(`e28985f`):读了本机 xterm 5.5 `WriteBuffer` 源码,发现 `onWriteParsed` 只在 `write()` 排空后触发、`writeSync` 不触发——① `writeWithPendingFit` 走 `core.writeSync`,延迟 fit 的 120ms 窗口内清不到,现在 `writeSync` 后也调 `syncProgramOwnership()`;② 只在「占用→释放」跳变时清不够(OSC 52 gate 10 秒窗口残留可能让提示符下写入的 `lastAppCopy` 活到下一个程序),改成非占用一律清、删掉 `programOwned` 状态。顺手修了测试正则被注释打断的问题。
+
+## 验证
+
+- 本机:`typecheck:node` / `typecheck:web` 通过;`terminalAppCopy.test.ts` 的 9 条断言用 node 直接跑过;`verify-release-manifest.mjs` 夹具测试(mac 清单 2 条 / 默认 latest.yml / 缺文件 exit 1 / `../` 路径拦截 exit 1);ci.yml 用 js-yaml 解析确认新步骤与发布配置。
+- 推送 `a9c449c..e28985f` 到 `origin/main`,CI run `50501275220` 四个 job 全绿(test-build 含完整 vitest / rust-core / release / release-mac),其中 release-mac 新增的「Verify update manifest against artifacts」步骤对真实构建产出的 `latest-mac.yml` 校验通过。
+- 工作区 321 个文件显示 M 只是 CRLF/LF 差异(HEAD 是 LF,工作区是 CRLF,`git diff --ignore-cr-at-eol` 为空);本次改过的 6 个文件已转回 LF,真实改动为 0。
+
+## 没验证 / 已知
+
+- **右键复制修复(0.8.6 + 本次)仍未在真实 Codex / tmux 会话手测**(Windows / macOS 都没测)。
+- 完整 vitest 本机跑不了(缺 `@rollup/rollup-darwin-arm64`),以 CI 为准。
+- 0.8.6 已发布、带「跨程序残留旧文本」的回归;本次修复只在 `main`,要发需出 v0.8.7。
+- `HANDOVER.md` 602–605 行的字面截断占位仍未动。
+
+---
+
 # 会话记录:M3.223(2026-12-18,右键菜单「复制」在占用鼠标的程序里不再变灰;v0.8.6 已发并真机验通)
 
 ## 做了什么(细节见 CHANGELOG [0.8.6])
