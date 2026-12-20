@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { patchGlyphRenderer, patchWebglAddon } from './webglAtlasPatch'
+import { patchGlyphRenderer, patchTextureAtlas, patchWebglAddon } from './webglAtlasPatch'
 
 type Page = { canvas: unknown; version: number }
 
@@ -36,7 +36,7 @@ function makeFake() {
   }
   class FakeGlyphRenderer {
     _gl = new FakeGL()
-    _atlas: { pages: Page[] } | null = null
+    _atlas: ({ pages: Page[]; beginFrame?: () => boolean } | null) = null
     _atlasTextures = [
       { texture: 't0' as unknown as WebGLTexture, version: -1 },
       { texture: 't1' as unknown as WebGLTexture, version: -1 }
@@ -62,6 +62,94 @@ function makeFake() {
 
 function uploads(r: ReturnType<typeof makeFake>): string[] {
   return r._gl.calls.filter((c) => c.startsWith('texImage2D:'))
+}
+
+/** Mirrors the relevant parts of addon-webgl 0.18's TextureAtlas / its page. */
+class FakePage {
+  canvas: { width: number; height: number; removed: boolean; remove(): void }
+  glyphs: { texturePage: number }[] = []
+  version = 0
+  constructor(_doc: unknown, size: number) {
+    const canvas = {
+      width: size,
+      height: size,
+      removed: false,
+      remove: () => {
+        canvas.removed = true
+      }
+    }
+    this.canvas = canvas
+  }
+  get percentageUsed() {
+    return 0.5
+  }
+}
+
+class FakeAtlas {
+  static maxAtlasPages = 4
+  static maxTextureSize = 4096
+  _document = {}
+  _textureSize = 512
+  _pages: FakePage[] = []
+  _activePages: FakePage[] = []
+  _cacheMap = {
+    clears: 0,
+    clear() {
+      this.clears++
+    }
+  }
+  _cacheMapCombined = {
+    clears: 0,
+    clear() {
+      this.clears++
+    }
+  }
+  _didWarmUp = true
+  _requestClearModel = false
+  adds: unknown[] = []
+  removes: unknown[] = []
+  _onAddTextureAtlasCanvas = { fire: (c: unknown) => this.adds.push(c) }
+  _onRemoveTextureAtlasCanvas = { fire: (c: unknown) => this.removes.push(c) }
+  get pages(): FakePage[] {
+    return this._pages
+  }
+  beginFrame(): boolean {
+    return this._requestClearModel
+  }
+  _createNewPage(): FakePage {
+    throw new Error('stock _createNewPage must not be called')
+  }
+  _mergePages(group: FakePage[], target: number): FakePage {
+    const merged = new FakePage(this._document, group[0].canvas.width * 2)
+    for (const p of group) {
+      for (const g of p.glyphs) {
+        g.texturePage = target
+        merged.glyphs.push(g)
+      }
+      this.removes.push(p.canvas)
+      const a = this._activePages.indexOf(p)
+      if (a >= 0) this._activePages.splice(a, 1)
+    }
+    return merged
+  }
+  _deletePage(index: number): void {
+    this._pages.splice(index, 1)
+    for (let i = index; i < this._pages.length; i++) {
+      for (const g of this._pages[i].glyphs) g.texturePage--
+      this._pages[i].version++
+    }
+  }
+}
+
+function makeAtlas(widths: number[]): FakeAtlas {
+  const atlas = new FakeAtlas()
+  widths.forEach((w, i) => {
+    const p = new FakePage(atlas._document, w)
+    p.glyphs.push({ texturePage: i })
+    atlas._pages.push(p)
+    atlas._activePages.push(p)
+  })
+  return atlas
 }
 
 describe('webglAtlasPatch', () => {
@@ -118,9 +206,71 @@ describe('webglAtlasPatch', () => {
     expect(patchGlyphRenderer(null as unknown as object)).toBe(false)
   })
 
-  it('patchWebglAddon 从 addon 里取 GlyphRenderer,取不到不抛错', () => {
+  it('beginFrame 读一次就把 _requestClearModel 复位', () => {
+    const atlas = makeAtlas([512])
+    expect(patchTextureAtlas(atlas)).toBe(true)
+    expect(atlas.beginFrame()).toBe(false)
+    atlas._requestClearModel = true
+    expect(atlas.beginFrame()).toBe(true)
+    expect(atlas.beginFrame()).toBe(false)
+  })
+
+  it('_createNewPage 合并 4 个同宽页并新建一页,置 _requestClearModel', () => {
+    const atlas = makeAtlas([512, 512, 512, 512])
+    patchTextureAtlas(atlas)
+    const fresh = atlas._createNewPage()
+    expect(atlas.pages.length).toBe(2)
+    expect(atlas.pages[0].canvas.width).toBe(1024)
+    expect(atlas.pages[0].glyphs.length).toBe(4)
+    expect(atlas.pages[0].glyphs.every((g) => g.texturePage === 0)).toBe(true)
+    expect(fresh.canvas.width).toBe(512)
+    expect(atlas.pages[1]).toBe(fresh)
+    expect(atlas._activePages).toContain(fresh)
+    expect(atlas._requestClearModel).toBe(true)
+    expect(atlas.removes.length).toBe(4)
+  })
+
+  it('_createNewPage 找不到 4 个可合并同宽页时清空全部页重来', () => {
+    const atlas = makeAtlas([4096, 4096, 4096, 4096])
+    patchTextureAtlas(atlas)
+    const old = [...atlas._pages]
+    const fresh = atlas._createNewPage()
+    expect(atlas.pages.length).toBe(1)
+    expect(atlas.pages[0]).toBe(fresh)
+    expect(fresh.canvas.width).toBe(512)
+    expect(old.every((p) => p.canvas.removed)).toBe(true)
+    expect(atlas.removes.length).toBe(4)
+    expect(atlas._cacheMap.clears).toBe(1)
+    expect(atlas._cacheMapCombined.clears).toBe(1)
+    expect(atlas._didWarmUp).toBe(false)
+    expect(atlas._requestClearModel).toBe(true)
+    expect(atlas._activePages).toEqual([fresh])
+  })
+
+  it('有空字形页时也不崩(清空重来)', () => {
+    const atlas = makeAtlas([512, 512, 512, 512])
+    atlas.pages[1].glyphs.length = 0
+    patchTextureAtlas(atlas)
+    const fresh = atlas._createNewPage()
+    expect(atlas.pages.length).toBe(1)
+    expect(atlas.pages[0]).toBe(fresh)
+  })
+
+  it('patchTextureAtlas 幂等,结构不对时不打补丁', () => {
+    const atlas = makeAtlas([512])
+    expect(patchTextureAtlas(atlas)).toBe(true)
+    expect(patchTextureAtlas(atlas)).toBe(true)
+    expect(patchTextureAtlas({})).toBe(false)
+  })
+
+  it('patchWebglAddon 从 addon 里取 GlyphRenderer / atlas,取不到不抛错', () => {
     const r = makeFake()
-    expect(patchWebglAddon({ _renderer: { _glyphRenderer: { value: r } } })).toBe(true)
+    const atlas = makeAtlas([512])
+    expect(patchWebglAddon({ _renderer: { _glyphRenderer: { value: r }, _charAtlas: atlas } })).toBe(true)
+    atlas._requestClearModel = true
+    expect(atlas.beginFrame()).toBe(true)
+    expect(atlas.beginFrame()).toBe(false)
+    expect(patchWebglAddon({ _renderer: { _glyphRenderer: { value: makeFake() } } })).toBe(true)
     expect(patchWebglAddon({})).toBe(false)
     expect(patchWebglAddon(null)).toBe(false)
     expect(patchWebglAddon(undefined)).toBe(false)
@@ -137,5 +287,7 @@ describe('webglAtlasPatch', () => {
     expect(lib).toContain('_bindAtlasPageTexture(')
     expect(lib).toContain('_atlasTextures')
     expect(lib).toContain('generateMipmap')
+    expect(lib).toContain('_createNewPage(')
+    expect(lib).toContain('_requestClearModel')
   })
 })

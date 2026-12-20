@@ -11,8 +11,11 @@
   去掉 mipmap 改用 LINEAR 过滤);② 图集页合并 / 删除后各页版本号是独立计数器,移位到某纹理单元的页
   可能与上次上传的版本号相同,`render()` 跳过上传,单元格显示别的字形碎片(上游改用全局单调版本号)。
   新增 `lib/webglAtlasPatch.ts`:`loadAddon` 后替换 GlyphRenderer 的 `_bindAtlasPageTexture`(去掉
-  mipmap、设 LINEAR 过滤),并在页对象换到纹理单元时强制重传;私有方法对不上时什么都不做,退回原行为。
-  `webglAtlasPatch.test.ts` 覆盖上传 / 重传 / 幂等与 `TerminalView` 接线。
+  mipmap、设 LINEAR 过滤),并在页对象换到纹理单元时强制重传;同一补丁还修了 0.18 的两处图集缺陷:
+  `beginFrame()` 的 `_requestClearModel` 从不复位(首次页合并后每帧全量重绘),现在读一次即复位;
+  `_createNewPage()` 找不到 4 个同宽可合并页时会超限或抛错,现在按上游 0.20 的做法清空全部页重来。
+  私有方法对不上时什么都不做,退回原行为。`webglAtlasPatch.test.ts` 覆盖上传 / 重传 / 复位 / 合并 /
+  清空重来 / 幂等与 `TerminalView` 接线。
 
 ## [0.8.7] - 2026-12-19
 

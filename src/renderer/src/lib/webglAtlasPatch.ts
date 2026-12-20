@@ -1,7 +1,7 @@
 /**
- * Workarounds for two glyph-atlas bugs in @xterm/addon-webgl 0.18 (xterm 5.5).
- * Both show up as random solid blocks / fragments of other glyphs over
- * terminal text:
+ * Workarounds for glyph-atlas bugs in @xterm/addon-webgl 0.18 (xterm 5.5).
+ * The first two show up as random solid blocks / fragments of other glyphs
+ * over terminal text:
  *
  * 1. Every atlas page upload calls gl.generateMipmap(). On some GPU stacks that
  *    fails with GL_INVALID_OPERATION (Chromium/ANGLE
@@ -15,37 +15,149 @@
  *    Upstream switched to a global monotonic counter (addon-webgl 0.20); here
  *    we force an upload whenever a different page object lands on a unit.
  *
- * The GlyphRenderer prototype is patched once, so instances created later
- * (after a WebGL context restore) share it. If the private members are missing
- * (addon upgraded), the patch does nothing and the stock renderer keeps
- * working.
+ * Two more atlas defects from the same code are fixed here as well:
+ *
+ * 3. beginFrame() returns the atlas's _requestClearModel flag but never resets
+ *    it, so after the first page merge every frame rebuilds the whole render
+ *    model. Resetting on read matches the upstream pageLayoutVersion design.
+ * 4. _createNewPage() merges the first up-to-4 same-width pages it finds; with
+ *    only one eligible page that pushes the atlas past the texture units, and
+ *    with none (or a zero-glyph page) it throws. Upstream evicts the whole
+ *    atlas when four mergeable pages cannot be found — same here.
+ *
+ * The prototypes are patched once, so instances created later (after a WebGL
+ * context restore) share the fixes. If the private members are missing (addon
+ * upgraded), the patch does nothing and the stock renderer keeps working.
  */
 type AtlasPage = { canvas: HTMLCanvasElement; version: number }
-type Atlas = { pages: AtlasPage[] }
-type AtlasTexture = { texture: WebGLTexture; version: number }
+type AtlasGlyphPage = AtlasPage & {
+  glyphs: { texturePage: number }[]
+  percentageUsed?: number
+}
+type Atlas = { pages: AtlasGlyphPage[] }
+
+interface AtlasInternals {
+  pages: AtlasGlyphPage[]
+  _document?: Document
+  _textureSize?: number
+  _activePages?: AtlasGlyphPage[]
+  _cacheMap?: { clear(): void }
+  _cacheMapCombined?: { clear(): void }
+  _didWarmUp?: boolean
+  _requestClearModel?: boolean
+  beginFrame?: () => boolean
+  _createNewPage?: () => AtlasGlyphPage
+  _mergePages?: (pages: AtlasGlyphPage[], targetIndex: number) => AtlasGlyphPage
+  _deletePage?: (index: number) => void
+  _onAddTextureAtlasCanvas?: { fire(canvas: HTMLCanvasElement): void }
+  _onRemoveTextureAtlasCanvas?: { fire(canvas: HTMLCanvasElement): void }
+  constructor?: { maxAtlasPages?: number; maxTextureSize?: number }
+}
 
 interface GlyphRendererProto {
   _atlas?: Atlas | null
-  _atlasTextures?: AtlasTexture[]
-  _seenAtlasPages?: (AtlasPage | undefined)[]
+  _atlasTextures?: { texture: WebGLTexture; version: number }[]
+  _seenAtlasPages?: (AtlasGlyphPage | undefined)[]
+  _atlasClassChecked?: boolean
   _bindAtlasPageTexture?: (gl: WebGL2RenderingContext, atlas: Atlas, i: number) => void
   render?: (model: unknown) => void
 }
 
-const PATCHED = '__xsshAtlasPatched'
+const GLYPH_PATCHED = '__xsshAtlasPatched'
+const ATLAS_PATCHED = '__xsshAtlasClassPatched'
+
+function evictAtlasPages(atlas: AtlasInternals): void {
+  for (const page of atlas.pages) {
+    atlas._onRemoveTextureAtlasCanvas?.fire(page.canvas)
+    page.canvas.remove?.()
+  }
+  atlas.pages.length = 0
+  if (atlas._activePages) atlas._activePages.length = 0
+  atlas._cacheMap?.clear()
+  atlas._cacheMapCombined?.clear()
+  atlas._didWarmUp = false
+  atlas._requestClearModel = true
+}
+
+/** Patches the TextureAtlas class behind an atlas instance. Never throws. */
+export function patchTextureAtlas(atlas: object): boolean {
+  try {
+    const a = atlas as AtlasInternals
+    const proto = Object.getPrototypeOf(a) as (AtlasInternals & { [ATLAS_PATCHED]?: boolean }) | null
+    if (!proto) return false
+    if (proto[ATLAS_PATCHED]) return true
+    if (typeof a._mergePages !== 'function' || typeof a._deletePage !== 'function') return false
+    if (typeof a._onAddTextureAtlasCanvas?.fire !== 'function') return false
+    const first = a.pages?.[0]
+    const PageCtor = first
+      ? (Object.getPrototypeOf(first) as { constructor?: new (doc: unknown, size: number) => AtlasGlyphPage }).constructor
+      : undefined
+    if (!PageCtor) return false
+
+    proto[ATLAS_PATCHED] = true
+    proto.beginFrame = function (this: AtlasInternals) {
+      if (!this._requestClearModel) return false
+      this._requestClearModel = false
+      return true
+    }
+    proto._createNewPage = function (this: AtlasInternals) {
+      const maxPages = this.constructor?.maxAtlasPages ?? 0
+      const maxTexture = this.constructor?.maxTextureSize || 4096
+      if (maxPages && this.pages.length >= Math.max(4, maxPages)) {
+        const eligible = this.pages
+          .filter((p) => p.glyphs.length > 0 && 2 * p.canvas.width <= maxTexture)
+          .sort((x, y) =>
+            y.canvas.width !== x.canvas.width
+              ? y.canvas.width - x.canvas.width
+              : (y.percentageUsed ?? 0) - (x.percentageUsed ?? 0)
+          )
+        let start = -1
+        let width = 0
+        for (let i = 0; i < eligible.length; i++) {
+          if (eligible[i].canvas.width !== width) {
+            start = i
+            width = eligible[i].canvas.width
+          } else if (i - start === 3) break
+        }
+        const group = start >= 0 ? eligible.slice(start, start + 4) : []
+        const mergeable = group.length === 4 && group.every((p) => p.canvas.width === group[0].canvas.width)
+        if (!mergeable) {
+          evictAtlasPages(this)
+        } else {
+          const indices = group.map((p) => p.glyphs[0].texturePage).sort((x, y) => x - y)
+          const target = this.pages.length - group.length
+          const merged = this._mergePages!(group, target)
+          merged.version++
+          for (let i = indices.length - 1; i >= 0; i--) this._deletePage!(indices[i])
+          this.pages.push(merged)
+          this._requestClearModel = true
+          this._onAddTextureAtlasCanvas?.fire(merged.canvas)
+        }
+      }
+      const page = new PageCtor(this._document, this._textureSize ?? 512)
+      this.pages.push(page)
+      this._activePages?.push(page)
+      this._onAddTextureAtlasCanvas?.fire(page.canvas)
+      return page
+    }
+    return true
+  } catch {
+    return false
+  }
+}
 
 export function patchGlyphRenderer(glyphRenderer: object): boolean {
-  let proto: (GlyphRendererProto & { [PATCHED]?: boolean }) | null = null
+  let proto: (GlyphRendererProto & { [GLYPH_PATCHED]?: boolean }) | null = null
   try {
     proto = Object.getPrototypeOf(glyphRenderer)
   } catch {
     proto = null
   }
-  if (!proto || proto[PATCHED]) return false
+  if (!proto || proto[GLYPH_PATCHED]) return false
   if (typeof proto._bindAtlasPageTexture !== 'function' || typeof proto.render !== 'function') return false
 
   const stockRender = proto.render
-  proto[PATCHED] = true
+  proto[GLYPH_PATCHED] = true
   proto._bindAtlasPageTexture = function (this: GlyphRendererProto, gl, atlas, i) {
     const texture = this._atlasTextures?.[i]
     const page = atlas.pages[i]
@@ -61,27 +173,33 @@ export function patchGlyphRenderer(glyphRenderer: object): boolean {
   }
   proto.render = function (this: GlyphRendererProto, model) {
     const atlas = this._atlas
-    const textures = this._atlasTextures
-    if (atlas && textures) {
-      const seen = this._seenAtlasPages ?? (this._seenAtlasPages = [])
-      const n = Math.min(atlas.pages.length, textures.length)
-      for (let i = 0; i < n; i++) {
-        if (seen[i] !== atlas.pages[i]) {
-          seen[i] = atlas.pages[i]
-          textures[i].version = -1
+    if (atlas) {
+      if (!this._atlasClassChecked) this._atlasClassChecked = patchTextureAtlas(atlas)
+      const textures = this._atlasTextures
+      if (textures) {
+        const seen = this._seenAtlasPages ?? (this._seenAtlasPages = [])
+        const n = Math.min(atlas.pages.length, textures.length)
+        for (let i = 0; i < n; i++) {
+          if (seen[i] !== atlas.pages[i]) {
+            seen[i] = atlas.pages[i]
+            textures[i].version = -1
+          }
         }
+        seen.length = n
       }
-      seen.length = n
     }
     return stockRender!.call(this, model)
   }
   return true
 }
 
-/** Patches the GlyphRenderer behind a loaded WebglAddon. Never throws. */
+/** Patches the GlyphRenderer and atlas behind a loaded WebglAddon. Never throws. */
 export function patchWebglAddon(addon: unknown): boolean {
   try {
-    const renderer = (addon as { _renderer?: { _glyphRenderer?: { value?: object } } } | null | undefined)?._renderer
+    const renderer = (addon as {
+      _renderer?: { _glyphRenderer?: { value?: object }; _charAtlas?: object }
+    } | null | undefined)?._renderer
+    if (renderer?._charAtlas) patchTextureAtlas(renderer._charAtlas)
     const glyphRenderer = renderer?._glyphRenderer?.value
     return glyphRenderer ? patchGlyphRenderer(glyphRenderer) : false
   } catch {
