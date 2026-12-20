@@ -4,6 +4,16 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+### Fixed
+- **终端文字随机变成彩色方块 / 花屏(WebGL 渲染器字形图集)**:xterm 5.5 的 addon-webgl 0.18 有两个图集 bug:
+  ① 每次上传图集页后调用 `gl.generateMipmap()`,在某些 GPU / 驱动栈上失败(`GL_INVALID_OPERATION`),
+  非整数缩放下字形采样到损坏的 mip 层,整格变成纯色块(xtermjs/xterm.js#5986,上游在 addon-webgl 0.20
+  去掉 mipmap 改用 LINEAR 过滤);② 图集页合并 / 删除后各页版本号是独立计数器,移位到某纹理单元的页
+  可能与上次上传的版本号相同,`render()` 跳过上传,单元格显示别的字形碎片(上游改用全局单调版本号)。
+  新增 `lib/webglAtlasPatch.ts`:`loadAddon` 后替换 GlyphRenderer 的 `_bindAtlasPageTexture`(去掉
+  mipmap、设 LINEAR 过滤),并在页对象换到纹理单元时强制重传;私有方法对不上时什么都不做,退回原行为。
+  `webglAtlasPatch.test.ts` 覆盖上传 / 重传 / 幂等与 `TerminalView` 接线。
+
 ## [0.8.7] - 2026-12-19
 
 ### Fixed

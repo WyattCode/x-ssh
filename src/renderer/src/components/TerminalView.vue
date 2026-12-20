@@ -14,6 +14,7 @@ import { useI18n } from '../lib/i18n'
 import { isImeKey } from '../lib/ime'
 import { createOsc52Gate, programOwnsTerminal } from '../lib/osc52'
 import { createReleaseCopy } from '../lib/releaseCopy'
+import { patchWebglAddon } from '../lib/webglAtlasPatch'
 import { useSessions } from '../stores/sessions'
 import {
   DEFAULT_BINDINGS,
@@ -699,6 +700,7 @@ onMounted(() => {
   try {
     webgl = new WebglAddon()
     term.loadAddon(webgl)
+    patchWebglAddon(webgl) // glyph-atlas workarounds for addon-webgl 0.18, see lib/webglAtlasPatch
     webgl.onContextLoss(() => {
       webgl?.dispose()
       webgl = null
