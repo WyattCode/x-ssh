@@ -1,3 +1,30 @@
+# 会话记录:M3.225(2026-12-21,终端花屏排查与修复:WebGL 字形图集补丁;v0.8.8 已发)
+
+## 做了什么(细节见 CHANGELOG [0.8.8])
+
+- **起因**:用户贴了一张 X-SSH 桌面端跑 Codex TUI 的截图(标签页 AI TOP ATOM 0 / 2、DGX Spark 0),终端文字随机变成彩色方块 / 别的字形碎片,要求排查花屏。
+- **诊断**:放大截图:坏格要么是整格纯色块(颜色=该处文字前景色),要么是别的字形碎片叠在一起 → WebGL 字形图集纹理采样错乱,不是远程输出 / SSH 数据问题。对照本机 `@xterm/addon-webgl@0.18.0`(配 xterm 5.5)源码 + 上游 issue:xtermjs/xterm.js#5986 / PR #5987 / Chromium issue 502262228(「random solid blocks ~1 character cell over terminal text, aggravated by fractional display scales」)。0.18 里两个 bug:① `_bindAtlasPageTexture` 上传图集页后调 `gl.generateMipmap()`,某些 GPU / 驱动栈上 `GL_INVALID_OPERATION`(ANGLE `allocateMipmapLevelsForGeneration`),非整数缩放下采样到损坏的 mip 层 → 整格纯色块;② 页版本号是每页独立计数器,合并 / 删除移位后可能与纹理单元上次上传的版本号碰撞,`render()` 跳过上传 → 采样旧页纹理(别的字形碎片)。上游 0.20-beta 才修(要去 xterm 6.1 beta),稳定版 0.19.0 仍带 bug。
+- **修复**(`src/renderer/src/lib/webglAtlasPatch.ts` + `TerminalView.vue` `loadAddon` 后 `patchWebglAddon(webgl)`,三个提交):
+  - `64d8c97`:替换 `GlyphRenderer._bindAtlasPageTexture`(去 mipmap、设 `TEXTURE_MIN/MAG_FILTER=LINEAR`);`render` 包装里按页对象身份同步——页对象换到纹理单元就强制重传(`version=-1`),覆盖版本碰撞。
+  - `e16a04a`:补两条同文件残留:① `beginFrame()` 的 `_requestClearModel` 从不复位(首次合并后每帧全量重绘);② `_createNewPage` 找不到 4 个同宽可合并页时会超限或抛错,按上游 0.20 清空全部页重来(过滤空字形页)。
+  - `45e9234`(二次复核发现):上一版的 beginFrame 复位是图集上的共享布尔值,多终端共享同一 `TextureAtlas` 时第一个渲染器复位后其它渲染器不再全量重建 → 改成与上游 0.20 相同的「图集上单调递增 `__xsshPageLayoutVersion`(合并 / 清空 / evict +1) + 每个 GlyphRenderer 各自记 `_seenLayoutVersion`」;顺带修 `clearTexture()`(0.18 只看第 0 页 currentRow,第 0 页为空时整个图集不清;改成检查所有页)。图集类没打上补丁时退回原 beginFrame。
+  - 补丁只改类原型、对私有成员缺失做保护(升级 addon 后什么都不做);`webglAtlasPatch.test.ts` 15 条。
+- **发 v0.8.8**:本地门禁全过(typecheck、lint:i18n、check:contrast、vitest **113 文件 1035 通过 | 2 skip**、build;本机 `node_modules` 补装了 `@rollup/rollup-darwin-arm64@4.62.2`(`--no-save --package-lock=false`,不改 package / lock)后 vitest / build 能在本机跑);`7d3baa4` `chore: release 0.8.8`(package.json + package-lock 0.8.8,CHANGELOG `[0.8.8]`),打 tag `v0.8.8` 并推 `origin/main`。
+
+## 验证
+
+- tag CI run `50649328994` 四个 job 全绿(test-build 含完整 vitest / rust-core / release / release-mac,两个 Publish 步骤成功,release-mac 的 `latest-mac.yml` 校验步骤通过)。
+- **v0.8.8 发布**:Release 非 draft/prerelease,9 个资产齐全:`X-SSH-Setup-0.8.8.exe` 81,790,371 B、`X-SSH-0.8.8-arm64.dmg` 101,157,701 B、`X-SSH-0.8.8-arm64-mac.zip` 101,160,990 B、两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。下载三件套实算 sha256(`shasum -a 256 -c` 两行 OK)/ sha512(base64)/ size 与两份清单完全一致;zip 内 app 0.8.8、asar 0.8.8、渲染包里 `term.loadAddon(webgl); patchWebglAddon(webgl);` 与补丁代码(`__xsshPageLayoutVersion` / `_seenLayoutVersion` / `__xsshAtlasClassPatched`)都在。
+
+## 没验证 / 已知
+
+- **花屏修复没在出问题的真机 GPU 上复现验证**:上游 issue 是 GPU / 驱动 / 后端相关;本机只能单测(假 GL 对象)+ 构建产物检查。需在用户那台 Windows 机器上跑 Codex 观察(装 0.8.8 或等自动更新)。
+- 0.8.7 → 0.8.8 真机自动更新没验。
+- 没有把 0.18 的其它图集行为都对齐 0.20(如 0.20 用 `_lastSeenPageLayoutVersion` 取代 `_requestClearModel`,我们只是不再读它);addon 升级后要重看 `webglAtlasPatch.test.ts` 里对已装 addon 私有成员的钉住。
+- `HANDOVER.md` 602–605 行的字面截断占位仍未动。
+
+---
+
 # 会话记录:M3.224(2026-12-19,macOS v0.8.6 全面审查 + 三条审查发现的修复 + 二次复核两处补洞)
 
 ## 做了什么(细节见 CHANGELOG [Unreleased])
