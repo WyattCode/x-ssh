@@ -1,6 +1,6 @@
 {
   "name": "x-ssh",
-  "version": "0.8.7",
+  "version": "0.8.8",
   "description": "A keyboard-first, command-palette-driven SSH client.",
   "main": "./out/main/index.js",
   "author": "X-SSH",

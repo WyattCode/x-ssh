@@ -4,6 +4,8 @@
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-21
+
 ### Fixed
 - **终端文字随机变成彩色方块 / 花屏(WebGL 渲染器字形图集)**:xterm 5.5 的 addon-webgl 0.18 有两个图集 bug:
   ① 每次上传图集页后调用 `gl.generateMipmap()`,在某些 GPU / 驱动栈上失败(`GL_INVALID_OPERATION`),
