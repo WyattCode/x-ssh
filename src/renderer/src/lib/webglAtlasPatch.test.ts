@@ -41,6 +41,9 @@ function makeFake() {
       { texture: 't0' as unknown as WebGLTexture, version: -1 },
       { texture: 't1' as unknown as WebGLTexture, version: -1 }
     ]
+    beginFrame(): boolean {
+      return !this._atlas || (this._atlas.beginFrame ? this._atlas.beginFrame() : false)
+    }
     _bindAtlasPageTexture(gl: FakeGL, atlas: { pages: Page[] }, i: number) {
       gl.activeTexture(gl.TEXTURE0 + i)
       gl.bindTexture()
@@ -69,6 +72,7 @@ class FakePage {
   canvas: { width: number; height: number; removed: boolean; remove(): void }
   glyphs: { texturePage: number }[] = []
   version = 0
+  clears = 0
   constructor(_doc: unknown, size: number) {
     const canvas = {
       width: size,
@@ -82,6 +86,10 @@ class FakePage {
   }
   get percentageUsed() {
     return 0.5
+  }
+  clear(): void {
+    this.clears++
+    this.version++
   }
 }
 
@@ -106,6 +114,7 @@ class FakeAtlas {
   }
   _didWarmUp = true
   _requestClearModel = false
+  __xsshPageLayoutVersion?: number
   adds: unknown[] = []
   removes: unknown[] = []
   _onAddTextureAtlasCanvas = { fire: (c: unknown) => this.adds.push(c) }
@@ -115,6 +124,9 @@ class FakeAtlas {
   }
   beginFrame(): boolean {
     return this._requestClearModel
+  }
+  clearTexture(): void {
+    throw new Error('stock clearTexture must not be called')
   }
   _createNewPage(): FakePage {
     throw new Error('stock _createNewPage must not be called')
@@ -206,16 +218,36 @@ describe('webglAtlasPatch', () => {
     expect(patchGlyphRenderer(null as unknown as object)).toBe(false)
   })
 
-  it('beginFrame 读一次就把 _requestClearModel 复位', () => {
-    const atlas = makeAtlas([512])
-    expect(patchTextureAtlas(atlas)).toBe(true)
-    expect(atlas.beginFrame()).toBe(false)
-    atlas._requestClearModel = true
-    expect(atlas.beginFrame()).toBe(true)
-    expect(atlas.beginFrame()).toBe(false)
+  it('beginFrame 按图集布局版本重建:共享图集的每个渲染器各自重建一次', () => {
+    const atlas = makeAtlas([512, 512, 512, 512])
+    patchTextureAtlas(atlas)
+    const a = makeFake()
+    const b = makeFake()
+    patchGlyphRenderer(a)
+    patchGlyphRenderer(b)
+    a._atlas = atlas
+    b._atlas = atlas
+    // 首帧各重建一次
+    expect(a.beginFrame()).toBe(true)
+    expect(a.beginFrame()).toBe(false)
+    expect(b.beginFrame()).toBe(true)
+    expect(b.beginFrame()).toBe(false)
+    // 合并后布局版本变化:两个渲染器都要重建
+    atlas._createNewPage()
+    expect(a.beginFrame()).toBe(true)
+    expect(a.beginFrame()).toBe(false)
+    expect(b.beginFrame()).toBe(true)
+    expect(b.beginFrame()).toBe(false)
   })
 
-  it('_createNewPage 合并 4 个同宽页并新建一页,置 _requestClearModel', () => {
+  it('图集类没打上补丁时 beginFrame 退回原逻辑', () => {
+    const r = makeFake()
+    patchGlyphRenderer(r)
+    r._atlas = { pages: [], beginFrame: () => true }
+    expect(r.beginFrame()).toBe(true)
+  })
+
+  it('_createNewPage 合并 4 个同宽页并新建一页,布局版本变化', () => {
     const atlas = makeAtlas([512, 512, 512, 512])
     patchTextureAtlas(atlas)
     const fresh = atlas._createNewPage()
@@ -226,6 +258,7 @@ describe('webglAtlasPatch', () => {
     expect(fresh.canvas.width).toBe(512)
     expect(atlas.pages[1]).toBe(fresh)
     expect(atlas._activePages).toContain(fresh)
+    expect(atlas.__xsshPageLayoutVersion).toBe(1)
     expect(atlas._requestClearModel).toBe(true)
     expect(atlas.removes.length).toBe(4)
   })
@@ -243,6 +276,7 @@ describe('webglAtlasPatch', () => {
     expect(atlas._cacheMap.clears).toBe(1)
     expect(atlas._cacheMapCombined.clears).toBe(1)
     expect(atlas._didWarmUp).toBe(false)
+    expect(atlas.__xsshPageLayoutVersion).toBe(1)
     expect(atlas._requestClearModel).toBe(true)
     expect(atlas._activePages).toEqual([fresh])
   })
@@ -256,6 +290,32 @@ describe('webglAtlasPatch', () => {
     expect(atlas.pages[0]).toBe(fresh)
   })
 
+  it('clearTexture 只要还有字形就全清并让布局版本变化;全空时不动', () => {
+    const atlas = makeAtlas([512, 512])
+    patchTextureAtlas(atlas)
+    atlas.clearTexture()
+    expect(atlas.pages.every((p) => p.clears === 1)).toBe(true)
+    expect(atlas._cacheMap.clears).toBe(1)
+    expect(atlas._cacheMapCombined.clears).toBe(1)
+    expect(atlas._didWarmUp).toBe(false)
+    expect(atlas.__xsshPageLayoutVersion).toBe(1)
+    // 再清一次(字形还在)仍然清
+    atlas.clearTexture()
+    expect(atlas.pages.every((p) => p.clears === 2)).toBe(true)
+    expect(atlas.__xsshPageLayoutVersion).toBe(2)
+  })
+
+  it('clearTexture 页里都没有字形时不动', () => {
+    const atlas = makeAtlas([512, 512])
+    atlas.pages.forEach((p) => {
+      p.glyphs.length = 0
+    })
+    patchTextureAtlas(atlas)
+    atlas.clearTexture()
+    expect(atlas.pages.every((p) => p.clears === 0)).toBe(true)
+    expect(atlas.__xsshPageLayoutVersion).toBeUndefined()
+  })
+
   it('patchTextureAtlas 幂等,结构不对时不打补丁', () => {
     const atlas = makeAtlas([512])
     expect(patchTextureAtlas(atlas)).toBe(true)
@@ -267,9 +327,8 @@ describe('webglAtlasPatch', () => {
     const r = makeFake()
     const atlas = makeAtlas([512])
     expect(patchWebglAddon({ _renderer: { _glyphRenderer: { value: r }, _charAtlas: atlas } })).toBe(true)
-    atlas._requestClearModel = true
-    expect(atlas.beginFrame()).toBe(true)
-    expect(atlas.beginFrame()).toBe(false)
+    atlas.clearTexture()
+    expect(atlas.pages[0].clears).toBe(1)
     expect(patchWebglAddon({ _renderer: { _glyphRenderer: { value: makeFake() } } })).toBe(true)
     expect(patchWebglAddon({})).toBe(false)
     expect(patchWebglAddon(null)).toBe(false)
@@ -289,5 +348,6 @@ describe('webglAtlasPatch', () => {
     expect(lib).toContain('generateMipmap')
     expect(lib).toContain('_createNewPage(')
     expect(lib).toContain('_requestClearModel')
+    expect(lib).toContain('clearTexture(')
   })
 })

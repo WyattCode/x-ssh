@@ -15,15 +15,21 @@
  *    Upstream switched to a global monotonic counter (addon-webgl 0.20); here
  *    we force an upload whenever a different page object lands on a unit.
  *
- * Two more atlas defects from the same code are fixed here as well:
+ * Three more atlas defects from the same code are fixed here as well:
  *
  * 3. beginFrame() returns the atlas's _requestClearModel flag but never resets
  *    it, so after the first page merge every frame rebuilds the whole render
- *    model. Resetting on read matches the upstream pageLayoutVersion design.
+ *    model. Upstream 0.20 compares a monotonic pageLayoutVersion per renderer
+ *    instead; the same here (a shared atlas must still trigger a rebuild in
+ *    every terminal that renders from it).
  * 4. _createNewPage() merges the first up-to-4 same-width pages it finds; with
  *    only one eligible page that pushes the atlas past the texture units, and
  *    with none (or a zero-glyph page) it throws. Upstream evicts the whole
  *    atlas when four mergeable pages cannot be found — same here.
+ * 5. clearTexture() only looks at page 0's currentRow, so an atlas whose page 0
+ *    is empty (e.g. a merged page) is left uncleared while the cache is
+ *    rebuilt. Upstream checks every page; same here, and the layout version
+ *    bump makes other terminals sharing the atlas rebuild too.
  *
  * The prototypes are patched once, so instances created later (after a WebGL
  * context restore) share the fixes. If the private members are missing (addon
@@ -33,8 +39,9 @@ type AtlasPage = { canvas: HTMLCanvasElement; version: number }
 type AtlasGlyphPage = AtlasPage & {
   glyphs: { texturePage: number }[]
   percentageUsed?: number
+  clear?: () => void
 }
-type Atlas = { pages: AtlasGlyphPage[] }
+type Atlas = { pages: AtlasGlyphPage[]; __xsshPageLayoutVersion?: number }
 
 interface AtlasInternals {
   pages: AtlasGlyphPage[]
@@ -45,7 +52,9 @@ interface AtlasInternals {
   _cacheMapCombined?: { clear(): void }
   _didWarmUp?: boolean
   _requestClearModel?: boolean
+  __xsshPageLayoutVersion?: number
   beginFrame?: () => boolean
+  clearTexture?: () => void
   _createNewPage?: () => AtlasGlyphPage
   _mergePages?: (pages: AtlasGlyphPage[], targetIndex: number) => AtlasGlyphPage
   _deletePage?: (index: number) => void
@@ -58,13 +67,20 @@ interface GlyphRendererProto {
   _atlas?: Atlas | null
   _atlasTextures?: { texture: WebGLTexture; version: number }[]
   _seenAtlasPages?: (AtlasGlyphPage | undefined)[]
+  _seenLayoutVersion?: number
   _atlasClassChecked?: boolean
+  beginFrame?: () => boolean
   _bindAtlasPageTexture?: (gl: WebGL2RenderingContext, atlas: Atlas, i: number) => void
   render?: (model: unknown) => void
 }
 
 const GLYPH_PATCHED = '__xsshAtlasPatched'
 const ATLAS_PATCHED = '__xsshAtlasClassPatched'
+
+function bumpLayoutVersion(atlas: AtlasInternals): void {
+  atlas.__xsshPageLayoutVersion = (atlas.__xsshPageLayoutVersion ?? 0) + 1
+  atlas._requestClearModel = true
+}
 
 function evictAtlasPages(atlas: AtlasInternals): void {
   for (const page of atlas.pages) {
@@ -76,7 +92,7 @@ function evictAtlasPages(atlas: AtlasInternals): void {
   atlas._cacheMap?.clear()
   atlas._cacheMapCombined?.clear()
   atlas._didWarmUp = false
-  atlas._requestClearModel = true
+  bumpLayoutVersion(atlas)
 }
 
 /** Patches the TextureAtlas class behind an atlas instance. Never throws. */
@@ -89,16 +105,20 @@ export function patchTextureAtlas(atlas: object): boolean {
     if (typeof a._mergePages !== 'function' || typeof a._deletePage !== 'function') return false
     if (typeof a._onAddTextureAtlasCanvas?.fire !== 'function') return false
     const first = a.pages?.[0]
-    const PageCtor = first
-      ? (Object.getPrototypeOf(first) as { constructor?: new (doc: unknown, size: number) => AtlasGlyphPage }).constructor
-      : undefined
+    if (!first || typeof first.clear !== 'function') return false
+    const PageCtor = (Object.getPrototypeOf(first) as { constructor?: new (doc: unknown, size: number) => AtlasGlyphPage })
+      .constructor
     if (!PageCtor) return false
 
     proto[ATLAS_PATCHED] = true
-    proto.beginFrame = function (this: AtlasInternals) {
-      if (!this._requestClearModel) return false
-      this._requestClearModel = false
-      return true
+    proto.clearTexture = function (this: AtlasInternals) {
+      if (!this.pages.every((p) => p.glyphs.length === 0)) {
+        for (const p of this.pages) p.clear?.()
+        this._cacheMap?.clear()
+        this._cacheMapCombined?.clear()
+        this._didWarmUp = false
+        bumpLayoutVersion(this)
+      }
     }
     proto._createNewPage = function (this: AtlasInternals) {
       const maxPages = this.constructor?.maxAtlasPages ?? 0
@@ -130,7 +150,7 @@ export function patchTextureAtlas(atlas: object): boolean {
           merged.version++
           for (let i = indices.length - 1; i >= 0; i--) this._deletePage!(indices[i])
           this.pages.push(merged)
-          this._requestClearModel = true
+          bumpLayoutVersion(this)
           this._onAddTextureAtlasCanvas?.fire(merged.canvas)
         }
       }
@@ -157,6 +177,7 @@ export function patchGlyphRenderer(glyphRenderer: object): boolean {
   if (typeof proto._bindAtlasPageTexture !== 'function' || typeof proto.render !== 'function') return false
 
   const stockRender = proto.render
+  const stockBeginFrame = proto.beginFrame
   proto[GLYPH_PATCHED] = true
   proto._bindAtlasPageTexture = function (this: GlyphRendererProto, gl, atlas, i) {
     const texture = this._atlasTextures?.[i]
@@ -170,6 +191,16 @@ export function patchGlyphRenderer(glyphRenderer: object): boolean {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, page.canvas)
     texture.version = page.version
+  }
+  proto.beginFrame = function (this: GlyphRendererProto) {
+    const atlas = this._atlas
+    if (!atlas) return true
+    const atlasProto = Object.getPrototypeOf(atlas) as { [ATLAS_PATCHED]?: boolean } | null
+    if (!atlasProto?.[ATLAS_PATCHED]) return stockBeginFrame ? stockBeginFrame.call(this) : false
+    const version = atlas.__xsshPageLayoutVersion ?? 0
+    if (this._seenLayoutVersion === version) return false
+    this._seenLayoutVersion = version
+    return true
   }
   proto.render = function (this: GlyphRendererProto, model) {
     const atlas = this._atlas
