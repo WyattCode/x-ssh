@@ -34,15 +34,16 @@ describe('splitSeries', () => {
 })
 
 describe('automatic groups', () => {
-  const hosts = [h('AI TOP ATOM 1'), h('AI TOP ATOM 0'), h('DGX Spark 0'), h('Rocky 10'), h('ai top atom 2')]
-  it('needs two hosts with the same prefix, ignoring case', () => {
+  const hosts = [h('AI TOP ATOM 1'), h('AI TOP ATOM 0'), h('DGX Spark 0'), h('Solo'), h('ai top atom 2')]
+  it('groups numbered names by prefix, ignoring case, even a single host', () => {
     const m = autoGroupNames(hosts)
-    expect([...m.keys()].sort()).toEqual(['ai top atom'])
+    expect([...m.keys()].sort()).toEqual(['ai top atom', 'dgx spark'])
     expect(m.get('ai top atom')).toBe('AI TOP ATOM')
+    expect(m.get('dgx spark')).toBe('DGX Spark')
   })
   it('puts only the members in the group, and nothing when switched off', () => {
     const on = effectiveGroups(hosts, true).map((g) => g.group)
-    expect(on).toEqual(['AI TOP ATOM', 'AI TOP ATOM', '', '', 'AI TOP ATOM'])
+    expect(on).toEqual(['AI TOP ATOM', 'AI TOP ATOM', 'DGX Spark', '', 'AI TOP ATOM'])
     expect(effectiveGroups(hosts, false).every((g) => g.group === '')).toBe(true)
   })
   it('leaves a host the user decided about alone, both ways', () => {
@@ -51,9 +52,11 @@ describe('automatic groups', () => {
     expect(g.map((x) => x.group)).toEqual(['A', 'A', '', 'Mine'])
     expect(g.map((x) => x.auto)).toEqual([true, true, false, false])
   })
-  it('a locked or grouped host does not count towards the two', () => {
+  it('a locked host stays out even when its name fits; the others still group', () => {
     const list = [h('B 1'), h('B 2', { groupLocked: true })]
-    expect(effectiveGroups(list, true).every((x) => x.group === '')).toBe(true)
+    const g = effectiveGroups(list, true)
+    expect(g.map((x) => x.group)).toEqual(['B', ''])
+    expect(g.map((x) => x.auto)).toEqual([true, false])
   })
 })
 

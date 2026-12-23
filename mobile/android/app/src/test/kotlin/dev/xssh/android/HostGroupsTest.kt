@@ -35,12 +35,14 @@ class HostGroupsTest {
     }
 
     @Test
-    fun `a prefix shared by two hosts groups them, one host does not`() {
-        val hosts = listOf(host("AI TOP ATOM 0"), host("AI TOP ATOM 1"), host("Rocky 10"))
+    fun `numbered names group by prefix, even a single host`() {
+        val hosts = listOf(host("AI TOP ATOM 0"), host("AI TOP ATOM 1"), host("DGX Spark 0"), host("plain"))
         val g = effectiveGroups(hosts).associate { it.host.name to it }
         assertEquals("AI TOP ATOM", g.getValue("AI TOP ATOM 0").group)
         assertTrue(g.getValue("AI TOP ATOM 1").auto)
-        assertEquals("", g.getValue("Rocky 10").group)
+        assertEquals("DGX Spark", g.getValue("DGX Spark 0").group)
+        assertTrue(g.getValue("DGX Spark 0").auto)
+        assertEquals("", g.getValue("plain").group)
     }
 
     @Test
@@ -50,13 +52,14 @@ class HostGroupsTest {
     }
 
     @Test
-    fun `a host the user placed keeps its group and does not count toward an auto group`() {
+    fun `a host the user placed keeps its group and does not count as auto`() {
         val hosts = listOf(host("DGX Spark 0", group = "Lab"), host("DGX Spark 1"), host("DGX Spark 2", locked = true))
         val g = effectiveGroups(hosts).associate { it.host.name to it }
         assertEquals("Lab", g.getValue("DGX Spark 0").group)
         assertFalse(g.getValue("DGX Spark 0").auto)
-        // 另两台里只有一台还能参与,凑不成组。
-        assertEquals("", g.getValue("DGX Spark 1").group)
+        // 没被用户决定过的那台仍按自己的前缀归组。
+        assertEquals("DGX Spark", g.getValue("DGX Spark 1").group)
+        assertTrue(g.getValue("DGX Spark 1").auto)
         assertEquals("", g.getValue("DGX Spark 2").group)
     }
 

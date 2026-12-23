@@ -36,20 +36,16 @@ export function splitSeries(label: string): { prefix: string; n: number } | null
 }
 
 /** Name groups found among hosts that have no say of their own: prefix (lower-cased) → the
- *  spelling of the first member. Only prefixes shared by at least two hosts count. */
+ *  spelling of the first member. One numbered host is enough ("DGX Spark 0" → "DGX Spark"). */
 export function autoGroupNames(hosts: Host[]): Map<string, string> {
-  const seen = new Map<string, { name: string; n: number }>()
+  const out = new Map<string, string>()
   for (const h of hosts) {
     if (ownGroup(h) || h.groupLocked) continue
     const s = splitSeries(h.label)
     if (!s) continue
     const k = s.prefix.toLowerCase()
-    const e = seen.get(k)
-    if (e) e.n++
-    else seen.set(k, { name: s.prefix.slice(0, MAX_GROUP_LEN), n: 1 })
+    if (!out.has(k)) out.set(k, s.prefix.slice(0, MAX_GROUP_LEN))
   }
-  const out = new Map<string, string>()
-  for (const [k, v] of seen) if (v.n >= 2) out.set(k, v.name)
   return out
 }
 

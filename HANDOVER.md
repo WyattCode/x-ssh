@@ -1,3 +1,28 @@
+# 会话记录:M3.226(2026-12-23,自动分组单台也成组 + 编辑页下拉如实显示结果)
+
+## 做了什么(细节见 CHANGELOG [Unreleased])
+
+- **起因**:用户贴了两张截图(主机栏「未分组 1 / DGX Spark 0」+ 编辑主机弹窗分组显示「自动（跟随名称）」),报「BUG」。
+- **根因**:`autoGroupNames` 要求同一前缀至少两台才成组,单台的「DGX Spark 0」被当成未分组;编辑页 `autoGroupOfHost` 只在 `g.auto` 的组里找主机,找不到时下拉只显示「自动（跟随名称）」不带结果,看起来像自动分组没生效。
+- **修复**:
+  - `src/shared/hostGroups.ts` `autoGroupNames`:去掉 ≥2 门槛,任何名字是「前缀 + 数字」且没被用户决定过的主机都按前缀成组(单台也成组);`splitSeries` 的 1–3 位数字限制不变(「Ubuntu 26.04」「Ubuntu 26.04 5090」仍不算)。
+  - `HostEditor.vue`:下拉的自动项始终带结果——已归组显示「自动（跟随名称） · 组名」,没有结果时显示「自动（跟随名称） · 未分组」;`autoGroupOfHost` 改用 `effectiveGroups(store.hosts, store.autoGroup)` 直接取这台主机的实际组(顺带修了组里混有手动成员时 `g.auto` 为 false 查不到组名的问题)。
+  - 设置说明 `set.autoGroupDesc`(简/繁/英)去掉「至少两台」;Android `HostGroups.kt` 同步去掉 ≥2 门槛,`HostGroupsTest.kt` 用例同步;两端 CHANGELOG [Unreleased] 记录。
+
+## 验证
+
+- `hostGroups.test.ts` 20 条通过;完整 vitest **113 文件 1035 通过 | 2 skip**;`typecheck:node` / `typecheck:web`、`lint:i18n`(桌面 + 手机 + main)、`check:contrast`、`electron-vite build` + `check-esm-imports` 全过。
+- 用 `node` 直接跑 `buildGroups`/`effectiveGroups`:AI TOP ATOM 0/2 → 组「AI TOP ATOM」(auto),DGX Spark 0 → 组「DGX Spark」(auto);手动放进 Lab 的 DGX Spark 0 + 未锁定的 DGX Spark 1 → 1 归「DGX Spark」(auto)。
+
+## 没验证 / 已知
+
+- 没在真窗口里打开编辑主机弹窗核对新下拉文案(只过了类型检查 / 构建 / 逻辑单测)。
+- Android 端 Kotlin 改动本机没有 gradle / Android SDK,没编译也没跑 Kotlin 单测(改动与桌面 `hostGroups.ts` 镜像)。
+- 规则变化后,单台「Rocky 10」这类名字也会归到「Rocky」组(原来要两台);不想成组可在编辑页选「不分组」锁定。
+- 没发版(0.8.8 之后留在 [Unreleased]);`HANDOVER.md` 里那段字面截断占位仍未动。
+
+---
+
 # 会话记录:M3.225(2026-12-21,终端花屏排查与修复:WebGL 字形图集补丁;v0.8.8 已发)
 
 ## 做了什么(细节见 CHANGELOG [0.8.8])

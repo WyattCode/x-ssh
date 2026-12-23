@@ -28,19 +28,18 @@ private val SERIES = Regex("""^(.*\S)[\s_-]+(\d{1,3})$""")
 private fun Host.ownGroup(): String = group.trim()
 
 /**
- * 只靠名字成组的前缀(小写)→ 第一个成员的写法。至少两台共用才算;
+ * 只靠名字成组的前缀(小写)→ 第一个成员的写法。单台带编号的主机也算("DGX Spark 0" → "DGX Spark");
  * 已经有自己分组、或用户决定过的主机不参与。
  */
 internal fun autoGroupNames(hosts: List<Host>): Map<String, String> {
-    val seen = LinkedHashMap<String, Pair<String, Int>>()
+    val out = LinkedHashMap<String, String>()
     for (h in hosts) {
         if (h.ownGroup().isNotEmpty() || h.groupLocked) continue
         val (prefix, _) = splitSeries(h.label) ?: continue
         val key = prefix.lowercase()
-        val e = seen[key]
-        seen[key] = if (e == null) prefix.take(MAX_GROUP_LEN) to 1 else e.first to e.second + 1
+        if (key !in out) out[key] = prefix.take(MAX_GROUP_LEN)
     }
-    return seen.filterValues { it.second >= 2 }.mapValues { it.value.first }
+    return out
 }
 
 /** 一台主机,和它显示在哪个组下("" = 没分组),以及是不是靠名字自动归过去的。 */

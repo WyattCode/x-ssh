@@ -14,6 +14,7 @@ import { ipcReason } from '../lib/ipcError'
 import Icon from './Icon.vue'
 import OsIcon from './OsIcon.vue'
 import { PRESETS } from '../lib/terminalThemes'
+import { effectiveGroups } from '../../../shared/hostGroups'
 import type { AuthMethod, ForwardMode, Host, ManagedKey } from '../../../shared/types'
 
 const props = defineProps<{ open: boolean; host: Host | null }>()
@@ -299,7 +300,7 @@ const groupOptions = computed(() => {
 const autoGroupOfHost = computed(() => {
   const id = props.host?.id
   if (!id || form.group.trim() || form.groupLocked) return ''
-  return store.railGroups().find((g) => g.auto && g.hosts.some((x) => x.id === id))?.name ?? ''
+  return effectiveGroups(store.hosts, store.autoGroup).find((g) => g.host.id === id)?.group ?? ''
 })
 const groupSelect = computed({
   get: (): string => {
@@ -928,7 +929,7 @@ async function remove(): Promise<void> {
                 />
                 <div v-else class="r-select grp-select">
                   <select id="he-group" v-model="groupSelect">
-                    <option value="">{{ autoGroupOfHost ? `${t('host.groupAuto')} · ${autoGroupOfHost}` : t('host.groupAuto') }}</option>
+                    <option value="">{{ `${t('host.groupAuto')} · ${autoGroupOfHost || t('app.ungrouped')}` }}</option>
                     <option v-for="g in groupOptions" :key="g" :value="g">{{ g }}</option>
                     <option :value="NO_GROUP">{{ t('host.groupNone') }}</option>
                     <option :value="NEW_GROUP">{{ t('host.groupNew') }}</option>
