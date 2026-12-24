@@ -1,29 +1,32 @@
-# 会话记录:M3.226(2026-12-23,自动分组单台也成组 + 编辑页下拉如实显示结果)
+# 会话记录:M3.226(2026-12-24,自动分组单台也成组 + 编辑页下拉如实显示结果;v0.8.9 已发)
 
-## 做了什么(细节见 CHANGELOG [Unreleased])
+## 做了什么(细节见 CHANGELOG [0.8.9])
 
 - **起因**:用户贴了两张截图(主机栏「未分组 1 / DGX Spark 0」+ 编辑主机弹窗分组显示「自动（跟随名称）」),报「BUG」。
 - **根因**:`autoGroupNames` 要求同一前缀至少两台才成组,单台的「DGX Spark 0」被当成未分组;编辑页 `autoGroupOfHost` 只在 `g.auto` 的组里找主机,找不到时下拉只显示「自动（跟随名称）」不带结果,看起来像自动分组没生效。
 - **修复**(`9b2be25`):
   - `src/shared/hostGroups.ts` `autoGroupNames`:去掉 ≥2 门槛,任何名字是「前缀 + 数字」且没被用户决定过的主机都按前缀成组(单台也成组);`splitSeries` 的 1–3 位数字限制不变(「Ubuntu 26.04」「Ubuntu 26.04 5090」仍不算)。
   - `HostEditor.vue`:下拉的自动项始终带结果——已归组显示「自动（跟随名称） · 组名」,没有结果时显示「自动（跟随名称） · 未分组」;`autoGroupOfHost` 改用 `effectiveGroups(store.hosts, store.autoGroup)` 直接取这台主机的实际组(顺带修了组里混有手动成员时 `g.auto` 为 false 查不到组名的问题)。
-  - 设置说明 `set.autoGroupDesc`(简/繁/英)去掉「至少两台」;Android `HostGroups.kt` 同步去掉 ≥2 门槛,`HostGroupsTest.kt` 用例同步;两端 CHANGELOG [Unreleased] 记录。
+  - 设置说明 `set.autoGroupDesc`(简/繁/英)去掉「至少两台」;Android `HostGroups.kt` 同步去掉 ≥2 门槛,`HostGroupsTest.kt` 用例同步;两端 CHANGELOG 记录。
 - **二次复核**(`677ddb7`):
   - `autoGroupOfHost` 原来拿 `props.host?.id` 去查已保存的 `store.hosts`:新建主机恒为空、编辑中改名字也不更新,新文案下新建「DGX Spark 1」会显示「未分组」而保存后其实归「DGX Spark」。改成用表单当前内容造一个草稿主机(替换或追加进 `store.hosts`)再跑 `effectiveGroups`,输入名称时实时显示实际会归入的组(新建主机也能预览);不因当前选了手动分组/不分组而提前返回,自动项始终预览「切到自动会归到哪」。
   - `rail.autoTip` 悬停提示改成单台也适用的说法(「手动移走或选「不分组」后不再自动归组」,简/繁/英)。
   - `hostGroups.test.ts` 补 2 条:单台带编号主机 `buildGroups` 出独立自动组;名字匹配手动组的主机自动并入该组、自身 `auto` 为真而组 `auto` 为假(对应编辑页取组名的修正)。
+- **发 v0.8.9**(`7006885` `chore: release 0.8.9`):package.json + package-lock 0.8.9,CHANGELOG `[0.8.9] - 2026-12-24`;打 annotated tag `v0.8.9` 并推 `origin/main` + tag。
 
 ## 验证
 
 - `hostGroups.test.ts` 22 条通过;完整 vitest **113 文件 1037 通过 | 2 skip**;`typecheck:node` / `typecheck:web`、`lint:i18n`(桌面 + 手机 + main)、`check:contrast`、`electron-vite build` + `check-esm-imports` 全过。
 - 用 `node` 直接跑 `buildGroups`/`effectiveGroups`:AI TOP ATOM 0/2 → 组「AI TOP ATOM」(auto),DGX Spark 0 → 组「DGX Spark」(auto);手动放进 Lab 的 DGX Spark 0 + 未锁定的 DGX Spark 1 → 1 归「DGX Spark」(auto)。
+- tag CI run `51595299280` 四个 job 全绿(test-build 含完整 vitest / rust-core / release / release-mac,两个 Publish 步骤成功,release-mac 的 `latest-mac.yml` 校验步骤通过)。
+- **v0.8.9 发布**:Release 非 draft/prerelease,publishedAt 2026-12-24T13:37:30Z,9 个资产齐全:`X-SSH-Setup-0.8.9.exe` 81,790,295 B、`X-SSH-0.8.9-arm64.dmg` 101,157,660 B、`X-SSH-0.8.9-arm64-mac.zip` 101,160,990 B、两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。下载三件套实算 sha256(`shasum -a 256 -c` 两行 OK)/ sha512(base64)/ size 与两份清单完全一致;zip 内 app 0.8.9、asar 0.8.9,渲染包含新设置说明「就按前缀自动成组」且无旧「且至少两台时自动成组」。
 
 ## 没验证 / 已知
 
 - 没在真窗口里打开编辑主机弹窗核对新下拉文案(只过了类型检查 / 构建 / 逻辑单测)。
 - Android 端 Kotlin 改动本机没有 gradle / Android SDK,没编译也没跑 Kotlin 单测(改动与桌面 `hostGroups.ts` 镜像)。
 - 规则变化后,单台「Rocky 10」这类名字也会归到「Rocky」组(原来要两台);不想成组可在编辑页选「不分组」锁定。
-- 没发版(0.8.8 之后留在 [Unreleased]);`HANDOVER.md` 里那段字面截断占位仍未动。
+- 0.8.8 → 0.8.9 真机自动更新没验;`HANDOVER.md` 里那段字面截断占位仍未动。
 
 ---
 
