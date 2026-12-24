@@ -4,12 +4,12 @@
 
 - **起因**:用户贴了两张截图(主机栏「未分组 1 / DGX Spark 0」+ 编辑主机弹窗分组显示「自动（跟随名称）」),报「BUG」。
 - **根因**:`autoGroupNames` 要求同一前缀至少两台才成组,单台的「DGX Spark 0」被当成未分组;编辑页 `autoGroupOfHost` 只在 `g.auto` 的组里找主机,找不到时下拉只显示「自动（跟随名称）」不带结果,看起来像自动分组没生效。
-- **修复**:
+- **修复**(`9b2be25`):
   - `src/shared/hostGroups.ts` `autoGroupNames`:去掉 ≥2 门槛,任何名字是「前缀 + 数字」且没被用户决定过的主机都按前缀成组(单台也成组);`splitSeries` 的 1–3 位数字限制不变(「Ubuntu 26.04」「Ubuntu 26.04 5090」仍不算)。
   - `HostEditor.vue`:下拉的自动项始终带结果——已归组显示「自动（跟随名称） · 组名」,没有结果时显示「自动（跟随名称） · 未分组」;`autoGroupOfHost` 改用 `effectiveGroups(store.hosts, store.autoGroup)` 直接取这台主机的实际组(顺带修了组里混有手动成员时 `g.auto` 为 false 查不到组名的问题)。
   - 设置说明 `set.autoGroupDesc`(简/繁/英)去掉「至少两台」;Android `HostGroups.kt` 同步去掉 ≥2 门槛,`HostGroupsTest.kt` 用例同步;两端 CHANGELOG [Unreleased] 记录。
-- **二次复核**(本提交):
-  - `autoGroupOfHost` 原来拿 `props.host?.id` 去查已保存的 `store.hosts`:新建主机恒为空、编辑中改名字也不更新,新文案下新建「DGX Spark 1」会显示「未分组」而保存后其实归「DGX Spark」。改成用表单当前内容造一个草稿主机(替换或追加进 `store.hosts`)再跑 `effectiveGroups`,输入名称时实时显示实际会归入的组(新建主机也能预览)。
+- **二次复核**(`677ddb7`):
+  - `autoGroupOfHost` 原来拿 `props.host?.id` 去查已保存的 `store.hosts`:新建主机恒为空、编辑中改名字也不更新,新文案下新建「DGX Spark 1」会显示「未分组」而保存后其实归「DGX Spark」。改成用表单当前内容造一个草稿主机(替换或追加进 `store.hosts`)再跑 `effectiveGroups`,输入名称时实时显示实际会归入的组(新建主机也能预览);不因当前选了手动分组/不分组而提前返回,自动项始终预览「切到自动会归到哪」。
   - `rail.autoTip` 悬停提示改成单台也适用的说法(「手动移走或选「不分组」后不再自动归组」,简/繁/英)。
   - `hostGroups.test.ts` 补 2 条:单台带编号主机 `buildGroups` 出独立自动组;名字匹配手动组的主机自动并入该组、自身 `auto` 为真而组 `auto` 为假(对应编辑页取组名的修正)。
 
