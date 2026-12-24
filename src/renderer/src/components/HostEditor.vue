@@ -296,11 +296,19 @@ const groupOptions = computed(() => {
   if (cur && !names.some((n) => n.toLowerCase() === cur.toLowerCase())) names.push(cur)
   return names
 })
-/** The group the name rule puts this host in, to say so on the "auto" option. */
+/** The group the name rule would put this host in (with the label as typed), shown on the "auto" option. */
 const autoGroupOfHost = computed(() => {
-  const id = props.host?.id
-  if (!id || form.group.trim() || form.groupLocked) return ''
-  return effectiveGroups(store.hosts, store.autoGroup).find((g) => g.host.id === id)?.group ?? ''
+  const draft: Host = {
+    id: form.id,
+    label: form.label.trim(),
+    host: form.host.trim(),
+    port: Number(form.port) || 22,
+    username: form.username.trim(),
+    auth: form.auth
+  }
+  const known = store.hosts.some((h) => h.id === draft.id)
+  const list = known ? store.hosts.map((h) => (h.id === draft.id ? draft : h)) : [...store.hosts, draft]
+  return effectiveGroups(list, store.autoGroup).find((g) => g.host.id === draft.id)?.group ?? ''
 })
 const groupSelect = computed({
   get: (): string => {

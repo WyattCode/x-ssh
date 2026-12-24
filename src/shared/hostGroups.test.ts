@@ -58,6 +58,22 @@ describe('automatic groups', () => {
     expect(g.map((x) => x.group)).toEqual(['B', ''])
     expect(g.map((x) => x.auto)).toEqual([true, false])
   })
+  it('a single numbered host gets its own auto group', () => {
+    const g = buildGroups([h('DGX Spark 0'), h('Solo')], { sort: 'name', autoOn: true, ungroupedLabel: '未分组' })
+    expect(g.map((x) => x.name)).toEqual(['DGX Spark', '未分组'])
+    expect(g[0].auto).toBe(true)
+    expect(g[0].hosts.map((x) => x.label)).toEqual(['DGX Spark 0'])
+  })
+  it('a name-matched host joins a manual group and is still auto itself', () => {
+    const list = [h('DGX Spark 0', { group: 'DGX Spark', groupLocked: true }), h('DGX Spark 1')]
+    const eg = effectiveGroups(list, true)
+    expect(eg.map((x) => [x.group, x.auto])).toEqual([['DGX Spark', false], ['DGX Spark', true]])
+    const g = buildGroups(list, { sort: 'name', autoOn: true, ungroupedLabel: '未分组' })
+    expect(g).toHaveLength(1)
+    expect(g[0].name).toBe('DGX Spark')
+    expect(g[0].auto).toBe(false)
+    expect(g[0].hosts.map((x) => x.label)).toEqual(['DGX Spark 0', 'DGX Spark 1'])
+  })
 })
 
 describe('odd data', () => {
