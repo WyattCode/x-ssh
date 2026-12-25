@@ -1,6 +1,6 @@
-# 会话记录:M3.227(2026-12-26,桌面端界面细节全面审查与打磨;未发版)
+# 会话记录:M3.227(2026-12-26,桌面端界面细节全面审查与打磨;v0.8.10 已发)
 
-## 做了什么(细节见 CHANGELOG [Unreleased])
+## 做了什么(细节见 CHANGELOG [0.8.10])
 
 - **最严重的实机缺陷**:`TerminalView` 的 `urlRegex` 带 `gi` 标志,而 `@xterm/addon-web-links@0.11` 的 `WebLinkProvider.computeLink` 会执行 `new RegExp(regex.source, (regex.flags || '') + 'g')` → `gig` 非法标志,每次终端链接扫描都抛 `SyntaxError`(控制台连续异常、URL 链接完全失效)。抽出无 `g` 的 `lib/terminalLinks.ts` + `terminalLinks.test.ts`(3 条)。
 - **端口转发弹窗(状态栏徽标打开)**:原来只读 `activePane.params.portForwards`(临时规则),主机保存的转发规则已运行、徽标显示「1 端口」时弹窗却显示「当前会话没有端口转发」。改读 `forwardGroups` 同一组;删除保存规则先停用再写回主机配置;重开清空上次错误/输入;端口输入框收窄、远端主机加宽。
@@ -14,7 +14,14 @@
 
 ## 没验证 / 已知
 
-- 未在 Windows 真机跑;macOS 是在 Electron 42 开发窗口(CDP)验的,不是打包后的 `X-SSH.app`;未测 50%/250% 缩放;未发版(版本仍 0.8.9,`[Unreleased]`)。工作区原有 300 个 CRLF 级差异文件未动。
+- 未在 Windows 真机跑;macOS 是在 Electron 42 开发窗口(CDP)验的,不是打包后的 `X-SSH.app`;未测 50%/250% 缩放。工作区原有 300 个 CRLF 级差异文件未动。
+
+## 发版(v0.8.10,2026-12-26)
+
+- **提交与 tag**:界面审查提交 `9b0208f` 推到 `origin/main`;`3484393` `chore: release 0.8.10`(package.json + package-lock 0.8.10,CHANGELOG `[0.8.10] - 2026-12-26`);annotated tag `v0.8.10`(`f7a09e9`)已推送。
+- **CI**:tag run `51828211112` 四个 job 全绿(`test-build`、`rust-core`、`release`、`release-mac`,两个 Publish 步骤成功,`release-mac` 的 `Verify update manifest against artifacts` 通过)。
+- **Release**:`v0.8.10` 非 draft/prerelease,已标为 Latest;9 个资产齐全:`X-SSH-Setup-0.8.10.exe` 81,790,748 B、`X-SSH-0.8.10-arm64.dmg` 101,159,380 B、`X-SSH-0.8.10-arm64-mac.zip` 101,161,427 B、两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。下载三件套实算 sha512(base64)/size 与两份清单完全一致,`shasum -a 256 -c` 两行 OK;zip 内 `Info.plist` 0.8.10,exe 版本串 0.8.10;`releases/latest/download/latest.yml` 与 `latest-mac.yml` 均 302 → `v0.8.10` 且内容 `version: 0.8.10`。
+- **未验**:Windows 真机 0.8.9 → 0.8.10 自动更新链路、打包后 macOS app 实跑未做。
 
 ---
 
