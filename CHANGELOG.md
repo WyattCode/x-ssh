@@ -2,6 +2,11 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
+## [0.8.11] - 2026-12-26
+
+### Fixed
+- **macOS 安装包被 Gatekeeper 报「已损坏」**:构建配置只在 CI 里设了 `CSC_IDENTITY_AUTO_DISCOVERY=false`,没有给 electron-builder 任何签名身份,于是它跳过了整个 App 包的签名,只留下 Electron 可执行文件自带的 linker ad-hoc 签名;App 包里的 Info.plist/资源未被封印,`codesign --verify --deep --strict` 报 `code has no resources but signature indicates they must be present`,带 `com.apple.quarantine` 下载后 macOS 就显示「X-SSH 已损坏,无法打开」。改为在 `build.mac` 显式 `identity: "-"` + `hardenedRuntime: false` 做完整 ad-hoc 签名,并在 `release-mac` 作业新增 `codesign --verify --deep --strict` + `Sealed Resources` 校验步骤;README 的 macOS 说明同步区分 0.8.11 起的 ad-hoc 签名与旧版表现。
+
 ## [0.8.10] - 2026-12-26
 
 ### Fixed

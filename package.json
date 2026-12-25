@@ -1,6 +1,6 @@
 {
   "name": "x-ssh",
-  "version": "0.8.10",
+  "version": "0.8.11",
   "description": "A keyboard-first, command-palette-driven SSH client.",
   "main": "./out/main/index.js",
   "author": "X-SSH",
@@ -65,6 +65,8 @@
     "mac": {
       "appId": "com.wyatt.ssh",
       "icon": "build/icon.icns",
+      "identity": "-",
+      "hardenedRuntime": false,
       "target": [
         "dmg",
         "zip"

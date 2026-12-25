@@ -183,9 +183,24 @@ jobs:
         run: npm run dist:mac -- --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Never try to auto-discover a signing identity on a runner whose
-          # keychain we do not control; we explicitly ship unsigned.
+          # No Developer ID on the runner: package.json sets mac.identity "-"
+          # to ad-hoc sign the whole bundle. Keep auto-discovery off so a
+          # stray certificate can never sign an unnotarized build silently.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Verify macOS app signature
+        # Without an explicit identity electron-builder leaves Electron's
+        # linker-signed executable unsealed; Gatekeeper then reports the
+        # quarantined app as "damaged" instead of offering "Open Anyway".
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/xssh-verify-app && mkdir -p /tmp/xssh-verify-app
+          unzip -q release/*-arm64-mac.zip -d /tmp/xssh-verify-app
+          APP=/tmp/xssh-verify-app/X-SSH.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | tee /tmp/xssh-codesign.txt
+          grep -q 'Signature=adhoc' /tmp/xssh-codesign.txt
+          grep -q 'Sealed Resources' /tmp/xssh-codesign.txt
 
       - name: Verify update manifest against artifacts
         # Same tripwire as the Windows job (0.8.1 post-mortem): latest-mac.yml is
