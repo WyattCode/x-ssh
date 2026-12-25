@@ -528,7 +528,7 @@ const splitEl = ref<HTMLElement>()
      narrower than the card, flex centering clips the start edge — the
      reconnect button — and overflow:auto can't reach it. Auto margins keep
      the card centered when it fits and start-aligned (scrollable) when not. */
-  width: min(300px, 100%);
+  width: min(380px, 100%);
   margin: auto;
 }
 .idle-icon {
@@ -570,7 +570,7 @@ const splitEl = ref<HTMLElement>()
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  max-width: 340px;
+  max-width: 380px;
   margin-top: 12px;
   padding: 10px 12px;
   background: var(--bg);

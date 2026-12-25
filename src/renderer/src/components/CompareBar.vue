@@ -241,7 +241,7 @@ function onServiceEnter(e: KeyboardEvent): void {
   flex-wrap: wrap;
   gap: 4px 14px;
   min-height: 34px;
-  padding: 0 16px;
+  padding: 4px 16px;
   font-size: 12.5px;
   color: var(--text-faint);
 }

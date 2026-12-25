@@ -117,7 +117,10 @@ function newHost(): void {
   emit('new-host')
 }
 
-const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, 60)
+const oneLine = (s: string): string => {
+  const line = s.replace(/\s+/g, ' ').trim()
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line
+}
 
 // Splits text into highlight/non-highlight segments for the query's fuzzy
 // match, so the palette can <mark> the matched characters.
@@ -741,13 +744,13 @@ function onKey(e: KeyboardEvent): void {
                   :size="14"
                 />
               </span>
-              <span class="title">
+              <span class="title" :title="item.title">
                 <template v-for="(seg, sk) in highlight(item.title, qTrim)" :key="'t' + sk">
                   <mark v-if="seg.hit" class="match">{{ seg.text }}</mark>
                   <template v-else>{{ seg.text }}</template>
                 </template>
               </span>
-              <span class="sub" :class="{ mono: item.kind === 'host' || item.kind === 'quick' || item.kind === 'snippet' }">
+              <span class="sub" :class="{ mono: item.kind === 'host' || item.kind === 'quick' || item.kind === 'snippet' }" :title="item.kind === 'snippet' ? item.snippet.text : item.sub">
                 <template v-for="(seg, sk) in highlight(item.sub, qTrim)" :key="'s' + sk">
                   <mark v-if="seg.hit" class="match">{{ seg.text }}</mark>
                   <template v-else>{{ seg.text }}</template>
@@ -1072,7 +1075,8 @@ function onKey(e: KeyboardEvent): void {
   flex: none;
   display: none;
   opacity: 1;
-  padding: 3px;
+  padding: 5px;
+  border-radius: 6px;
 }
 .row:hover .edit,
 .row.sel .edit {

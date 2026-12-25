@@ -294,16 +294,22 @@ async function add(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-width: 150px;
+  flex: 1 1 120px;
+  min-width: 120px;
   font-size: 12px;
   color: var(--text-faint);
 }
+.form > .field:first-child {
+  flex-grow: 1.4;
+}
 .field.narrow {
-  min-width: 100px;
-  width: 100px;
+  flex: 0 0 96px;
+  min-width: 96px;
+  width: 96px;
 }
 .field.grow {
-  flex: 1;
+  flex: 1.4 1 120px;
+  min-width: 120px;
 }
 .field input,
 .field select {
@@ -381,6 +387,12 @@ async function add(): Promise<void> {
 .sec-title b {
   font-size: 14px;
   font-weight: 600;
+}
+.sec-title b,
+.sec-title small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sec-title small {
   font-size: 12px;

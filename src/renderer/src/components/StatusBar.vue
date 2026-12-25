@@ -250,8 +250,9 @@ const activeTransfers = computed(() => store.transfers.filter((x) => !x.done && 
 }
 .badge {
   gap: 4px;
-  padding: 1px 7px;
-  border-radius: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
   color: var(--text-dim);

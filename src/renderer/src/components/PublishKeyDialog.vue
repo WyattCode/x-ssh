@@ -141,8 +141,8 @@ watch(
         <div class="kp-hosts">
           <label v-for="h in hostList" :key="h.id" class="kp-host">
             <input type="checkbox" :checked="selected.has(h.id)" @change="toggleHost(h)" />
-            <span class="kp-host-label">{{ h.label }}</span>
-            <span class="kp-host-sub">{{ h.username }}@{{ h.host }}<template v-if="h.port !== 22">:{{ h.port }}</template></span>
+            <span class="kp-host-label" :title="h.label">{{ h.label }}</span>
+            <span class="kp-host-sub" :title="`${h.username}@${h.host}${h.port !== 22 ? ':' + h.port : ''}`">{{ h.username }}@{{ h.host }}<template v-if="h.port !== 22">:{{ h.port }}</template></span>
           </label>
           <p v-if="!hostList.length" class="kp-empty">{{ t('keyPub.noHosts') }}</p>
         </div>
@@ -210,6 +210,12 @@ watch(
 }
 .kp-x {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   background: none;
   border: none;
   color: var(--text-faint);
@@ -217,6 +223,7 @@ watch(
 }
 .kp-x:hover {
   color: var(--text);
+  background: var(--bg-elev-2);
 }
 .kp-body {
   padding: 12px 14px;
@@ -250,6 +257,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 5px 6px;
   border-radius: 6px;
   cursor: pointer;
@@ -258,17 +266,30 @@ watch(
   background: var(--bg-elev-2);
 }
 .kp-host input {
+  flex: none;
   accent-color: var(--accent);
 }
 .kp-host-label {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 45%;
+  min-width: 0;
   font-size: 12.5px;
+  line-height: 18px;
   color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kp-host-sub {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: var(--font-mono, monospace);
   font-size: 10.5px;
+  line-height: 18px;
   color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kp-empty {
   color: var(--text-faint);

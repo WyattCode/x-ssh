@@ -29,7 +29,9 @@ const { list, dismiss } = useToast()
 <style scoped>
 .toast-host {
   position: fixed;
-  top: 52px;
+  /* Bottom-right above the status bar (and the compare bar in split view): top-right
+     covered pane headers and the editor's Save/Close buttons for the toast's lifetime. */
+  bottom: calc(var(--band-bot) + 52px);
   right: 16px;
   z-index: 200;
   display: flex;

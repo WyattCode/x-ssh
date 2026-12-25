@@ -59,7 +59,12 @@ watch(
   () => store.replayOpen,
   (open) => {
     if (!open) return
+    // Reopening used to show the previously loaded log until another file was
+    // picked; start from the empty prompt instead.
     err.value = ''
+    path.value = ''
+    content.value = ''
+    loading.value = false
   }
 )
 </script>
@@ -122,6 +127,12 @@ watch(
 }
 .rp-x {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   background: none;
   border: none;
   color: var(--text-faint);
@@ -129,6 +140,7 @@ watch(
 }
 .rp-x:hover {
   color: var(--text);
+  background: var(--bg-elev-2);
 }
 .rp-body {
   flex: 1;

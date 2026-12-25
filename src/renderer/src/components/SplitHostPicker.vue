@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n'
 import { useToast } from '../composables/toast'
 import { hostEnv } from '../lib/hostEnv'
 import { useFocusTrap } from '../composables/focusTrap'
+import OsIcon from './OsIcon.vue'
 import type { Host } from '../../../shared/types'
 
 /** Pick a saved host to put beside the current terminal (the side-by-side view).
@@ -16,6 +17,7 @@ const store = useSessions()
 const { t } = useI18n()
 const { toast } = useToast()
 
+const address = (h: Host): string => `${h.username}@${h.host}${h.port !== 22 ? `:${h.port}` : ''}`
 const query = ref('')
 const searchEl = ref<HTMLInputElement>()
 const panelEl = ref<HTMLElement>()
@@ -99,9 +101,10 @@ function onKey(e: KeyboardEvent): void {
       />
       <div class="picker-list">
         <button v-for="h in choices" :key="h.id" class="picker-row" @click="pick(h)">
+          <OsIcon :os="h.os" :color="h.color" :size="24" />
           <span class="pr-main">
-            <span class="pr-name">{{ h.label }}</span>
-            <span class="pr-addr">{{ h.username }}@{{ h.host }}<template v-if="h.port !== 22">:{{ h.port }}</template></span>
+            <span class="pr-name" :title="h.label">{{ h.label }}</span>
+            <span class="pr-addr" :title="address(h)">{{ address(h) }}</span>
           </span>
           <span v-if="hostEnv(h)" class="env-tag" :class="{ prod: hostEnv(h)?.prod }">{{ hostEnv(h)?.label }}</span>
         </button>
@@ -163,6 +166,10 @@ function onKey(e: KeyboardEvent): void {
 .picker-row:focus-visible {
   background: var(--selected);
 }
+.picker-row :deep(.os-tile) {
+  flex: none;
+  border-radius: 5px;
+}
 .pr-main {
   flex: 1;
   min-width: 0;
@@ -177,7 +184,7 @@ function onKey(e: KeyboardEvent): void {
   text-overflow: ellipsis;
 }
 .pr-addr {
-  font: 11px var(--font-mono);
+  font: 11.5px var(--font-mono);
   color: var(--text-faint);
   white-space: nowrap;
   overflow: hidden;

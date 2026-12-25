@@ -170,13 +170,14 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 1000;
   pointer-events: none;
-  max-width: min(320px, 78vw);
+  max-width: min(360px, 78vw);
   padding: 4px 9px;
   font-size: 12px;
   line-height: 1.5;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* Long titles (a truncated host address, a full snippet) wrap instead of
+     being cut off by the very tooltip that is supposed to reveal them. */
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--text);
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);

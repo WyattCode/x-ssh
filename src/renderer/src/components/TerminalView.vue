@@ -13,6 +13,7 @@ import { themeFor } from '../lib/terminalThemes'
 import { useI18n } from '../lib/i18n'
 import { isImeKey } from '../lib/ime'
 import { createOsc52Gate, programOwnsTerminal } from '../lib/osc52'
+import { TERMINAL_URL_REGEX } from '../lib/terminalLinks'
 import { createReleaseCopy } from '../lib/releaseCopy'
 import { patchWebglAddon } from '../lib/webglAtlasPatch'
 import { useSessions } from '../stores/sessions'
@@ -626,11 +627,9 @@ onMounted(() => {
     searchHits.count = e.resultCount
   })
   // Plain http(s) text in the output takes the same route.
-  // The addon's default pattern runs on until whitespace, so Chinese text glued
-  // to a URL ("http://host/v1。使用...") was underlined and opened as part of it.
-  // Only ASCII URL characters here; full-width punctuation and CJK end the link.
-  const urlRegex = /https?:\/\/[^\s\u0080-\uffff\"'!*(){}|\\^<>`]*[^\s\u0080-\uffff\"':,.!?{}|\\^~\[\]`()<>]/gi
-  term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri), { urlRegex }))
+  // The pattern must stay global-free: addon-web-links appends its own `g`
+  // flag, so a `g` here became `gig` and threw on every link scan.
+  term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri), { urlRegex: TERMINAL_URL_REGEX }))
   term.open(el.value)
 
   // Whatever gets selected is copied when the mouse is released — always, on every

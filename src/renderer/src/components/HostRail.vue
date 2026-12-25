@@ -689,9 +689,11 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
 }
 .rail-group {
   display: flex;
+  align-items: baseline;
   gap: 6px;
   padding: 10px 10px 3px;
   font-size: 12px;
+  line-height: 16px;
   color: var(--text-faint);
 }
 .rail-group small {

@@ -4,9 +4,10 @@ import { useFocusTrap } from '../composables/focusTrap'
 
 const dialogEl = ref<HTMLElement>()
 useFocusTrap(dialogEl, () => store.forwardOpen)
-import { useSessions } from '../stores/sessions'
+import { useSessions, forwardKey, type ForwardRow } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
 import { mainErrorOr } from '../lib/mainError'
+import { ipcReason } from '../lib/ipcError'
 import { useConfirm } from '../composables/confirm'
 import { isImeKey } from '../lib/ime'
 
@@ -18,16 +19,18 @@ const store = useSessions()
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const { toast } = useToast()
-// Mounted for the app's lifetime and shown by its own v-if, so an onMounted
-// focus ran once at startup with no element and never again.
-watch(
-  () => store.forwardOpen,
-  (open) => {
-    if (open) nextTick(() => dialogEl.value?.focus())
-  }
-)
-
-const list = computed(() => store.activePane?.params.portForwards ?? [])
+// The statusbar badge counts running rows from `forwardGroups` (saved host
+// rules + temporary pane rules). This dialog used to read only
+// `activePane.params.portForwards`, so a saved rule opened on connect was
+// running in the badge/page while the dialog said "no port forwards". Read the
+// same group for the active pane so both surfaces agree.
+const group = computed(() => {
+  const pane = store.activePane
+  if (!pane) return undefined
+  const hid = pane.params.hostId
+  return store.forwardGroups.find((g) => (hid && g.host?.id === hid) || g.id === pane.id)
+})
+const list = computed(() => group.value?.rows ?? [])
 const modeLabel = (m?: ForwardMode): string =>
   (m ?? 'local') === 'local'
     ? t('status.fwLocal')
@@ -39,6 +42,23 @@ const form = reactive({ mode: 'local' as ForwardMode, localPort: '', host: '', r
 const busy = ref(false)
 const removing = ref(false)
 const err = ref('')
+
+// Mounted for the app's lifetime and shown by its own v-if, so an onMounted
+// focus ran once at startup with no element and never again.
+watch(
+  () => store.forwardOpen,
+  (open) => {
+    if (!open) return
+    // A stale error or half-typed rule from last time looked like the freshly
+    // opened dialog was already failing.
+    err.value = ''
+    form.mode = 'local'
+    form.localPort = ''
+    form.host = ''
+    form.remotePort = ''
+    nextTick(() => dialogEl.value?.focus())
+  }
+)
 
 // Switching local/remote/dynamic changes which fields are validated, so a
 // "bad port" from the previous mode is stale — drop it.
@@ -99,19 +119,36 @@ function submitOnEnter(e: KeyboardEvent): void {
   void add()
 }
 
-async function remove(mode: ForwardMode | undefined, localPort: number): Promise<void> {
+async function remove(row: ForwardRow): Promise<void> {
   if (removing.value) return
+  const g = group.value
+  if (!g) return
+  const f = row.rule
+  const mode = f.mode ?? 'local'
   // Same destructive action as the forwards page, which confirms first.
-  const rule = list.value.find((f) => f.mode === mode && f.localPort === localPort)
-  const label = rule ? ruleText(rule.mode ?? 'local', rule.localPort, rule.remoteHost, rule.remotePort) : ''
+  const label = ruleText(mode, f.localPort, f.remoteHost, f.remotePort)
   if (!(await confirm(t('fwp.removeConfirm', { rule: label }), { danger: true, confirmText: t('fw.remove') }))) return
   removing.value = true
   try {
-    // Await the result: a failed stop used to leave the rule in the list with
-    // no error at all (the forwards page already awaits + toasts; this dialog
-    // did not).
-    const r = await store.removeForward(mode, localPort)
-    if (!r.ok) toast(mainErrorOr(r.error, 'fw.removeFail', t), 'error')
+    // Stop it now if it's running on the session this group belongs to.
+    if (row.running && g.pane) {
+      const r = await store.removeForwardFrom(g.pane, f.mode, f.localPort)
+      if (!r.ok) {
+        toast(mainErrorOr(r.error, 'fw.removeFail', t), 'error')
+        return
+      }
+    }
+    // Saved rules also need to leave the host profile, otherwise the next
+    // connect opens the rule again.
+    if (row.saved && g.host) {
+      const host = store.hosts.find((h) => h.id === g.host!.id)
+      if (host) {
+        const left = (host.portForwards ?? []).filter((x) => forwardKey(x) !== forwardKey(f))
+        await store.saveHost({ ...host, portForwards: left.length ? left : undefined })
+      }
+    }
+  } catch (e) {
+    toast(ipcReason(e) || String(e), 'error')
   } finally {
     removing.value = false
   }
@@ -128,10 +165,10 @@ async function remove(mode: ForwardMode | undefined, localPort: number): Promise
       </div>
       <div class="fw-body">
         <p v-if="!list.length" class="fw-empty">{{ t('fw.empty') }}</p>
-        <div v-for="(f, i) in list" :key="i" class="fw-row">
-          <span class="fw-mode">{{ modeLabel(f.mode) }}</span>
-          <span class="fw-rule">{{ ruleText(f.mode ?? 'local', f.localPort!, f.remoteHost || '127.0.0.1', f.remotePort!) }}</span>
-          <button class="fw-del" :title="t('fw.remove')" :aria-label="t('fw.remove')" :disabled="removing" @click="void remove(f.mode, f.localPort!)"><Icon name="close" :size="13" /></button>
+        <div v-for="(row, i) in list" :key="i" class="fw-row">
+          <span class="fw-mode">{{ modeLabel(row.rule.mode) }}</span>
+          <span class="fw-rule" :title="ruleText(row.rule.mode ?? 'local', row.rule.localPort!, row.rule.remoteHost || '127.0.0.1', row.rule.remotePort!)">{{ ruleText(row.rule.mode ?? 'local', row.rule.localPort!, row.rule.remoteHost || '127.0.0.1', row.rule.remotePort!) }}</span>
+          <button class="fw-del" :title="t('fw.remove')" :aria-label="t('fw.remove')" :disabled="removing" @click="void remove(row)"><Icon name="close" :size="13" /></button>
         </div>
         <div class="fw-form">
           <select v-model="form.mode" class="fw-in">
@@ -139,9 +176,9 @@ async function remove(mode: ForwardMode | undefined, localPort: number): Promise
             <option value="remote">{{ t('status.fwRemote') }}</option>
             <option value="dynamic">{{ t('status.fwDynamic') }}</option>
           </select>
-          <input v-model="form.localPort" class="fw-in" :placeholder="t('fw.localPort')" spellcheck="false" @keydown.enter="submitOnEnter" />
+          <input v-model="form.localPort" class="fw-in port" :placeholder="t('fw.localPort')" spellcheck="false" @keydown.enter="submitOnEnter" />
           <input v-if="form.mode !== 'dynamic'" v-model="form.host" class="fw-in grow" :placeholder="t('fw.remoteHost')" spellcheck="false" @keydown.enter="submitOnEnter" />
-          <input v-if="form.mode !== 'dynamic'" v-model="form.remotePort" class="fw-in" :placeholder="t('fw.remotePort')" spellcheck="false" @keydown.enter="submitOnEnter" />
+          <input v-if="form.mode !== 'dynamic'" v-model="form.remotePort" class="fw-in port" :placeholder="t('fw.remotePort')" spellcheck="false" @keydown.enter="submitOnEnter" />
           <button class="fw-add" :disabled="busy" @click="add">{{ t('fw.add') }}</button>
         </div>
         <p v-if="err" class="fw-err">{{ err }}</p>
@@ -184,6 +221,12 @@ async function remove(mode: ForwardMode | undefined, localPort: number): Promise
 }
 .fw-x {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   background: none;
   border: none;
   color: var(--text-faint);
@@ -191,6 +234,7 @@ async function remove(mode: ForwardMode | undefined, localPort: number): Promise
 }
 .fw-x:hover {
   color: var(--text);
+  background: var(--bg-elev-2);
 }
 .fw-body {
   padding: 12px 14px;
@@ -223,19 +267,30 @@ async function remove(mode: ForwardMode | undefined, localPort: number): Promise
 }
 .fw-rule {
   flex: 1;
+  min-width: 0;
   font-family: var(--font-mono, monospace);
   font-size: 12px;
   color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .fw-del {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   background: none;
   border: none;
   color: var(--text-faint);
   cursor: pointer;
 }
-.fw-del:hover {
+.fw-del:hover:not(:disabled) {
   color: var(--danger);
+  background: var(--bg-elev-2);
 }
 .fw-form {
   display: flex;
@@ -257,12 +312,18 @@ select.fw-in {
   flex: none;
   min-width: 104px;
 }
+/* Ports are short; give the hostname the room instead of three equal boxes. */
+.fw-in.port {
+  flex: 0 0 64px;
+  width: 64px;
+}
 .fw-in:focus {
   outline: none;
   border-color: var(--accent);
 }
 .fw-in.grow {
-  flex: 1 1 auto;
+  flex: 1 1 80px;
+  min-width: 80px;
 }
 .fw-add {
   flex: none;

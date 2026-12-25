@@ -136,6 +136,12 @@ watch(
 }
 .tm-x {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   background: none;
   border: none;
   color: var(--text-faint);
@@ -143,6 +149,7 @@ watch(
 }
 .tm-x:hover {
   color: var(--text);
+  background: var(--bg-elev-2);
 }
 .tm-body {
   padding: 12px 14px;
@@ -159,6 +166,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -166,6 +174,12 @@ watch(
   color: var(--text);
   cursor: pointer;
   text-align: left;
+}
+.tm-sess span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tm-sess:hover {
   background: var(--accent-soft);

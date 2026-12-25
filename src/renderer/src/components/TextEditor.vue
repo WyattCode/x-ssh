@@ -257,6 +257,9 @@ function onKeydown(e: KeyboardEvent): void {
 .name {
   font-size: 13.5px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dot {
   color: var(--accent);

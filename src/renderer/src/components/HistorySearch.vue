@@ -279,8 +279,11 @@ function onKey(e: KeyboardEvent): void {
   color: var(--text-faint);
 }
 .close {
-  display: flex;
-  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   border-radius: 5px;
   color: var(--text-faint);
 }
@@ -289,8 +292,11 @@ function onKey(e: KeyboardEvent): void {
   color: var(--text);
 }
 .iconbtn {
-  display: flex;
-  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   border-radius: 5px;
   color: var(--text-faint);
 }
