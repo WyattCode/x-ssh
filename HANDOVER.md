@@ -1,5 +1,10 @@
 # 会话记录:M3.226(2026-12-24,自动分组单台也成组 + 编辑页下拉如实显示结果;v0.8.9 已发)
 
+## 发版注意(2026-12-26 补)
+
+- 桌面端更新清单入口是 `github.com/WyattCode/x-ssh/releases/latest/download/latest.yml`(electron-updater `github` provider)。**发任何非桌面 Release(如 Android `android-v*`)时必须加 `--latest=false`**,否则 GitHub 的 Latest 会指向该 Release,`releases/latest` 缺 `latest.yml` → 所有 PC 客户端更新检查 404。
+- Android 0.3.1 发布后踩过这个坑,已 `gh release edit v0.8.9 --latest` 把桌面版重新标为 Latest 并验证 `latest.yml` / `latest-mac.yml` 302 → `v0.8.9`。
+
 ## 做了什么(细节见 CHANGELOG [0.8.9])
 
 - **起因**:用户贴了两张截图(主机栏「未分组 1 / DGX Spark 0」+ 编辑主机弹窗分组显示「自动（跟随名称）」),报「BUG」。
