@@ -1,3 +1,29 @@
+# 会话记录:M3.228(2026-12-26,macOS 安装包 Gatekeeper 报「已损坏」修复;v0.8.11 已发)
+
+## 根因(用户报告 macOS 安装包损坏)
+
+- 下载 0.8.10 的 `X-SSH-0.8.10-arm64.dmg` 校验：`hdiutil verify` 通过，文件本身没坏。
+- 挂载后 `codesign --verify --deep --strict X-SSH.app` 报 `code has no resources but signature indicates they must be present`；`codesign -dv` 显示 `Signature=adhoc flags=0x20002(adhoc,linker-signed)`、`Info.plist=not bound`、`Sealed Resources=none`。即只有 Electron 可执行文件自带的 linker ad-hoc 签名，整个 App 包没有签名/封印。
+- 原因：`.github/workflows/ci.yml` 的 `release-mac` 设了 `CSC_IDENTITY_AUTO_DISCOVERY: 'false'`，且 `package.json` 的 `build.mac` 没有显式 `identity`；electron-builder 26 没有自动 ad-hoc 回退，直接跳过签名。App 的 Info.plist/资源在打包时被改写后，linker 签名失效，带 `com.apple.quarantine` 的下载被 Gatekeeper 判为「已损坏，应该将它移到废纸篓」。0.8.9 同样存在（已下载对比确认）。
+- 临时绕过（0.8.10 及更早）：`xattr -dr com.apple.quarantine /Applications/X-SSH.app`（README 已写明）。
+
+## 修复
+
+- `package.json` `build.mac` 增加 `identity: "-"` + `hardenedRuntime: false`（显式整包 ad-hoc 签名；ad-hoc + hardened runtime 会拒绝 Electron 框架，所以必须关）。
+- `release-mac` 新增 `Verify macOS app signature`：解压 zip，`codesign --verify --deep --strict`，并断言 `Signature=adhoc` 与 `Sealed Resources`。
+- README macOS 一节改为「ad-hoc 签名、未公证」，区分 0.8.11 起与 0.8.10 及更早；`scripts/build-mac.mjs` 注释同步。
+- 本机 `node scripts/build-mac.mjs --publish never` 验证：签名日志 `identityName=-`，zip 内 app `codesign --verify` 通过，`Signature=adhoc`、`Sealed Resources ... files=14`，dmg checksum VALID。
+
+## 发版(v0.8.11,2026-12-26)
+
+- 提交 `0a3164d`（含版本 0.8.11 / CHANGELOG `[0.8.11]` / README / CI / build-mac 注释）；annotated tag `v0.8.11`(`4434e64`)已推送。
+- CI tag run `51833433496`：attempt 1 的 `release-mac` 在 macos-26 排队 15 分钟后被 GitHub 取消（`runner_name=""`、steps 0，同批 main run 的 release-mac 成功；与代码无关）；`gh run rerun --failed` attempt 2 全绿（test-build / rust-core / release / release-mac，含新增 Verify macOS app signature）。
+- Release `v0.8.11` 非 draft/prerelease，已标为 Latest；9 个资产齐全：`X-SSH-Setup-0.8.11.exe` 81,790,382 B、`X-SSH-0.8.11-arm64.dmg` 100,243,092 B、`X-SSH-0.8.11-arm64-mac.zip` 100,196,648 B、两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。
+- 从 GitHub 重新下载校验：sha512/size 与两份清单一致，`shasum -a 256 -c` 两行 OK；zip 内 app `codesign --verify --deep --strict` 通过，`Identifier=com.wyatt.ssh`、`Signature=adhoc`、`Sealed Resources ... files=127`；`releases/latest/download/latest.yml` / `latest-mac.yml` 均 302 → `v0.8.11`。
+- 未验：Windows 真机 0.8.10 → 0.8.11 自动更新；打包后的 macOS app 在带 quarantine 的浏览器下载场景实机双击（已用 codesign 验证整包签名有效）。
+
+---
+
 # 会话记录:M3.227(2026-12-26,桌面端界面细节全面审查与打磨;v0.8.10 已发)
 
 ## 做了什么(细节见 CHANGELOG [0.8.10])
