@@ -1,6 +1,7 @@
 package dev.xssh.android
 
 import org.json.JSONArray
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.regex.Pattern
 
@@ -180,8 +181,16 @@ fun parseSha256(text: String): String? {
     return if (Sha256Pattern.matches(token)) token.lowercase() else null
 }
 
-fun sha256Hex(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+fun sha256Hex(input: InputStream): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        digest.update(buf, 0, n)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
 
 /**
  * HTTP 失败 → 稳定错误码(界面按当前语言取文案)。

@@ -3074,3 +3074,10 @@ M3.51 已有「用生物识别解锁」开关,连私钥密文(`lockedKeyData` / 
   - UI / 安全:长错误文案移到标题下方(检查失败 / 重试下载),窄屏不再挤压标题;取消按钮最小 48dp 触摸目标;新增三语 `set_update_err_timeout`;正式清单显式 `android:usesCleartextTraffic="false"`,调试网络配置补 `base-config false`。
   - **验证**:`gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` 通过,单测 **185 项**(UpdateLogicTest 13 项);`node scripts/lint-i18n-mobile.mjs` 通过(三语 443/442/442,引用 462)。模拟器实测:API 正常流程(检查 / 取消立即生效且目录清空 / 下载校验 / 重试 / 授权后自动拉起安装器 / 更新到 0.3.1)、HTML 403 兜底、API 非 JSON + 空网页报「检查失败」、evil 资产 URL 被拒、SHA 不一致报错且不留文件、手动超时 20s 显示「检查更新超时」、自动超时不写检查时间且网络恢复后重启自动重试、启动清理(删旧版 / 垃圾、保留新版)、已下载文件重启复用、真 GitHub API 检查成功(无报错、写入检查时间)。真实 GitHub API 里 0.2.1 / 0.2.2 的资产名带 `-debug`,现在会被严格解析忽略;0.3.0 是首个带更新器的版本且资产名合规,以后 Android 发布必须保持 `xssh-android-<version>.apk` + `.apk.sha256`。
   - **没验证**:真机;release APK 未装设备;真实 `android-v0.3.1` 发布;平板 / 折叠屏更新一节截图;网页兜底遇到 prerelease 的情况。
+- **Android 应用内更新二次复核(2026-12-25,未发版)**:对 6c5d5b4 再复核一轮,又修了四处:
+  - 下载状态竞态:`download()` 现在先把状态切到 `Downloading` 再碰磁盘(原来 mkdir / 清理旧包期间状态还是 `Available`,「检查更新」可以并发启动并把状态 / 文件搅乱);旧下载任务被取消 / 取代后按 job identity 判断,不再删新任务的文件或改状态。
+  - 残留 `.part`:启动清理原来一律跳过 `.part`(为防 Activity 重建误删),结果进程被杀后留下的 `.part` 会一直占着;现在按 `_state is Downloading` 判断 —— 重建时下载中保留,进程重启(Idle)清掉。
+  - 兜底候选:网页兜底 / API 返回的候选按版本从高到低逐个取 `.sha256`,某个高版本缺资产 / 校验文件无效就退到下一个,全部更新的候选都无效才报 `update-bad-release`(修「新 tag 已建、资产还没传完时检查直接失败」)。
+  - 小项:`readErrorBody` 只读前 4KB(原来 `readText().take(4096)` 仍把整个错误体读进内存);`sha256Hex` 改成流式 `InputStream` 并给 `fileMatchesSha` 复用(单测同步);`parseSha256` 补 BOM 用例;修正 `currentVersion` 兜底注释。
+  - **验证**:`gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease` 通过,单测 **185 项**;`node scripts/lint-i18n-mobile.mjs` 通过(三语 443/442/442,引用 462)。模拟器实测:网页兜底 0.3.2 缺 `.sha256` 时自动落到 0.3.1(服务端日志 0.3.2 404 → 0.3.1 200,主页 Toast 显示 0.3.1);全部候选缺资产时报「Release is missing the APK or checksum」而不是「已是最新」;下载中途 `force-stop` 留下 `.part`,重启后被清掉;下载中途改系统字号触发 Activity 重建,`.part` 保留、下载继续并完成;已有 0.3.1 安装包时手动检查走流式 `fileMatchesSha` 直接复用(只请求 releases + sha256,不再下载 APK);真 GitHub API 检查成功。
+  - **没验证**:同上一轮(真机、release 装设备、真实 `android-v0.3.1` 发布、平板 / 折叠屏截图、网页兜底遇 prerelease)。

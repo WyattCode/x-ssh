@@ -132,6 +132,7 @@ class UpdateLogicTest {
         val hash = "49b3eb7d2ebf421139c57c66c4295ddd7a707677c47fe996b6241358b3d20d87"
         assertEquals(hash, parseSha256("$hash  xssh-android-0.3.0.apk\n"))
         assertEquals(hash, parseSha256("${hash.uppercase()}  file.apk"))
+        assertEquals(hash, parseSha256("\uFEFF$hash  file.apk"))
         assertNull(parseSha256(""))
         assertNull(parseSha256("not a hash"))
         assertNull(parseSha256(hash.dropLast(1)))
@@ -142,7 +143,7 @@ class UpdateLogicTest {
     fun `sha256Hex matches the standard test vector`() {
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            sha256Hex("abc".toByteArray()),
+            sha256Hex("abc".toByteArray().inputStream()),
         )
     }
 

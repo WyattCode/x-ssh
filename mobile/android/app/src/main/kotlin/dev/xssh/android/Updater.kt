@@ -114,7 +114,7 @@ object AppUpdater {
     /** 启动静默检查发现了新版本时记下版本号,由界面取走弹一次提示(手动检查不弹,设置页里已有状态)。 */
     private var autoNotice: String? = null
 
-    /** 当前安装包的 versionName;取不到时退回 0.0.0(只会让检查失败,不会误判有更新)。 */
+    /** 当前安装包的 versionName;取不到时退回 0.0.0(仅作显示兜底,正常不会发生)。 */
     fun currentVersion(context: Context): String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
             ?.takeIf { it.isNotBlank() } ?: "0.0.0"
@@ -261,12 +261,13 @@ object AppUpdater {
             val dest = File(dir, release.apkName)
             val part = File(dir, release.apkName + ".part")
             try {
+                // 先切到 Downloading 再碰磁盘:清理期间「检查更新」/ 再次下载都会被状态挡住。
+                _state.value = UpdateState.Downloading(release, cur, 0L, release.apkSize.coerceAtLeast(0))
                 // 只留当前这一版:旧版本安装包 / 残留 .part 一并清掉,不越积越多。
                 withContext(Dispatchers.IO) {
                     dir.mkdirs()
                     cleanupUpdatesDir(appContext, keep = null)
                 }
-                _state.value = UpdateState.Downloading(release, cur, 0L, release.apkSize.coerceAtLeast(0))
                 val path = withContext(Dispatchers.IO) {
                     downloadApk(
                         url = release.apkUrl,
@@ -287,15 +288,19 @@ object AppUpdater {
                 }
                 _state.value = UpdateState.Downloaded(release, cur, path)
             } catch (e: CancellationException) {
-                part.delete()
-                dest.delete()
-                if (_state.value is UpdateState.Downloading) {
-                    val available = UpdateState.Available(release, cur)
-                    lastAvailable = available
-                    _state.value = available
+                // 已经被新一次下载取代的旧任务不许再碰文件 / 状态。
+                if (downloadJob === self) {
+                    part.delete()
+                    dest.delete()
+                    if (_state.value is UpdateState.Downloading) {
+                        val available = UpdateState.Available(release, cur)
+                        lastAvailable = available
+                        _state.value = available
+                    }
                 }
                 throw e
             } catch (e: UpdateFailure) {
+                if (downloadJob !== self) return@launch
                 part.delete()
                 dest.delete()
                 if (!currentCoroutineContext().isActive) {
@@ -309,6 +314,7 @@ object AppUpdater {
                 Log.w(TAG, "update download failed: ${e.code}")
                 _state.value = UpdateState.Failed(e.code, duringDownload = true, release = release)
             } catch (e: Exception) {
+                if (downloadJob !== self) return@launch
                 part.delete()
                 dest.delete()
                 if (!currentCoroutineContext().isActive) {
@@ -387,15 +393,15 @@ object AppUpdater {
         }
     }
 
-    /** 启动时清理:旧版本安装包 / 未知文件删掉;比当前版本新的 APK 留着,下次检查会重新校验复用;.part 留给下次检查清理。 */
+    /** 启动时清理:旧版本安装包 / 未知文件 / 上次进程被杀留下的 .part 删掉;比当前版本新的 APK 留着,下次检查会重新校验复用。 */
     private fun cleanupStaleDownloads(context: Context) {
         runCatching {
             val dir = File(context.filesDir, "updates")
             val cur = parseSemVer(currentVersion(context))
             dir.listFiles()?.forEach { f ->
-                // 正在下载的 .part 不在这里删(Activity 重建会再次走 init,删了会把进行中的下载弄坏);
-                // 残留的 .part 由下次检查 / 下载前的 cleanupUpdatesDir 清掉。
-                if (f.name.endsWith(".part")) return@forEach
+                // Activity 重建会再次走 init:正在下载的 .part 不能删,否则会把进行中的下载弄坏。
+                // 进程重启后状态是 Idle,留下的 .part 就按残留清掉。
+                if (f.name.endsWith(".part") && _state.value is UpdateState.Downloading) return@forEach
                 val v = parseApkVersionFromName(f.name)
                 val keep = v != null && cur != null && v > cur
                 if (!keep) runCatching { f.delete() }
@@ -434,21 +440,37 @@ object AppUpdater {
             }
         }
         currentCoroutineContext().ensureActive()
-        val best = pickLatestUpdate(releases.orEmpty(), cur) ?: return null
-        if (!isAllowedAssetUrl(best.apkUrl, ep.downloadBase, best.tag, best.apkName) ||
-            !isAllowedAssetUrl(best.sha256Url, ep.downloadBase, best.tag, best.apkName + ".sha256")
-        ) {
-            throw UpdateFailure("update-bad-release")
+        // 网页兜底不知道资产是否齐(标签建了,APK / 校验文件可能还没上传),
+        // 所以从高版本往低逐个试:当前候选缺文件 / 校验文件无效就退到下一个;
+        // 网络错误直接报;所有更新的候选都无效才报 update-bad-release。
+        var pool = releases.orEmpty()
+        var lastBad: UpdateFailure? = null
+        while (true) {
+            val best = pickLatestUpdate(pool, cur) ?: break
+            if (!isAllowedAssetUrl(best.apkUrl, ep.downloadBase, best.tag, best.apkName) ||
+                !isAllowedAssetUrl(best.sha256Url, ep.downloadBase, best.tag, best.apkName + ".sha256")
+            ) {
+                lastBad = UpdateFailure("update-bad-release")
+                pool = pool.filter { it !== best }
+                continue
+            }
+            try {
+                val shaText = httpGetText(best.sha256Url, userAgent, "text/plain")
+                currentCoroutineContext().ensureActive()
+                val sha = parseSha256(shaText) ?: throw UpdateFailure("update-bad-release")
+                return best.copy(sha256 = sha)
+            } catch (e: UpdateFailure) {
+                currentCoroutineContext().ensureActive()
+                if (e.code == "update-bad-release") {
+                    lastBad = e
+                    pool = pool.filter { it !== best }
+                    continue
+                }
+                throw e
+            }
         }
-        val shaText = try {
-            httpGetText(best.sha256Url, userAgent, "text/plain")
-        } catch (e: UpdateFailure) {
-            currentCoroutineContext().ensureActive()
-            throw e
-        }
-        currentCoroutineContext().ensureActive()
-        val sha = parseSha256(shaText) ?: throw UpdateFailure("update-bad-release")
-        return best.copy(sha256 = sha)
+        if (lastBad != null) throw lastBad
+        return null
     }
 
     private fun openConnection(url: String, userAgent: String, accept: String?): HttpURLConnection {
@@ -466,7 +488,16 @@ object AppUpdater {
     }
 
     private fun readErrorBody(conn: HttpURLConnection): String = try {
-        conn.errorStream?.bufferedReader()?.use { it.readText().take(4096) } ?: ""
+        conn.errorStream?.use { input ->
+            val buf = ByteArray(4096)
+            var len = 0
+            while (len < buf.size) {
+                val n = input.read(buf, len, buf.size - len)
+                if (n < 0) break
+                len += n
+            }
+            String(buf, 0, len, Charsets.UTF_8)
+        } ?: ""
     } catch (_: Exception) {
         ""
     }
@@ -588,17 +619,7 @@ object AppUpdater {
     private fun fileMatchesSha(file: File, sha: String): Boolean {
         if (sha.isEmpty() || !file.isFile) return false
         return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    digest.update(buf, 0, n)
-                }
-            }
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            actual.equals(sha, ignoreCase = true)
+            file.inputStream().use { input -> sha256Hex(input).equals(sha, ignoreCase = true) }
         } catch (_: Exception) {
             false
         }
