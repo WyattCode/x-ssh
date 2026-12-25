@@ -2,7 +2,7 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
-## [Unreleased]
+## [0.8.10] - 2026-12-26
 
 ### Fixed
 - **终端链接识别每次重绘都抛异常**:传给 `WebLinksAddon` 的 `urlRegex` 自带 `g`,而 addon-web-links 0.11 会再追加一个 `g`(`new RegExp(source, flags + 'g')`),拼成非法标志 `gig` → 每次链接扫描抛 `SyntaxError`,URL 也无法下划线/点击。改为无 `g` 的共享 `TERMINAL_URL_REGEX`(`lib/terminalLinks.ts`)并补单测。
