@@ -84,6 +84,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         XsshFonts.init(this)
         AppLanguages.appContext = applicationContext
+        // 应用内更新:启动时按设置静默检查一次(24 小时最多一次,失败不打扰)。
+        AppUpdater.init(applicationContext)
         // 调试录制只在可调试的包里可用(还要有 files/record 标记文件才真的录)。
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             DebugRecorder.dir = filesDir
@@ -187,6 +189,13 @@ fun App(devTarget: DevTarget? = null) {
     val context = LocalContext.current
     val store = remember { HostStore(context) }
     var hosts by remember { mutableStateOf(orderHosts(store.load())) }
+
+    // 启动静默检查发现新版本时提示一次;之后可在设置页的「更新」一节里下载 / 安装。
+    val updateState by AppUpdater.state.collectAsState()
+    LaunchedEffect(updateState) {
+        val version = AppUpdater.consumeAutoNotice() ?: return@LaunchedEffect
+        Toast.makeText(context, context.getString(R.string.set_update_available, version), Toast.LENGTH_LONG).show()
+    }
 
     LaunchedEffect(Unit) {
         if (store.loadFailed) {

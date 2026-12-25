@@ -298,6 +298,8 @@ fun SettingsContent(onFontPicked: (() -> Unit)? = null) {
     Spacer(Modifier.height(24.dp))
     FormTitle(stringResource(R.string.set_terminal_font))
     FontList(onPicked = onFontPicked)
+    Spacer(Modifier.height(24.dp))
+    UpdateSection()
 }
 
 /** 手机 / 折叠屏:整页推进来(外壳和主机详情页同一个)。 */
