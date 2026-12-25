@@ -263,6 +263,7 @@
     <string name="set_update_auto">啟動時自動檢查更新</string>
     <string name="set_update_err_rate_limited">GitHub 請求太頻繁，請稍後再試</string>
     <string name="set_update_err_network">網路錯誤</string>
+    <string name="set_update_err_timeout">檢查更新逾時</string>
     <string name="set_update_err_check">檢查更新失敗</string>
     <string name="set_update_err_download">下載失敗</string>
     <string name="set_update_err_sha">下載的檔案校驗失敗</string>

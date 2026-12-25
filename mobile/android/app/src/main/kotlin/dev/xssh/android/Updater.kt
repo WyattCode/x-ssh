@@ -13,10 +13,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -93,9 +95,10 @@ object AppUpdater {
     private const val KEY_AUTO = "autoUpdateCheck"
     private const val KEY_LAST_CHECK = "lastUpdateCheckAt"
     private const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
+    private const val CHECK_TIMEOUT_MS = 20_000L
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
-    private const val MAX_TEXT_BYTES = 2 * 1024 * 1024
+    private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
     private const val PROGRESS_STEP_MS = 100L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -103,6 +106,9 @@ object AppUpdater {
     val state: StateFlow<UpdateState> = _state.asStateFlow()
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+    /** 正在进行的检查 / 下载连接:取消或超时时从别的线程 disconnect 掉,让阻塞中的 read 立刻返回。 */
+    @Volatile private var checkConn: HttpURLConnection? = null
+    @Volatile private var downloadConn: HttpURLConnection? = null
     /** 最近一次发现的可用更新;下载失败后「重试下载」还要用它(失败状态只带 release 给界面显示)。 */
     private var lastAvailable: UpdateState.Available? = null
     /** 启动静默检查发现了新版本时记下版本号,由界面取走弹一次提示(手动检查不弹,设置页里已有状态)。 */
@@ -116,9 +122,11 @@ object AppUpdater {
         "0.0.0"
     }
 
-    /** 启动时调用一次:读取自动检查设置,到点(24h)就静默检查。 */
+    /** 启动时调用一次:清理旧版本下载残留,并读取自动检查设置,到点(24h)就静默检查。 */
     fun init(context: Context) {
-        autoCheckIfDue(context)
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) { cleanupStaleDownloads(appContext) }
+        autoCheckIfDue(appContext)
     }
 
     fun autoCheckEnabled(context: Context): Boolean =
@@ -152,7 +160,9 @@ object AppUpdater {
     fun autoCheckIfDue(context: Context) {
         if (!autoCheckEnabled(context)) return
         val now = System.currentTimeMillis()
-        if (now - lastCheckAt(context) < CHECK_INTERVAL_MS) return
+        val last = lastCheckAt(context)
+        // 系统时间被往回调过时(last > now)按「没查过」处理,别等时钟追上来才再查。
+        if (last > 0 && now >= last && now - last < CHECK_INTERVAL_MS) return
         when (_state.value) {
             is UpdateState.Checking, is UpdateState.Downloading,
             is UpdateState.Available, is UpdateState.Downloaded -> return
@@ -164,30 +174,38 @@ object AppUpdater {
     /** 手动 / 自动检查。自动检查失败保持静默(回到 Idle);手动检查把错误码显示出来。 */
     fun check(context: Context, manual: Boolean = true) {
         if (checkJob?.isActive == true) return
-        if (_state.value is UpdateState.Downloading) return
+        if (_state.value is UpdateState.Checking || _state.value is UpdateState.Downloading) return
         val appContext = context.applicationContext
+        val cur = currentVersion(appContext)
         lastAvailable = null
         autoNotice = null
         checkJob = scope.launch {
+            val self = currentCoroutineContext()[Job]
+            var timedOut = false
+            var succeeded = false
             _state.value = UpdateState.Checking
+            // 整体硬超时(和桌面版一样 20s):卡住的连接直接 disconnect,不让界面永远停在「正在检查」。
+            val watchdog = launch {
+                delay(CHECK_TIMEOUT_MS)
+                timedOut = true
+                checkConn?.disconnect()
+                self?.cancel()
+            }
             try {
-                val release = withContext(Dispatchers.IO) { fetchLatestRelease(appContext) }
-                val cur = currentVersion(appContext)
                 if (parseSemVer(cur) == null) throw UpdateFailure("update-check-failed")
+                val release = withContext(Dispatchers.IO) { fetchLatestRelease(appContext, cur) }
                 if (release == null) {
+                    withContext(Dispatchers.IO) { cleanupUpdatesDir(appContext, keep = null) }
                     _state.value = UpdateState.Fresh(cur)
                 } else {
-                    // 校验已下载文件要读整个 APK(十几 MB),放 IO 线程,别卡主线程。
+                    // 校验已下载文件要读整个 APK(十几 MB),放 IO 线程,别卡主线程;顺便清掉旧版本残留。
                     val existing = withContext(Dispatchers.IO) {
                         val file = downloadedFile(appContext, release)
-                        if (file.isFile && fileMatchesSha(file, release.sha256)) {
-                            file
-                        } else {
-                            if (file.exists()) file.delete()
-                            null
-                        }
+                        val valid = file.isFile && fileMatchesSha(file, release.sha256)
+                        cleanupUpdatesDir(appContext, keep = if (valid) file else null)
+                        if (valid) file else null
                     }
-                    if (!manual) autoNotice = release.version
+                    if (!manual && autoCheckEnabled(appContext)) autoNotice = release.version
                     if (existing != null) {
                         _state.value = UpdateState.Downloaded(release, cur, existing.absolutePath)
                     } else {
@@ -196,17 +214,33 @@ object AppUpdater {
                         _state.value = available
                     }
                 }
+                succeeded = true
             } catch (e: CancellationException) {
+                _state.value = when {
+                    timedOut -> if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false) else UpdateState.Idle
+                    else -> UpdateState.Idle
+                }
                 throw e
             } catch (e: UpdateFailure) {
+                // disconnect 之后阻塞读会先抛 IOException → UpdateFailure;如果这时任务已被超时取消,按超时收尾。
+                if (!currentCoroutineContext().isActive) {
+                    _state.value = if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false) else UpdateState.Idle
+                    return@launch
+                }
                 Log.w(TAG, "update check failed: ${e.code}")
                 _state.value = if (manual) UpdateState.Failed(e.code, duringDownload = false) else UpdateState.Idle
             } catch (e: Exception) {
+                if (!currentCoroutineContext().isActive) {
+                    _state.value = if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false) else UpdateState.Idle
+                    return@launch
+                }
                 Log.w(TAG, "update check failed: ${e.javaClass.simpleName}")
                 _state.value = if (manual) UpdateState.Failed("update-check-failed", duringDownload = false) else UpdateState.Idle
             } finally {
-                markChecked(appContext)
-                checkJob = null
+                watchdog.cancel()
+                // 只有成功拿到结果才记「检查时间」:离线 / 超时失败后下次启动还会再试,不会 24 小时不重试。
+                if (succeeded) markChecked(appContext)
+                if (checkJob === self) checkJob = null
             }
         }
     }
@@ -222,15 +256,15 @@ object AppUpdater {
         val cur = available.current
         val userAgent = "X-SSH-Android/$cur"
         downloadJob = scope.launch {
-            val dir = File(appContext.filesDir, "updates").apply { mkdirs() }
+            val self = currentCoroutineContext()[Job]
+            val dir = File(appContext.filesDir, "updates")
             val dest = File(dir, release.apkName)
             val part = File(dir, release.apkName + ".part")
             try {
-                // 只留当前这一版:旧版本下载过的安装包 / 残留的 .part 一并清掉,不越积越多。
+                // 只留当前这一版:旧版本安装包 / 残留 .part 一并清掉,不越积越多。
                 withContext(Dispatchers.IO) {
-                    dir.listFiles()?.forEach { f ->
-                        if (f.name != dest.name && f.name != part.name) runCatching { f.delete() }
-                    }
+                    dir.mkdirs()
+                    cleanupUpdatesDir(appContext, keep = null)
                 }
                 _state.value = UpdateState.Downloading(release, cur, 0L, release.apkSize.coerceAtLeast(0))
                 val path = withContext(Dispatchers.IO) {
@@ -254,6 +288,7 @@ object AppUpdater {
                 _state.value = UpdateState.Downloaded(release, cur, path)
             } catch (e: CancellationException) {
                 part.delete()
+                dest.delete()
                 if (_state.value is UpdateState.Downloading) {
                     val available = UpdateState.Available(release, cur)
                     lastAvailable = available
@@ -262,20 +297,39 @@ object AppUpdater {
                 throw e
             } catch (e: UpdateFailure) {
                 part.delete()
+                dest.delete()
+                if (!currentCoroutineContext().isActive) {
+                    if (_state.value is UpdateState.Downloading) {
+                        val available = UpdateState.Available(release, cur)
+                        lastAvailable = available
+                        _state.value = available
+                    }
+                    return@launch
+                }
                 Log.w(TAG, "update download failed: ${e.code}")
                 _state.value = UpdateState.Failed(e.code, duringDownload = true, release = release)
             } catch (e: Exception) {
                 part.delete()
+                dest.delete()
+                if (!currentCoroutineContext().isActive) {
+                    if (_state.value is UpdateState.Downloading) {
+                        val available = UpdateState.Available(release, cur)
+                        lastAvailable = available
+                        _state.value = available
+                    }
+                    return@launch
+                }
                 Log.w(TAG, "update download failed: ${e.javaClass.simpleName}")
                 _state.value = UpdateState.Failed("update-download-failed", duringDownload = true, release = release)
             } finally {
-                downloadJob = null
+                if (downloadJob === self) downloadJob = null
             }
         }
     }
 
     fun cancelDownload() {
         downloadJob?.cancel()
+        downloadConn?.disconnect()
     }
 
     /** 已下载好的安装包;状态不是 Downloaded 或文件没了返回 null。 */
@@ -293,8 +347,8 @@ object AppUpdater {
         try {
             val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${context.packageName}")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         } catch (e: Exception) {
             Log.w(TAG, "could not open install permission settings: ${e.javaClass.simpleName}")
@@ -322,18 +376,49 @@ object AppUpdater {
     private fun downloadedFile(context: Context, release: AndroidRelease): File =
         File(File(context.filesDir, "updates"), release.apkName)
 
-    private fun fetchLatestRelease(context: Context): AndroidRelease? {
+    /** 只保留 [keep] 指向的文件,清掉 updates 目录里的旧安装包和残留 .part。 */
+    private fun cleanupUpdatesDir(context: Context, keep: File?) {
+        runCatching {
+            val dir = File(context.filesDir, "updates")
+            val keepName = keep?.name
+            dir.listFiles()?.forEach { f ->
+                if (f.name != keepName) runCatching { f.delete() }
+            }
+        }
+    }
+
+    /** 启动时清理:旧版本安装包 / 未知文件删掉;比当前版本新的 APK 留着,下次检查会重新校验复用;.part 留给下次检查清理。 */
+    private fun cleanupStaleDownloads(context: Context) {
+        runCatching {
+            val dir = File(context.filesDir, "updates")
+            val cur = parseSemVer(currentVersion(context))
+            dir.listFiles()?.forEach { f ->
+                // 正在下载的 .part 不在这里删(Activity 重建会再次走 init,删了会把进行中的下载弄坏);
+                // 残留的 .part 由下次检查 / 下载前的 cleanupUpdatesDir 清掉。
+                if (f.name.endsWith(".part")) return@forEach
+                val v = parseApkVersionFromName(f.name)
+                val keep = v != null && cur != null && v > cur
+                if (!keep) runCatching { f.delete() }
+            }
+        }
+    }
+
+    private suspend fun fetchLatestRelease(context: Context, cur: String): AndroidRelease? {
         val ep = updateEndpoints(context)
-        val userAgent = "X-SSH-Android/${currentVersion(context)}"
+        val userAgent = "X-SSH-Android/$cur"
         Log.i(TAG, "checking ${ep.apiUrl}")
+        currentCoroutineContext().ensureActive()
         var releases: List<AndroidRelease>? = null
         var apiFailure: String? = null
         try {
             val json = httpGetText(ep.apiUrl, userAgent, "application/vnd.github+json")
-            releases = parseGithubReleases(json)
+            val parsed = parseGithubReleasesOrNull(json)
+            if (parsed == null) apiFailure = "update-check-failed" else releases = parsed
         } catch (e: UpdateFailure) {
+            currentCoroutineContext().ensureActive()
             apiFailure = e.code
         }
+        currentCoroutineContext().ensureActive()
         // API 被限流 / 失败 / 翻不到 Android 发布时,退回 releases 网页(和桌面版一样绕开 api.github.com)。
         if (releases.isNullOrEmpty()) {
             try {
@@ -343,12 +428,25 @@ object AppUpdater {
                 if (fromPage.isNotEmpty()) releases = fromPage
                 else if (releases == null) throw UpdateFailure(apiFailure ?: "update-check-failed")
             } catch (e: UpdateFailure) {
-                throw UpdateFailure(apiFailure ?: e.code)
+                currentCoroutineContext().ensureActive()
+                // API 成功返回了合法空列表时,网页兜底失败不影响「已是最新」的结论。
+                if (releases == null) throw UpdateFailure(apiFailure ?: e.code)
             }
         }
-        val cur = currentVersion(context)
-        val best = pickLatestUpdate(releases, cur) ?: return null
-        val shaText = httpGetText(best.sha256Url, userAgent, "text/plain")
+        currentCoroutineContext().ensureActive()
+        val best = pickLatestUpdate(releases.orEmpty(), cur) ?: return null
+        if (!isAllowedAssetUrl(best.apkUrl, ep.downloadBase, best.tag, best.apkName) ||
+            !isAllowedAssetUrl(best.sha256Url, ep.downloadBase, best.tag, best.apkName + ".sha256")
+        ) {
+            throw UpdateFailure("update-bad-release")
+        }
+        val shaText = try {
+            httpGetText(best.sha256Url, userAgent, "text/plain")
+        } catch (e: UpdateFailure) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        }
+        currentCoroutineContext().ensureActive()
         val sha = parseSha256(shaText) ?: throw UpdateFailure("update-bad-release")
         return best.copy(sha256 = sha)
     }
@@ -358,24 +456,30 @@ object AppUpdater {
         conn.connectTimeout = CONNECT_TIMEOUT_MS
         conn.readTimeout = READ_TIMEOUT_MS
         conn.instanceFollowRedirects = true
+        conn.useCaches = false
+        conn.setRequestProperty("Cache-Control", "no-cache")
+        // 不要透明 gzip:校验 / 下载都按字节算 Content-Length,压缩会让长度和进度对不上。
+        conn.setRequestProperty("Accept-Encoding", "identity")
         conn.setRequestProperty("User-Agent", userAgent)
         if (accept != null) conn.setRequestProperty("Accept", accept)
         return conn
+    }
+
+    private fun readErrorBody(conn: HttpURLConnection): String = try {
+        conn.errorStream?.bufferedReader()?.use { it.readText().take(4096) } ?: ""
+    } catch (_: Exception) {
+        ""
     }
 
     private fun httpGetText(url: String, userAgent: String, accept: String?): String {
         var conn: HttpURLConnection? = null
         try {
             conn = openConnection(url, userAgent, accept)
+            checkConn = conn
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
                 val remaining = conn.getHeaderField("x-ratelimit-remaining")
-                val body = try {
-                    conn.errorStream?.bufferedReader()?.use { it.readText().take(4096) } ?: ""
-                } catch (_: Exception) {
-                    ""
-                }
-                throw UpdateFailure(classifyHttpError(code, remaining, body))
+                throw UpdateFailure(classifyHttpError(code, remaining, readErrorBody(conn)))
             }
             val bytes = conn.inputStream.use { readLimited(it, MAX_TEXT_BYTES) }
             return bytes.toString(Charsets.UTF_8)
@@ -385,6 +489,7 @@ object AppUpdater {
             Log.w(TAG, "GET failed: ${e.javaClass.simpleName}: ${e.message}")
             throw UpdateFailure("update-network")
         } finally {
+            if (checkConn === conn) checkConn = null
             conn?.disconnect()
         }
     }
@@ -412,10 +517,20 @@ object AppUpdater {
         var conn: HttpURLConnection? = null
         try {
             conn = openConnection(url, userAgent, "application/octet-stream")
+            downloadConn = conn
+            currentCoroutineContext().ensureActive()
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
-                throw UpdateFailure("update-download-failed")
+                val remaining = conn.getHeaderField("x-ratelimit-remaining")
+                val classified = classifyHttpError(code, remaining, readErrorBody(conn))
+                throw UpdateFailure(
+                    when (classified) {
+                        "update-rate-limited", "update-bad-release" -> classified
+                        else -> "update-download-failed"
+                    }
+                )
             }
+            currentCoroutineContext().ensureActive()
             val headerLength = conn.contentLengthLong
             val total = if (headerLength > 0) headerLength else knownSize.coerceAtLeast(0)
             val parent = part.parentFile
@@ -443,14 +558,20 @@ object AppUpdater {
                     }
                 }
             }
+            if (headerLength > 0 && done != headerLength) {
+                throw UpdateFailure("update-download-failed")
+            }
             onProgress(done, total)
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
             if (!actual.equals(expectedSha, ignoreCase = true)) {
                 throw UpdateFailure("update-sha-mismatch")
             }
+            currentCoroutineContext().ensureActive()
         } catch (e: UpdateFailure) {
             throw e
         } catch (e: IOException) {
+            // 取消下载时 cancelDownload 会 disconnect,阻塞读先抛 IOException;先看任务是不是被取消了。
+            currentCoroutineContext().ensureActive()
             val msg = e.message.orEmpty()
             val code = if (msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space left", ignoreCase = true)) {
                 "update-no-space"
@@ -459,6 +580,7 @@ object AppUpdater {
             }
             throw UpdateFailure(code)
         } finally {
+            if (downloadConn === conn) downloadConn = null
             conn?.disconnect()
         }
     }

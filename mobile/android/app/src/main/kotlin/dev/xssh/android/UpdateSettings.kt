@@ -95,6 +95,8 @@ fun UpdateSection() {
         FormDivider()
         // 检查更新 + 状态
         val busy = state is UpdateState.Checking || state is UpdateState.Downloading
+        val failedCheck = state as? UpdateState.Failed
+        val failedDuringDownload = failedCheck?.duringDownload == true && failedCheck.release != null
         Row(
             Modifier
                 .fillMaxWidth()
@@ -103,12 +105,18 @@ fun UpdateSection() {
                 .padding(horizontal = BoxPad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                stringResource(R.string.set_update_check),
-                color = if (busy) p.textDim else p.text,
-                fontSize = 16.sp,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.set_update_check),
+                    color = if (busy) p.textDim else p.text,
+                    fontSize = 16.sp,
+                )
+                // 检查失败的长错误文案放在标题下面,避免和标题挤在同一行把标题压没。
+                if (failedCheck != null && !failedDuringDownload) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(updateErrorText(failedCheck.code), color = p.warn, fontSize = 13.sp)
+                }
+            }
             when (val s = state) {
                 is UpdateState.Checking -> {
                     CircularProgressIndicator(Modifier.size(16.dp), color = p.textDim, strokeWidth = 2.dp, trackColor = p.bgElev2)
@@ -137,8 +145,6 @@ fun UpdateSection() {
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                    } else {
-                        Text(updateErrorText(s.code), color = p.warn, fontSize = 14.sp)
                     }
                 }
                 is UpdateState.Downloading -> Text(
@@ -174,15 +180,16 @@ fun UpdateSection() {
                             )
                         }
                         Text(label, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        Text(
-                            stringResource(R.string.set_update_cancel),
-                            color = p.textDim,
-                            fontSize = 14.sp,
-                            modifier = Modifier
+                        Box(
+                            Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { AppUpdater.cancelDownload() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(stringResource(R.string.set_update_cancel), color = p.textDim, fontSize = 14.sp)
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Box(
@@ -214,9 +221,9 @@ fun UpdateSection() {
                     FormDivider()
                     UpdateActionRow(
                         title = stringResource(R.string.set_update_retry),
-                        trailing = updateErrorText(s.code),
+                        subtitle = updateErrorText(s.code),
                         accent = false,
-                        trailingColor = p.warn,
+                        subtitleColor = p.warn,
                     ) { AppUpdater.download(context) }
                 }
             }
@@ -241,9 +248,11 @@ fun UpdateSection() {
 @Composable
 private fun UpdateActionRow(
     title: String,
-    trailing: String,
+    trailing: String = "",
     accent: Boolean,
     trailingColor: androidx.compose.ui.graphics.Color? = null,
+    subtitle: String = "",
+    subtitleColor: androidx.compose.ui.graphics.Color? = null,
     onClick: () -> Unit,
 ) {
     val p = LocalXssh.current
@@ -252,18 +261,24 @@ private fun UpdateActionRow(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clickable(role = Role.Button) { onClick() }
-            .padding(horizontal = BoxPad),
+            .padding(horizontal = BoxPad, vertical = if (subtitle.isEmpty()) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            color = if (accent) p.accent else p.text,
-            fontSize = 16.sp,
-            fontWeight = if (accent) FontWeight.Medium else FontWeight.Normal,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = if (accent) p.accent else p.text,
+                fontSize = 16.sp,
+                fontWeight = if (accent) FontWeight.Medium else FontWeight.Normal,
+            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, color = subtitleColor ?: p.textDim, fontSize = 13.sp)
+            }
+        }
         if (trailing.isNotEmpty()) {
-            Text(trailing, color = trailingColor ?: p.textDim, fontSize = 14.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(trailing, color = trailingColor ?: p.textDim, fontSize = 14.sp, maxLines = 1)
         }
     }
 }
@@ -272,6 +287,7 @@ private fun UpdateActionRow(
 private fun updateErrorText(code: String): String = when (code) {
     "update-rate-limited" -> stringResource(R.string.set_update_err_rate_limited)
     "update-network" -> stringResource(R.string.set_update_err_network)
+    "update-check-timeout" -> stringResource(R.string.set_update_err_timeout)
     "update-no-space" -> stringResource(R.string.set_update_err_space)
     "update-sha-mismatch" -> stringResource(R.string.set_update_err_sha)
     "update-download-failed" -> stringResource(R.string.set_update_err_download)

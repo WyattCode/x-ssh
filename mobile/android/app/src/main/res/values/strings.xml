@@ -264,6 +264,7 @@
     <string name="set_update_auto">Check for updates on startup</string>
     <string name="set_update_err_rate_limited">GitHub rate limit reached — try again later</string>
     <string name="set_update_err_network">Network error</string>
+    <string name="set_update_err_timeout">Update check timed out</string>
     <string name="set_update_err_check">Update check failed</string>
     <string name="set_update_err_download">Download failed</string>
     <string name="set_update_err_sha">Downloaded file failed verification</string>

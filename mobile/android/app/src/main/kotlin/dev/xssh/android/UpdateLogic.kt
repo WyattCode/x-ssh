@@ -2,6 +2,7 @@ package dev.xssh.android
 
 import org.json.JSONArray
 import java.security.MessageDigest
+import java.util.regex.Pattern
 
 /**
  * 应用内更新的纯逻辑(不碰 Android API,单测直接在 JVM 上跑)。
@@ -61,15 +62,16 @@ data class AndroidRelease(
 )
 
 /**
- * 解析 GitHub `GET /repos/{owner}/{repo}/releases` 的 JSON。
- * 只保留:未 draft、未 prerelease、标签是 `android-vX.Y.Z`、同时带 `.apk` 和 `.sha256`
- * 资产的发布(缺校验文件的发布不认)。
+ * 解析 GitHub `GET /repos/{owner}/{repo}/releases` 的 JSON;不是合法 JSON 数组时返回 null
+ * (和「合法 JSON、只是没有 Android 发布」的空列表区分开,调用方据此决定是否报错)。
+ * 只保留:未 draft、未 prerelease、标签是 `android-vX.Y.Z`、同时带约定命名的
+ * `xssh-android-<version>.apk` 和同名 `.sha256` 资产(且已上传完成)的发布。
  */
-fun parseGithubReleases(json: String): List<AndroidRelease> {
+fun parseGithubReleasesOrNull(json: String): List<AndroidRelease>? {
     val arr = try {
         JSONArray(json)
     } catch (_: Exception) {
-        return emptyList()
+        return null
     }
     val out = mutableListOf<AndroidRelease>()
     for (i in 0 until arr.length()) {
@@ -78,39 +80,48 @@ fun parseGithubReleases(json: String): List<AndroidRelease> {
         val tag = obj.optString("tag_name")
         val version = AndroidTagPattern.matchEntire(tag)?.groupValues?.get(1) ?: continue
         val assets = obj.optJSONArray("assets") ?: continue
-        var apkName = ""
+        val expectedApk = "xssh-android-$version.apk"
+        val expectedSha = "$expectedApk.sha256"
         var apkUrl = ""
         var apkSize = -1L
         var shaUrl = ""
-        val expectedApk = "xssh-android-$version.apk"
         for (j in 0 until assets.length()) {
             val a = assets.optJSONObject(j) ?: continue
-            val name = a.optString("name")
-            val url = a.optString("browser_download_url")
+            // 正在上传 / 未完成的资产不能下载;没有 state 字段的测试数据按可用处理。
+            val state = if (a.isNull("state")) "" else a.optString("state")
+            if (state.isNotEmpty() && state != "uploaded") continue
+            val name = if (a.isNull("name")) "" else a.optString("name")
+            val url = if (a.isNull("browser_download_url")) "" else a.optString("browser_download_url")
             if (name.isEmpty() || url.isEmpty()) continue
-            if (name.endsWith(".apk")) {
-                // 优先认约定名字,其次任意 .apk(仍要求同一次发布里有校验文件)。
-                if (apkUrl.isEmpty() || name == expectedApk) {
-                    apkName = name
-                    apkUrl = url
-                    apkSize = a.optLong("size", -1L)
-                }
-            } else if (name.endsWith(".sha256")) {
-                if (shaUrl.isEmpty() || name == expectedApk + ".sha256") shaUrl = url
+            if (name == expectedApk) {
+                apkUrl = url
+                apkSize = a.optLong("size", -1L)
+            } else if (name == expectedSha) {
+                shaUrl = url
             }
         }
         if (apkUrl.isEmpty() || shaUrl.isEmpty()) continue
         out += AndroidRelease(
             version = version,
             tag = tag,
-            apkName = apkName,
+            apkName = expectedApk,
             apkUrl = apkUrl,
             sha256Url = shaUrl,
             apkSize = apkSize,
-            notes = obj.optString("body"),
+            notes = if (obj.isNull("body")) "" else obj.optString("body"),
         )
     }
     return out
+}
+
+/** 和 [parseGithubReleasesOrNull] 相同,只是把非法 JSON 也当作空列表。 */
+fun parseGithubReleases(json: String): List<AndroidRelease> =
+    parseGithubReleasesOrNull(json) ?: emptyList()
+
+/** 从下载文件名 `xssh-android-<version>.apk` 取版本号;其他文件返回 null。 */
+fun parseApkVersionFromName(name: String): SemVer? {
+    if (!name.startsWith("xssh-android-") || !name.endsWith(".apk")) return null
+    return parseSemVer(name.removePrefix("xssh-android-").removeSuffix(".apk"))
 }
 
 /** 在发布列表里挑出比当前版本新的最高版本;没有更新返回 null。 */
@@ -129,9 +140,18 @@ fun pickLatestUpdate(releases: List<AndroidRelease>, current: String): AndroidRe
  * 只取链接里的 `android-vX.Y.Z`,保持页面顺序并去重。
  */
 fun parseAndroidTagsFromHtml(html: String): List<String> {
-    val re = Regex("/releases/tag/(android-v\\d+\\.\\d+\\.\\d+)")
+    // 只认本仓库的 tag 链接,且版本号后不能紧跟 -beta / .1 之类后缀(否则会拼出不存在的资产地址)。
+    val re = Regex("/${Pattern.quote(UPDATE_REPO)}/releases/tag/(android-v\\d+\\.\\d+\\.\\d+)(?![0-9A-Za-z._-])")
     return re.findAll(html).map { it.groupValues[1] }.distinct().toList()
 }
+
+/** 按 GitHub Release 的资产命名约定拼出下载地址。 */
+fun expectedAssetUrl(downloadBase: String, tag: String, name: String): String =
+    "${downloadBase.trimEnd('/')}/$tag/$name"
+
+/** 校验 API 返回的资产地址确实落在预期更新源和预期资产路径上(防止信任边界外的 URL)。 */
+fun isAllowedAssetUrl(url: String, downloadBase: String, tag: String, name: String): Boolean =
+    url == expectedAssetUrl(downloadBase, tag, name)
 
 /**
  * 按 Release 的命名约定从标签拼出安装包地址(网页兜底路径;API 路径用资产自带的 URL)。
@@ -140,7 +160,7 @@ fun parseAndroidTagsFromHtml(html: String): List<String> {
 fun releaseFromTag(tag: String, downloadBase: String = UPDATE_DOWNLOAD_BASE): AndroidRelease? {
     val version = AndroidTagPattern.matchEntire(tag)?.groupValues?.get(1) ?: return null
     val apkName = "xssh-android-$version.apk"
-    val url = "${downloadBase.trimEnd('/')}/$tag/$apkName"
+    val url = expectedAssetUrl(downloadBase, tag, apkName)
     return AndroidRelease(
         version = version,
         tag = tag,

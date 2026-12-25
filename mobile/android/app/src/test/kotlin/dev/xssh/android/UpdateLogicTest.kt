@@ -160,7 +160,81 @@ class UpdateLogicTest {
     fun `malformed release json yields an empty list instead of throwing`() {
         assertTrue(parseGithubReleases("not json").isEmpty())
         assertTrue(parseGithubReleases("{}").isEmpty())
-        assertFalse(parseGithubReleases("[]").isNotEmpty())
+        assertTrue(parseGithubReleases("[]").isEmpty())
+        assertNull(parseGithubReleasesOrNull("not json"))
+        assertNull(parseGithubReleasesOrNull("{}"))
+        assertEquals(emptyList<AndroidRelease>(), parseGithubReleasesOrNull("[]"))
+    }
+
+    @Test
+    fun `release assets must use the conventional apk and sha256 names and be uploaded`() {
+        fun json(apkName: String, shaName: String, apkState: String = "uploaded") = """
+            [
+              {
+                "tag_name": "android-v0.3.0",
+                "draft": false,
+                "prerelease": false,
+                "body": null,
+                "assets": [
+                  {"name": "$apkName", "state": "$apkState", "size": 10, "browser_download_url": "https://example.test/apk"},
+                  {"name": "$shaName", "state": "uploaded", "size": 1, "browser_download_url": "https://example.test/sha"}
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        assertEquals(1, parseGithubReleases(json("xssh-android-0.3.0.apk", "xssh-android-0.3.0.apk.sha256")).size)
+        assertTrue(parseGithubReleases(json("other.apk", "other.apk.sha256")).isEmpty())
+        assertTrue(parseGithubReleases(json("xssh-android-0.3.0.apk", "other.apk.sha256")).isEmpty())
+        assertTrue(parseGithubReleases(json("xssh-android-0.3.0.apk", "xssh-android-0.3.0.apk.sha256", "starter")).isEmpty())
+        assertEquals("", parseGithubReleases(json("xssh-android-0.3.0.apk", "xssh-android-0.3.0.apk.sha256"))[0].notes)
+
+        val nullUrl = """
+            [
+              {
+                "tag_name": "android-v0.3.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                  {"name": "xssh-android-0.3.0.apk", "state": "uploaded", "browser_download_url": null},
+                  {"name": "xssh-android-0.3.0.apk.sha256", "state": "uploaded", "browser_download_url": "https://example.test/sha"}
+                ]
+              }
+            ]
+        """.trimIndent()
+        assertTrue(parseGithubReleases(nullUrl).isEmpty())
+    }
+
+    @Test
+    fun `html fallback ignores other repos and tag suffixes`() {
+        val html = """
+            <a href="/WyattCode/x-ssh/releases/tag/android-v0.3.0">Android 0.3.0</a>
+            <a href="/Other/repo/releases/tag/android-v9.9.9">other repo</a>
+            <a href="/WyattCode/x-ssh/releases/tag/android-v0.3.1-beta">beta suffix</a>
+            <a href="/WyattCode/x-ssh/releases/tag/android-v0.3.2.1">four parts</a>
+            <a href="https://github.com/WyattCode/x-ssh/releases/tag/android-v0.4.0">absolute url</a>
+        """.trimIndent()
+        assertEquals(listOf("android-v0.3.0", "android-v0.4.0"), parseAndroidTagsFromHtml(html))
+    }
+
+    @Test
+    fun `asset urls must match the configured download base exactly`() {
+        val apk = "xssh-android-0.3.0.apk"
+        val base = UPDATE_DOWNLOAD_BASE
+        val url = "https://github.com/WyattCode/x-ssh/releases/download/android-v0.3.0/$apk"
+        assertTrue(isAllowedAssetUrl(url, base, "android-v0.3.0", apk))
+        assertTrue(isAllowedAssetUrl(url, "$base/", "android-v0.3.0", apk))
+        assertFalse(isAllowedAssetUrl(url.replace("WyattCode/x-ssh", "evil/repo"), base, "android-v0.3.0", apk))
+        assertFalse(isAllowedAssetUrl(url.replace("android-v0.3.0", "android-v0.3.1"), base, "android-v0.3.0", apk))
+        assertFalse(isAllowedAssetUrl(url, base, "android-v0.3.0", "other.apk"))
+    }
+
+    @Test
+    fun `apk file names map back to versions`() {
+        assertEquals(SemVer(0, 3, 0), parseApkVersionFromName("xssh-android-0.3.0.apk"))
+        assertNull(parseApkVersionFromName("xssh-android-0.3.0.apk.part"))
+        assertNull(parseApkVersionFromName("other.apk"))
+        assertNull(parseApkVersionFromName("xssh-android-0.3.0.apk.apk"))
     }
 
     private fun release(version: String) = AndroidRelease(
