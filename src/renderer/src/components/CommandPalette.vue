@@ -223,6 +223,17 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
 
   const actions: Item[] = []
   const matchesAction = (label: string): boolean => !q || fuzzyScore(q, label) > -1
+  if (matchesAction('重新打开 关闭 标签页 reopen closed tab')) {
+    actions.push({
+      kind: 'action',
+      title: t('pal.reopenTab'),
+      sub: t('pal.reopenTabDesc'),
+      icon: 'refresh',
+      run: () => {
+        store.reopenClosedTab()
+      }
+    })
+  }
   if (matchesAction('新建主机 new saved host')) {
     actions.push({
       kind: 'action',

@@ -134,6 +134,7 @@ macOS 版在 GitHub Actions 的 Apple Silicon 机器上构建,**没有 Apple Dev
 **多会话与界面**
 - 多标签,带连接状态点
 - **标签右键菜单**:重新连接 / 复制会话 / 关闭 / 关闭其他
+- **重新打开关闭的标签页**:`Ctrl/Cmd+Shift+T` 或命令面板恢复最近关闭的标签页(保留分屏布局并重新连接)
 - **嵌套分屏**:按当前面板反复分屏可成 **2×2 网格**;分隔条可**拖拽调整比例**;
   `Ctrl+Shift+D` 左右分屏,`Ctrl+Shift+\` 上下分屏,`Ctrl+Shift+W` 关闭当前面板,
   `Ctrl+Shift+O` 按屏幕顺序切换焦点面板
@@ -181,6 +182,7 @@ macOS 版在 GitHub Actions 的 Apple Silicon 机器上构建,**没有 Apple Dev
 | `Ctrl/Cmd+K` | 打开命令面板 |
 | `Ctrl/Cmd+T` | 新建连接 |
 | `Ctrl/Cmd+W` | 关闭当前标签 |
+| `Ctrl/Cmd+Shift+T` | 重新打开最近关闭的标签页 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下/上一个标签 |
 | `Ctrl+1`…`Ctrl+8` / `Ctrl+9` | 跳到第 N 个标签 / 最后一个标签 |
 | `Ctrl+Shift+D` / `Ctrl+Shift+\` | 左右分屏 / 上下分屏(按当前面板,可成 2×2) |

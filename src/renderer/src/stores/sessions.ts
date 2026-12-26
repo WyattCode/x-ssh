@@ -197,27 +197,34 @@ function retireSession(sessionId: string): void {
  * order, with secrets stripped. Shared by `persistTabs` and `saveSnapshot`,
  * which had grown two identical copies.
  */
-function serializeTabs(tabs: { title: string; layout: LayoutNode; panes: Pane[]; activePaneId: string }[]): PersistedTab[] {
-  return tabs.map((t) => {
-    const byId = new Map(t.panes.map((p) => [p.id, p]))
-    // A predicate rather than `.filter(p => !!p)`: it drops the panes a stale
-    // layout still refers to and tells the compiler they are gone, so nothing
-    // below needs a non-null assertion.
-    const ordered = collectPaneIds(t.layout)
-      .map((id) => byId.get(id))
-      .filter((p): p is Pane => p !== undefined)
-    return {
-      title: t.title,
-      tree: plainLayout(t.layout),
-      activeIndex: Math.max(0, ordered.findIndex((p) => p.id === t.activePaneId)),
-      panes: ordered.map((p) => {
-        const params = { ...toRaw(p.params) }
+function serializeTab(
+  t: { title: string; layout: LayoutNode; panes: Pane[]; activePaneId: string },
+  stripSecrets = true
+): PersistedTab {
+  const byId = new Map(t.panes.map((p) => [p.id, p]))
+  // A predicate rather than `.filter(p => !!p)`: it drops the panes a stale
+  // layout still refers to and tells the compiler they are gone, so nothing
+  // below needs a non-null assertion.
+  const ordered = collectPaneIds(t.layout)
+    .map((id) => byId.get(id))
+    .filter((p): p is Pane => p !== undefined)
+  return {
+    title: t.title,
+    tree: plainLayout(t.layout),
+    activeIndex: Math.max(0, ordered.findIndex((p) => p.id === t.activePaneId)),
+    panes: ordered.map((p) => {
+      const params = { ...toRaw(p.params) }
+      if (stripSecrets) {
         delete params.password
         delete params.passphrase
-        return { params, cwd: p.lastSftpPath }
-      })
-    }
-  })
+      }
+      return { params, cwd: p.lastSftpPath }
+    })
+  }
+}
+
+function serializeTabs(tabs: { title: string; layout: LayoutNode; panes: Pane[]; activePaneId: string }[]): PersistedTab[] {
+  return tabs.map((t) => serializeTab(t, true))
 }
 
 // Guards the global sftp:progress subscription so it's registered exactly once
@@ -515,6 +522,9 @@ interface State {
   globalShowHide: string
   /** Whether the OS reports the network as online (drives an offline banner). */
   networkOnline: boolean
+  /** Recently closed tabs (newest last) for Mod+Shift+T. Runtime-only, and
+   *  snapshots keep quick-connect secrets in memory until locked/closed. */
+  closedTabs: PersistedTab[]
 }
 
 export const useSessions = defineStore('sessions', {
@@ -606,7 +616,8 @@ export const useSessions = defineStore('sessions', {
     publishOpen: false,
     replayOpen: false,
     globalShowHide: '',
-    networkOnline: true
+    networkOnline: true,
+    closedTabs: []
   }),
 
   getters: {
@@ -1118,6 +1129,7 @@ export const useSessions = defineStore('sessions', {
       const s = await window.api.lock.status()
       this.lockEnabled = s.enabled
       this.lockLocked = s.locked
+      if (this.lockLocked) this.closedTabs = []
     },
     async setMasterPassphrase(passphrase: string): Promise<{ ok: boolean; error?: string }> {
       const r = await window.api.lock.setPassphrase(passphrase)
@@ -1139,6 +1151,8 @@ export const useSessions = defineStore('sessions', {
     async lockNow(): Promise<void> {
       const r = await window.api.lock.lockNow()
       this.lockLocked = r.locked
+      // Closed-tab snapshots may hold quick-connect secrets; drop them on lock.
+      if (this.lockLocked) this.closedTabs = []
       // Hide the hasSavedPassword flags in the in-memory host list while locked.
       if (this.lockLocked) await this.loadHosts()
     },
@@ -2617,10 +2631,11 @@ export const useSessions = defineStore('sessions', {
       const oi = order.indexOf(paneId)
       const neighbour = order[oi + 1] ?? order[oi - 1]
       const idx = tab.panes.findIndex((p) => p.id === paneId)
+      if (tab.panes.length === 1) this.rememberClosedTab(tab)
       tab.panes.splice(idx, 1)
       normalizeBroadcast(tab)
       if (tab.panes.length === 0) {
-        this.closeTab(tab.id)
+        this.closeTab(tab.id, false)
         return
       }
       // Prune the pane from the layout tree, collapsing any single-child branch.
@@ -2632,9 +2647,10 @@ export const useSessions = defineStore('sessions', {
       this.persistTabs()
     },
 
-    closeTab(id: string): void {
+    closeTab(id: string, remember = true): void {
       const tab = this.tabs.find((t) => t.id === id)
       if (tab) {
+        if (remember) this.rememberClosedTab(tab)
         for (const pane of tab.panes) {
           this.cancelReconnect(pane)
           if (pane.sshSessionId) {
@@ -2652,6 +2668,34 @@ export const useSessions = defineStore('sessions', {
         this.activeId = next?.id ?? null
       }
       this.persistTabs()
+    },
+
+    /** Pushes a closed tab snapshot onto the runtime reopen stack (max 10). */
+    rememberClosedTab(tab: Tab): void {
+      if (!tab.panes.length) return
+      this.closedTabs = [...this.closedTabs, serializeTab(tab, false)].slice(-10)
+    },
+
+    /** Reopens the most recently closed tab and reconnects its panes. */
+    reopenClosedTab(): boolean {
+      const item = this.closedTabs[this.closedTabs.length - 1]
+      if (!item) {
+        toast(t('app.reopenNone'), 'info')
+        return false
+      }
+      const before = this.tabs.length
+      this.restoreTabsFrom([item])
+      if (this.tabs.length === before) return false
+      this.closedTabs = this.closedTabs.slice(0, -1)
+      const tab = this.tabs[this.tabs.length - 1]
+      this.activeId = tab.id
+      this.sftpFull = false
+      this.setPage('terminal')
+      this.persistTabs()
+      if (!this.lockLocked) {
+        for (const pane of tab.panes) void this.runConnect(pane.id)
+      }
+      return true
     },
 
     /** Confirms (when enabled) before closing a tab that has a live session,

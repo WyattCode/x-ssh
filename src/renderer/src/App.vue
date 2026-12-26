@@ -312,6 +312,9 @@ function onGlobalKey(e: KeyboardEvent): void {
       if (inTerminal && store.activePane?.status === 'connected') return
       if (store.activeId) void store.closeTabSafe(store.activeId)
     },
+    reopenTab: () => {
+      if (onTerm) store.reopenClosedTab()
+    },
     nextTab: () => {
       store.nextTab(1)
       if (store.tabs.length) store.setPage('terminal')

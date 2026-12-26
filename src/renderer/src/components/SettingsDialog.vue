@@ -93,6 +93,7 @@ const DESC_KEY: Record<RebindableAction, string> = {
   palette2: 'palette2',
   newTab: 'newTab',
   closeTab: 'closeTab',
+  reopenTab: 'reopenTab',
   nextTab: 'nextTab',
   prevTab: 'prevTab',
   split: 'split',

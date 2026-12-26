@@ -27,6 +27,7 @@ export type RebindableAction =
   | 'palette2'
   | 'newTab'
   | 'closeTab'
+  | 'reopenTab'
   | 'nextTab'
   | 'prevTab'
   | 'split'
@@ -48,6 +49,7 @@ const BASE_BINDINGS: Record<RebindableAction, string> = {
   palette2: 'Mod+Shift+P',
   newTab: 'Mod+T',
   closeTab: 'Mod+W',
+  reopenTab: 'Mod+Shift+T',
   nextTab: 'Ctrl+Tab',
   prevTab: 'Ctrl+Shift+Tab',
   split: 'Mod+Shift+D',
@@ -125,6 +127,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: D.palette2, key: 'palette2' },
       { keys: D.newTab, key: 'newTab' },
       { keys: D.closeTab, key: 'closeTab' },
+      { keys: D.reopenTab, key: 'reopenTab' },
       { keys: D.nextTab, key: 'nextTab' },
       { keys: D.prevTab, key: 'prevTab' },
       { keys: 'Mod+1 … Mod+8', key: 'jumpN' },

@@ -1,3 +1,19 @@
+# 会话记录:M3.235(2026-12-27,新增重新打开关闭的标签页)
+
+## 功能
+
+- 关闭标签页（含 `closePane` 关闭最后一个窗格、关闭其他/全部）时把标签快照压入运行时栈 `closedTabs`（最多 10 个，最新在后）；快照保留标题、分屏布局树、活动窗格索引、窗格参数与 SFTP 目录，运行时保留快速连接密码/口令（仅内存；应用锁定 `loadLockStatus`/`lockNow` 时清空）。
+- 快捷键 `Mod+Shift+T`（设置里可改键）或命令面板「重新打开关闭的标签页」弹出最近关闭的快照，经 `restoreTabsFrom` 重新分配 pane/tab id、切到该标签页、关闭 SFTP 全屏视图并重新连接各窗格；空栈时提示没有可重新打开的标签页。
+- 复核发现并修复：`reopenClosedTab` 未清 `sftpFull`，重连成功后会被展开的 SFTP 全屏视图替换掉终端；现已在切换前清零并补测试。
+
+## 验证
+
+- 新增 `stores/reopenTab.test.ts`（4 项：关闭/恢复新 id、关闭最后窗格、栈顺序与空栈、上锁清空快照）与快捷键断言。
+- 完整 vitest **122 文件 1094 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 未做真机 GUI 点击验证；未发版。
+
+---
+
 # 会话记录:M3.234(2026-12-27,新增单主机保活/连接超时覆盖)
 
 ## 功能
