@@ -93,6 +93,24 @@ describe('KnownHosts multi-key trust', () => {
     expect(kh.accepts('b.example', 2222, fpC)).toBe(true)
   })
 
+  it('merge adds imported keys without wiping existing trust', async () => {
+    const kh = new KnownHosts()
+    await kh.load()
+    await kh.set('a.example', 22, fpA)
+    const r = await kh.merge([
+      { host: 'a.example', port: 22, fingerprint: fpB, fingerprints: [fpA, fpB] },
+      { host: 'b.example', port: 2222, fingerprint: fpC }
+    ])
+    expect(r).toEqual({ addedHosts: 1, addedKeys: 2 })
+    expect(kh.getAll('a.example', 22)).toEqual([fpA, fpB])
+    expect(kh.getAll('b.example', 2222)).toEqual([fpC])
+    // A second merge of the same data is a no-op.
+    expect(await kh.merge([{ host: 'a.example', port: 22, fingerprint: fpA }])).toEqual({
+      addedHosts: 0,
+      addedKeys: 0
+    })
+  })
+
   it('persists fps across reload', async () => {
     const kh = new KnownHosts()
     await kh.load()

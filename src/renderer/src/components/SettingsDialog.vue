@@ -20,7 +20,7 @@ import { useToast } from '../composables/toast'
 import { useConfirm } from '../composables/confirm'
 import { useTheme } from '../composables/theme'
 import type { SettingsTab } from '../stores/sessions'
-import type { KnownHostEntry } from '../../../shared/types'
+import type { KnownHostEntry, KnownHostsImportResult } from '../../../shared/types'
 import { isMac, isWin } from '../composables/platform'
 import { isImeKey } from '../lib/ime'
 
@@ -875,6 +875,37 @@ function oneLine(s: string): string {
 }
 function hostLabel(id: string): string {
   return store.hosts.find((h) => h.id === id)?.label ?? id
+}
+
+async function importKnownHosts(): Promise<void> {
+  let r: KnownHostsImportResult
+  try {
+    r = await window.api.knownHosts.import()
+  } catch {
+    toast(t('set.sec.knownImportFail'), 'error')
+    return
+  }
+  if (!r.ok) {
+    if (r.canceled) return
+    if (r.error === 'known-hosts-corrupt') toast(t('set.sec.knownImportCorrupt'), 'error')
+    else if (r.error === 'known-hosts-too-large') toast(t('set.sec.knownImportTooLarge'), 'error')
+    else if (r.error === 'known-hosts-not-file') toast(t('set.sec.knownImportNotFile'), 'error')
+    else toast(t('set.sec.knownImportFail'), 'error')
+    return
+  }
+  await store.loadKnownHosts()
+  const skipped =
+    (r.skippedHashed ?? 0) +
+    (r.skippedMarkers ?? 0) +
+    (r.skippedPatterns ?? 0) +
+    (r.skippedInvalid ?? 0)
+  let msg = t('set.sec.knownImported', {
+    hosts: r.hosts ?? 0,
+    keys: r.keys ?? 0,
+    added: r.addedKeys ?? 0
+  })
+  if (skipped) msg += ` · ${t('set.sec.knownImportSkipped', { n: skipped })}`
+  toast(msg, (r.addedKeys ?? 0) > 0 ? 'success' : 'info')
 }
 
 async function forgetKnownHost(k: KnownHostEntry): Promise<void> {
@@ -1911,6 +1942,13 @@ function onLockPassEnter(e: KeyboardEvent): void {
               <h3>{{ t('set.sec.known') }}</h3>
               <p class="g-desc">{{ t('set.sec.knownDesc') }}</p>
               <div class="card">
+                <div class="row">
+                  <div class="r-text">
+                    <span class="r-title">{{ t('set.sec.knownImport') }}</span>
+                    <span class="r-desc">{{ t('set.sec.knownImportDesc') }}</span>
+                  </div>
+                  <button class="btn sm" @click="importKnownHosts">{{ t('set.sec.knownImportBtn') }}</button>
+                </div>
                 <div v-for="k in store.knownHosts" :key="`${k.host}:${k.port}`" class="row list">
                   <div class="r-text">
                     <span class="r-title mono">{{ k.host }}:{{ k.port }}</span>

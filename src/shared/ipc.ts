@@ -50,6 +50,7 @@ export const IPC = {
   // Known-hosts management (invoke/handle)
   knownHostsList: 'knownHosts:list',
   knownHostsForget: 'knownHosts:forget',
+  knownHostsImport: 'knownHosts:import',
 
   // Cross-session output history (invoke/handle)
   historyList: 'history:list',

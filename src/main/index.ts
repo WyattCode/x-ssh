@@ -30,6 +30,7 @@ import { isTrustedFrame } from './ipcGuard'
 import { OS_PROBE_COMMAND, parseOsProbe } from '../shared/hostOs'
 import { HostStore } from './store'
 import { KnownHosts, KnownHostsCorruptError } from './knownHosts'
+import { parseKnownHosts } from './knownHostsImport'
 import { isFingerprintHex } from '../shared/hostKey'
 import { SettingsStore } from './settings'
 import { friendlyError } from './friendlyError'
@@ -300,6 +301,7 @@ const NL: Record<string, Record<UiLang, string>> = {
   },
   pickPrivateKey: { zh: '选择私钥', 'zh-TW': '選擇私鑰', en: 'Choose a private key' },
   importPrivateKey: { zh: '导入私钥', 'zh-TW': '匯入私鑰', en: 'Import a private key' },
+  importKnownHosts: { zh: '导入 OpenSSH known_hosts', 'zh-TW': '匯入 OpenSSH known_hosts', en: 'Import OpenSSH known_hosts' },
   editSaveFailTitle: {
     zh: '外部编辑保存失败',
     'zh-TW': '外部編輯儲存失敗',
@@ -1727,6 +1729,43 @@ function registerIpc(): void {
       return { ok: true as const }
     } catch (e) {
       return { ok: false as const, error: friendlyError((e as Error).message) }
+    }
+  })
+  handle(IPC.knownHostsImport, async () => {
+    const res = await dialog.showOpenDialog({
+      title: await dl('importKnownHosts'),
+      properties: ['openFile']
+    })
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
+    try {
+      const file = res.filePaths[0]
+      const info = await stat(file)
+      if (!info.isFile()) return { ok: false, error: 'known-hosts-not-file' }
+      if (info.size > 8 * 1024 * 1024) return { ok: false, error: 'known-hosts-too-large' }
+      const text = await readFile(file, 'utf8')
+      await knownHosts.load()
+      let savedHosts: { host: string; port?: number }[] = []
+      try {
+        savedHosts = (await store.list()).map((h) => ({ host: h.host, port: h.port }))
+      } catch {
+        /* hashed entries need saved hosts; plain entries still import without them */
+      }
+      const parsed = parseKnownHosts(text, savedHosts)
+      const merged = await knownHosts.merge(parsed.entries)
+      return {
+        ok: true,
+        hosts: parsed.hosts,
+        keys: parsed.keys,
+        addedHosts: merged.addedHosts,
+        addedKeys: merged.addedKeys,
+        skippedHashed: parsed.skippedHashed,
+        skippedMarkers: parsed.skippedMarkers,
+        skippedPatterns: parsed.skippedPatterns,
+        skippedInvalid: parsed.skippedInvalid
+      }
+    } catch (e) {
+      if (e instanceof KnownHostsCorruptError) return { ok: false, error: 'known-hosts-corrupt' }
+      return { ok: false, error: friendlyError((e as Error).message) }
     }
   })
 

@@ -106,6 +106,49 @@ export class KnownHosts {
     await this.persist()
   }
 
+  /** Merges imported entries without dropping any existing trust (rotation-safe).
+   *  Returns how many host entries and fingerprint pairs were newly added. */
+  async merge(
+    entries: readonly {
+      host: string
+      port?: number
+      fingerprint?: string
+      fingerprints?: string[]
+      firstSeen?: number
+    }[]
+  ): Promise<{ addedHosts: number; addedKeys: number }> {
+    await this.load()
+    if (this.loadFailed) throw new KnownHostsCorruptError()
+    let addedHosts = 0
+    let addedKeys = 0
+    for (const e of entries) {
+      if (!e || typeof e.host !== 'string' || !e.host.trim()) continue
+      const host = e.host.trim()
+      const rawPort = e.port ?? 22
+      const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 22
+      const fps = collectEntryFps(e)
+      if (!fps.length) continue
+      const k = KnownHosts.key(host, port)
+      const existing = this.map[k]
+      if (!existing) {
+        this.map[k] = { fps, firstSeen: e.firstSeen ?? Date.now() }
+        addedHosts++
+        addedKeys += fps.length
+        continue
+      }
+      let added = false
+      for (const fp of fps) {
+        if (existing.fps.includes(fp)) continue
+        existing.fps.push(fp)
+        added = true
+        addedKeys++
+      }
+      if (added && existing.firstSeen === undefined) existing.firstSeen = Date.now()
+    }
+    if (addedKeys > 0) await this.persist()
+    return { addedHosts, addedKeys }
+  }
+
   /** Replaces the whole map from a backup (known-host entries from an export).
    *  Used by data:importAll so a full restore is symmetric with the export.
    *  A user-chosen full restore is allowed to overwrite a corrupt file. */
@@ -175,7 +218,7 @@ function normalizeRec(val: unknown): HostKeyRec | null {
   return null
 }
 
-function collectEntryFps(e: KnownHostEntry): string[] {
+function collectEntryFps(e: { fingerprint?: string; fingerprints?: string[] }): string[] {
   const raw = [
     ...(Array.isArray(e.fingerprints) ? e.fingerprints : []),
     ...(typeof e.fingerprint === 'string' ? [e.fingerprint] : [])

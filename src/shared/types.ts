@@ -202,6 +202,25 @@ export interface KnownHostEntry {
   firstSeen?: number
 }
 
+/** Result of importing an OpenSSH known_hosts file (main → renderer). */
+export interface KnownHostsImportResult {
+  ok: boolean
+  canceled?: boolean
+  error?: string
+  /** Unique host:port entries parsed from the file. */
+  hosts?: number
+  /** Fingerprint pairs parsed from the file. */
+  keys?: number
+  /** Newly created host entries in the local store. */
+  addedHosts?: number
+  /** Newly added fingerprint pairs (existing fingerprints are kept). */
+  addedKeys?: number
+  skippedHashed?: number
+  skippedMarkers?: number
+  skippedPatterns?: number
+  skippedInvalid?: number
+}
+
 /** A remote file/directory entry from SFTP. */
 export interface FileEntry {
   name: string

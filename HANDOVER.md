@@ -1,3 +1,20 @@
+# 会话记录:M3.233(2026-12-27,新增 OpenSSH known_hosts 导入)
+
+## 功能
+
+- 设置 → 安全 → 主机密钥新增「导入 OpenSSH known_hosts」：主进程用系统文件选择器读取文件（最多 8 MB），解析后合并进 `known_hosts.json`，不删除已有指纹；`known_hosts.json` 损坏时拒绝写入。
+- 解析器 `src/main/knownHostsImport.ts` 支持明文 `host`、`[host]:port`、逗号多主机与 `|1|salt|hash` 哈希条目；哈希条目用 HMAC-SHA1 只匹配已保存主机（支持默认端口 `host`/`[host]:22` 与非常用端口 `[host]:port`），跳过 `@cert-authority`/`@revoked`、通配符/否定模式与无效行并统计跳过数量；指纹为 key blob 的 SHA-256 hex，与 ssh2 `hostHash:'sha256'` 一致。
+- `KnownHosts.merge` 保留已有指纹与 `firstSeen`，只追加新指纹；`knownHosts:import` IPC 只由主进程打开文件选择器（渲染层不能传路径），预加载/共享类型同步。
+- 二次复核发现并修复：8 MB 超限/非文件使用独立错误码与专门文案（不再误用 2 MB 编辑器限制提示）；同一行多个非法主机 token 不再重复计入 skippedInvalid。
+
+## 验证
+
+- 新增 `main/knownHostsImport.test.ts`（5 项）、`knownHosts.test.ts` 补 merge 测试（12 项）。
+- 完整 vitest **120 文件 1082 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 未做真机 GUI 点击验证；未发版。
+
+---
+
 # 会话记录:M3.232(2026-12-27,新增实时输入广播（按标签页）)
 
 ## 功能

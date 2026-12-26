@@ -10,6 +10,7 @@ import type {
   ForwardMode,
   ForwardErrorCode,
   KnownHostEntry,
+  KnownHostsImportResult,
   ManagedKey,
   SessionEvent,
   SftpList,
@@ -101,7 +102,8 @@ const api = {
   knownHosts: {
     list: (): Promise<KnownHostEntry[]> => ipcRenderer.invoke(IPC.knownHostsList),
     forget: (host: string, port: number): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke(IPC.knownHostsForget, host, port)
+      ipcRenderer.invoke(IPC.knownHostsForget, host, port),
+    import: (): Promise<KnownHostsImportResult> => ipcRenderer.invoke(IPC.knownHostsImport)
   },
   connLog: {
     list: (): Promise<{ at: number; event: string; host: string; port: number; username: string; detail?: string; bytes?: number }[]> =>

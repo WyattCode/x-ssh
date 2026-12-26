@@ -428,6 +428,15 @@ const zh: Dict = {
   // settings security
   'set.sec.known': '主机密钥 (known_hosts)',
   'set.sec.knownDesc': '首次连接的服务器指纹在此记录；一台主机可同时信任多把密钥，轮换时旧指纹保留。再次连接若都不匹配会中止并告警（疑似中间人）。删除后可重新信任。',
+  'set.sec.knownImport': '导入 OpenSSH known_hosts',
+  'set.sec.knownImportDesc': '合并 ~/.ssh/known_hosts 中的主机指纹；哈希条目只匹配已保存主机，跳过 @cert-authority / @revoked 与通配符',
+  'set.sec.knownImportBtn': '导入…',
+  'set.sec.knownImported': '已导入：解析 {hosts} 台主机、{keys} 个密钥，新增 {added} 个',
+  'set.sec.knownImportSkipped': '跳过 {n} 行',
+  'set.sec.knownImportCorrupt': 'known_hosts.json 无法读取，已拒绝写入',
+  'set.sec.knownImportTooLarge': 'known_hosts 文件超过 8 MB，无法导入',
+  'set.sec.knownImportNotFile': '所选路径不是文件',
+  'set.sec.knownImportFail': '导入 known_hosts 失败',
   'set.sec.empty': '暂无记录',
   'set.sec.delete': '删除',
 
@@ -1532,6 +1541,15 @@ const en: Dict = {
 
   'set.sec.known': 'Host keys (known_hosts)',
   'set.sec.knownDesc': 'First-connect fingerprints are recorded here; a host may trust several keys so rotation keeps prior trust. A later mismatch against all of them aborts with a warning (possible MITM). Delete to re-trust.',
+  'set.sec.knownImport': 'Import OpenSSH known_hosts',
+  'set.sec.knownImportDesc': 'Merge host fingerprints from ~/.ssh/known_hosts; hashed entries match saved hosts only, and @cert-authority / @revoked / wildcards are skipped',
+  'set.sec.knownImportBtn': 'Import…',
+  'set.sec.knownImported': 'Imported: parsed {hosts} hosts, {keys} keys; {added} new',
+  'set.sec.knownImportSkipped': 'skipped {n} lines',
+  'set.sec.knownImportCorrupt': 'known_hosts.json is unreadable; the import was refused',
+  'set.sec.knownImportTooLarge': 'known_hosts is larger than 8 MB and cannot be imported',
+  'set.sec.knownImportNotFile': 'The selected path is not a file',
+  'set.sec.knownImportFail': 'Could not import known_hosts',
   'set.sec.empty': 'No entries',
   'set.sec.delete': 'Delete',
 
@@ -2641,6 +2659,15 @@ const zhTW: Dict = {
   // settings security
   'set.sec.known': '主機金鑰 (known_hosts)',
   'set.sec.knownDesc': '首次連線的伺服器指紋會記錄在此；同一主機可同時信任多把金鑰，輪換時舊指紋保留。再次連線若都不符合將中止並發出警告（疑似中間人攻擊）。刪除後可重新信任。',
+  'set.sec.knownImport': '匯入 OpenSSH known_hosts',
+  'set.sec.knownImportDesc': '合併 ~/.ssh/known_hosts 中的主機指紋；雜湊條目只比對已儲存主機，略過 @cert-authority / @revoked 與萬用字元',
+  'set.sec.knownImportBtn': '匯入…',
+  'set.sec.knownImported': '已匯入：解析 {hosts} 台主機、{keys} 個金鑰，新增 {added} 個',
+  'set.sec.knownImportSkipped': '略過 {n} 行',
+  'set.sec.knownImportCorrupt': 'known_hosts.json 無法讀取，已拒絕寫入',
+  'set.sec.knownImportTooLarge': 'known_hosts 檔案超過 8 MB，無法匯入',
+  'set.sec.knownImportNotFile': '所選路徑不是檔案',
+  'set.sec.knownImportFail': '匯入 known_hosts 失敗',
   'set.sec.empty': '尚無紀錄',
   'set.sec.delete': '刪除',
 
