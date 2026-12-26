@@ -2,7 +2,8 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
-## [Unreleased]
+
+## [0.8.12] - 2026-12-27
 
 ### Fixed
 - **「打包下载」永远报 `pack-empty`**:`sftp:packDownload` 选好目录后没把该目录登记进 `LocalAccess`,`downloadJob` 的 `assertLocal` 拒绝每个文件,而 `packAndDownload` 又没上报 `walkError`。现在选目录后 `grantDirectory`,并优先返回 `walkError`。
