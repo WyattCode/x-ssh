@@ -9,6 +9,7 @@ import { toPlain } from '../lib/plain'
 import { paletteHostScore } from '../lib/paletteHostScore'
 import { parseTarget } from '../lib/target'
 import { isImeKey } from '../lib/ime'
+import { connectedSessionIds } from '../lib/broadcast'
 import { useI18n } from '../lib/i18n'
 import { mainErrorOr } from '../lib/mainError'
 import { useToast } from '../composables/toast'
@@ -268,6 +269,21 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
       // open, where a typed host name + Enter went to every session instead.
       keepOpen: true,
       run: openBroadcast
+    })
+  }
+  if (
+    store.active &&
+    (store.active.broadcastInput || connectedSessionIds(store.active.panes).length >= 2) &&
+    matchesAction('广播输入 broadcast typing input 同步 输入 多窗格')
+  ) {
+    actions.push({
+      kind: 'action',
+      title: store.active.broadcastInput ? t('pal.broadcastInputOff') : t('pal.broadcastInputOn'),
+      sub: t('pal.broadcastInputDesc'),
+      icon: 'send',
+      run: () => {
+        store.toggleBroadcastInput()
+      }
     })
   }
   if (matchesAction('发布公钥 密钥 key 上传 authorized 主机')) {

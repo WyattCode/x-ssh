@@ -99,6 +99,7 @@ const DESC_KEY: Record<RebindableAction, string> = {
   splitCol: 'splitCol',
   focus: 'focus',
   closePane: 'closePane',
+  broadcast: 'broadcast',
   sftp: 'sftp',
   history: 'history',
   settings: 'settings',

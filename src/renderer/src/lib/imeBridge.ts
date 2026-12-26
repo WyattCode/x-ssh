@@ -95,7 +95,7 @@ export interface ImeBridge {
 
 export function attachImeBridge(
   term: Terminal,
-  rawSend: (data: string) => void,
+  rawSend: (data: string, eventType?: string) => void,
   signal: AbortSignal
 ): ImeBridge {
   const ta = term.textarea
@@ -145,10 +145,11 @@ export function attachImeBridge(
 
   const send = (data: string, eventType?: string): void => {
     trace('SEND', () => ({ data: redactForTrace(data, eventType), dels: (data.match(/\x7f/g) ?? []).length }))
-    rawSend(data)
+    rawSend(data, eventType)
   }
   /** IME output: multi-line text goes out as a bracketed paste when the app wants that. */
-  const sendIme = (out: string): void => send(bracketMultiline(out, term.modes.bracketedPasteMode))
+  const sendIme = (out: string): void =>
+    send(bracketMultiline(out, term.modes.bracketedPasteMode), 'ime')
 
   let pasting = false
   const bridge: ImeBridge = {
@@ -313,11 +314,12 @@ export function attachImeBridge(
   }
 
   term.onData((data) => {
+    const domEventType = (window.event as Event | undefined)?.type
     if (!ta) {
-      send(data)
+      send(data, domEventType)
       return
     }
-    const eventType = pasting ? 'paste' : (window.event as Event | undefined)?.type
+    const eventType = pasting ? 'paste' : domEventType
     // Terminal reports (mouse, focus, cursor position) and arrow keys arrive in
     // the hundreds and say nothing about text: skip the textarea read and the
     // trace work for them. A bracketed paste also starts with ESC but does need
@@ -345,9 +347,14 @@ export function attachImeBridge(
       setTimeout(() => { keyTextSent = false }, 0)
     }
     if (!out) return
+    // xterm's timer-driven correction for an IME deletion arrives with no DOM
+    // event (`window.event` is undefined) and emits DEL. It is still the user
+    // deleting text, so mark it as user input — otherwise live input broadcast
+    // would send the deletion to the origin pane only and desync the others.
+    const sendEvent = eventType ?? (data === DEL ? 'ime' : undefined)
     // Only a genuine IME commit may be rewritten into a bracketed paste.
     if (!fromKey && eventType !== 'paste' && eventType !== 'drop' && isImeText(data)) sendIme(out)
-    else send(out, eventType)
+    else send(out, sendEvent)
   })
 
   return bridge

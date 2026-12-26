@@ -33,6 +33,7 @@ export type RebindableAction =
   | 'splitCol'
   | 'focus'
   | 'closePane'
+  | 'broadcast'
   | 'sftp'
   | 'history'
   | 'settings'
@@ -53,6 +54,7 @@ const BASE_BINDINGS: Record<RebindableAction, string> = {
   splitCol: 'Mod+Shift+\\',
   focus: 'Mod+Shift+O',
   closePane: 'Mod+Shift+W',
+  broadcast: 'Mod+Shift+B',
   sftp: 'Mod+Shift+E',
   history: 'Mod+Shift+F',
   settings: 'Mod+,',
@@ -135,7 +137,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: D.split, key: 'split' },
       { keys: D.splitCol, key: 'splitCol' },
       { keys: D.focus, key: 'focus' },
-      { keys: D.closePane, key: 'closePane' }
+      { keys: D.closePane, key: 'closePane' },
+      { keys: D.broadcast, key: 'broadcast' }
     ]
   },
   { id: 'terminal', items: TERMINAL_ITEMS },

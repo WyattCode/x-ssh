@@ -158,7 +158,8 @@ const splitEl = ref<HTMLElement>()
     :class="{
       'pane-node-root': root,
       multi: tab.panes.length > 1,
-      focused: tab.panes.length > 1 && isFocused
+      focused: tab.panes.length > 1 && isFocused,
+      broadcast: !!tab.broadcastInput
     }"
     :style="{ flexGrow: '1' }"
     @mousedown="store.setActivePane(tab.id, pane.id)"
@@ -169,6 +170,11 @@ const splitEl = ref<HTMLElement>()
         <h3 class="ph-name" :title="paneName">{{ paneName }}</h3>
         <span v-if="paneEnv?.prod" class="ph-prod">{{ paneEnv.label }}</span>
         <span v-if="paneMs" class="ph-ms">{{ paneMs }} ms</span>
+        <span
+          v-if="tab.broadcastInput && pane.status === 'connected'"
+          class="ph-bc"
+          :title="t('app.broadcastTip')"
+        >{{ t('app.broadcastBadge') }}</span>
       </div>
       <button
         class="ph-btn"
@@ -400,6 +406,17 @@ const splitEl = ref<HTMLElement>()
   font-size: 12px;
   color: var(--ok);
   font-variant-numeric: tabular-nums;
+}
+/* A pane that will receive broadcast input is marked in its own header so the
+   warning is visible on every target, not only in the status line. */
+.ph-bc {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: color-mix(in srgb, var(--warn) 60%, var(--text));
+  font-size: 11px;
+  line-height: 1.4;
 }
 .ph-btn {
   flex: none;

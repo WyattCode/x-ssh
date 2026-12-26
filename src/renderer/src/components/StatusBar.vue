@@ -4,6 +4,7 @@ import { useSessions } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
 import { liveForwardCount } from '../lib/forwards'
 import { routeOf } from '../lib/route'
+import { connectedSessionIds } from '../lib/broadcast'
 import Icon from './Icon.vue'
 
 const store = useSessions()
@@ -119,8 +120,10 @@ const keyKnown = computed(() => {
   return store.hostKeyKnown(p.host, p.port || 22)
 })
 
-// Running SFTP transfers across all panes (opens the global transfers panel).
-const activeTransfers = computed(() => store.transfers.filter((x) => !x.done && !x.error))
+ // Running SFTP transfers across all panes (opens the global transfers panel).
+ const activeTransfers = computed(() => store.transfers.filter((x) => !x.done && !x.error))
+/** Live panes in the active tab: broadcast input needs at least two. */
+const tabConnected = computed(() => (tab.value ? connectedSessionIds(tab.value.panes).length : 0))
 </script>
 
 <template>
@@ -136,6 +139,18 @@ const activeTransfers = computed(() => store.transfers.filter((x) => !x.done && 
     <span v-else class="seg dim">{{ t('status.none') }}</span>
 
     <span class="grow" />
+
+    <button
+      v-if="tabConnected >= 2 || tab?.broadcastInput"
+      class="seg badge broadcast"
+      :class="{ on: !!tab?.broadcastInput }"
+      :title="tab?.broadcastInput ? t('status.broadcastOnTip', { n: tabConnected }) : t('status.broadcastOffTip')"
+      :aria-pressed="!!tab?.broadcastInput"
+      @click="store.toggleBroadcastInput()"
+    >
+      <Icon name="send" :size="12" />
+      <span>{{ t('status.broadcast') }}</span>
+    </button>
 
     <button
       v-if="activeTransfers.length"
@@ -268,6 +283,14 @@ const activeTransfers = computed(() => store.transfers.filter((x) => !x.done && 
 }
 .badge.xfer.on {
   color: var(--accent);
+}
+.badge.broadcast {
+  cursor: pointer;
+}
+.badge.broadcast.on {
+  color: color-mix(in srgb, var(--warn) 60%, var(--text));
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  background: color-mix(in srgb, var(--warn) 14%, var(--bg-elev-2));
 }
 .grow {
   flex: 1;

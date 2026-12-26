@@ -26,6 +26,7 @@ import {
 import { sanitizePasteText } from '../../../shared/fsUtils'
 import { pasteLineCount } from '../lib/pasteLines'
 import { isMac } from '../composables/platform'
+import { connectedSessionIds, isBroadcastInputEvent } from '../lib/broadcast'
 
 const modKey = isMac ? '⌘' : 'Ctrl'
 import { attachImeBridge, type ImeBridge } from '../lib/imeBridge'
@@ -56,6 +57,14 @@ const { toast } = useToast()
 const host = computed(() => {
   const h = store.paneBySession(props.sessionId)?.params.hostId
   return h ? store.hosts.find((x) => x.id === h) : undefined
+})
+/** Live panes in this session's tab when input broadcast is on (0 = off). */
+const broadcastCount = computed(() => {
+  const pane = store.paneBySession(props.sessionId)
+  if (!pane) return 0
+  const tab = store.tabs.find((t) => t.panes.includes(pane))
+  if (!tab?.broadcastInput) return 0
+  return connectedSessionIds(tab.panes).length
 })
 const hostThemeId = computed(() => host.value?.terminalTheme || '')
 const hostFontFamily = computed(() => host.value?.terminalFontFamily || '')
@@ -167,8 +176,11 @@ async function pasteClipboard(): Promise<void> {
   if (lineCount > 1 && store.confirmPaste) {
     pasteBusy = true
     try {
+      const targets = broadcastCount.value
       const ok = await confirm(
-        t('term.pasteConfirm', { n: lineCount }),
+        targets > 1
+          ? t('term.pasteConfirmBroadcast', { n: lineCount, m: targets })
+          : t('term.pasteConfirm', { n: lineCount }),
         { title: t('term.pasteConfirmTitle'), confirmText: t('term.pasteConfirmOk'), cancelText: t('term.cancel') }
       )
       if (!ok) {
@@ -876,9 +888,10 @@ onMounted(() => {
    *  and lets the remote shell read it in order. Cut on a code-point boundary
    *  so an emoji is never split across two writes. */
   const SEND_CHUNK = 8192
-  const send = (data: string): void => {
+  const send = (data: string, eventType?: string): void => {
+    const userInput = isBroadcastInputEvent(eventType)
     if (data.length <= SEND_CHUNK) {
-      window.api.ssh.input(props.sessionId, data)
+      store.sendInput(props.sessionId, data, userInput)
       return
     }
     let i = 0
@@ -886,7 +899,7 @@ onMounted(() => {
       let end = Math.min(i + SEND_CHUNK, data.length)
       const unit = data.charCodeAt(end - 1)
       if (end < data.length && unit >= 0xd800 && unit <= 0xdbff) end--
-      window.api.ssh.input(props.sessionId, data.slice(i, end))
+      store.sendInput(props.sessionId, data.slice(i, end), userInput)
       i = Math.max(end, i + 1)
     }
   }

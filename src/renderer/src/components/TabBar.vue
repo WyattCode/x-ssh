@@ -284,6 +284,12 @@ function cancelRename(): void {
         />
         <span v-else class="label">{{ tab.title }}</span>
         <span v-if="isProd(tab)" class="prod">{{ prodLabel(tab) }}</span>
+        <span
+          v-if="tab.broadcastInput"
+          class="bc"
+          :title="t('app.broadcastTip')"
+          :aria-label="t('app.broadcastTip')"
+        ><Icon name="send" :size="11" /></span>
         <span v-if="tabStatus(tab) === 'connected'" class="cursor" :class="{ off: tab.id !== store.activeId }" aria-hidden="true" />
         <span class="close" :title="t('tabbar.close')" @click.stop="store.closeTabSafe(tab.id)"><Icon name="close" :size="13" /></span>
       </div>
@@ -428,6 +434,12 @@ function cancelRename(): void {
   color: var(--prod);
 }
 /* The blinking block after the active host, as in the phone apps. */
+.bc {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--warn);
+}
 .cursor {
   flex: none;
   width: 6px;

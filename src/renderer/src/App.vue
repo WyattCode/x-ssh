@@ -339,6 +339,9 @@ function onGlobalKey(e: KeyboardEvent): void {
     closePane: () => {
       if (onTerm && store.activePane) store.closePane(store.activePane.id)
     },
+    broadcast: () => {
+      if (onTerm) store.toggleBroadcastInput()
+    },
     sftp: () => store.toggleSftp(),
     history: () => store.toggleHistory(),
     settings: () => store.toggleSettings(),

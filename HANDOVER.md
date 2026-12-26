@@ -1,3 +1,21 @@
+# 会话记录:M3.232(2026-12-27,新增实时输入广播（按标签页）)
+
+## 功能
+
+- 分屏多主机时，可对当前标签页开启「输入广播」：在一个窗格输入的文字、快捷键和粘贴会同时发送到本标签页所有已连接窗格；终端自动回复（DA、光标位置、鼠标/焦点报告）与 IME 异步删除等非用户输入不广播，只留在原窗格。
+- 入口：状态栏「广播」按钮、命令面板「开启/关闭输入广播（当前标签页）」、快捷键 `Mod+Shift+B`（可在设置 → 快捷键改键）。
+- 状态显示：标签页与分屏窗格标题显示广播标记，状态栏按钮高亮，开启/关闭有 toast；少于两个已连接窗格时不允许开启（状态栏隐藏、命令面板不提供）；窗格断开/错误/关闭/布局替换后自动关闭；广播状态下多行粘贴确认会明确提示将同时粘贴到几个窗格。
+- 纯规则拆在 `lib/broadcast.ts`（`isBroadcastInputEvent` / `connectedSessionIds` / `broadcastInputTargets`）；`imeBridge` 透传 DOM 事件类型，IME 提交标记 `ime`，xterm 定时器触发的 IME 删除（`DEL` 且无 DOM 事件）同样标记为用户输入；`TerminalView` 改为经 `store.sendInput` 路由。
+- 二次复核发现并修复两点：IME 异步删除在广播模式下只发到原窗格（已把 timer `DEL` 标记为 `ime`）；命令面板在只有一台已连接窗格时仍显示广播动作（已改为与状态栏一致的已连接数判断）。
+
+## 验证
+
+- 新增 `lib/broadcast.test.ts`（8 项）、`stores/broadcastInput.test.ts`（6 项）、`components/broadcastWiring.test.ts`（4 项）；`shortcuts.test.ts` 补 `broadcast` 默认键断言。
+- 完整 vitest **119 文件 1076 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 未做真机 GUI 点击验证（本机 Electron 依赖目录是 Windows 版，无桌面交互测试环境）；未发版。
+
+---
+
 # 会话记录:M3.231(2026-12-27,离线提示误报修复 + 整个顶栏着色;v0.8.14 已发)
 
 ## 用户报告

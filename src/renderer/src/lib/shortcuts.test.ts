@@ -43,6 +43,7 @@ describe('chordMatches', () => {
     expect(DEFAULT_BINDINGS.settings).toBe('Mod+,')
     expect(DEFAULT_BINDINGS.splitCol).toContain('Shift')
     expect(DEFAULT_BINDINGS.palette).toBe('Mod+K')
+    expect(DEFAULT_BINDINGS.broadcast).toBe('Mod+Shift+B')
   })
 })
 

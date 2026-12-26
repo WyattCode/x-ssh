@@ -27,6 +27,7 @@ import { isCancelled, formatTransferError } from '../lib/transferFormat'
 import { liveSnippetSessionId } from '../lib/snippetSession'
 import { hasLiveConnectedPane, closeOthersNeedsConfirm } from '../lib/snapshotGuard'
 import { closeAllNeedsConfirm } from '../lib/tabCloseGuard'
+import { broadcastInputTargets, connectedSessionIds } from '../lib/broadcast'
 
 import { formatTransferName } from '../lib/transferFormat'
 import { toPlain } from '../lib/plain'
@@ -266,6 +267,16 @@ export interface Tab {
   layout: LayoutNode
   panes: Pane[]
   activePaneId: string
+  /** Live input broadcast: keyboard/paste input typed in any pane of this tab
+   *  is sent to every connected pane of the tab. Runtime-only; cleared as soon
+   *  as fewer than two panes stay connected. */
+  broadcastInput?: boolean
+}
+
+/** Turns broadcast input off once a tab no longer has two live shells, so a
+ *  later reconnect never silently re-arms it. */
+function normalizeBroadcast(tab: Tab): void {
+  if (tab.broadcastInput && connectedSessionIds(tab.panes).length < 2) tab.broadcastInput = false
 }
 
 /** One host's answer to a comparison probe, shown under the side-by-side panes. */
@@ -2106,6 +2117,38 @@ export const useSessions = defineStore('sessions', {
       }
     },
 
+    /** Routes one input chunk to its pane — or to every connected pane of the
+     *  tab when live broadcast is on. Terminal-generated reports pass
+     *  `userInput: false` and stay on their own shell. */
+    sendInput(sessionId: string, data: string, userInput = true): void {
+      if (!data) return
+      const tab = this.tabs.find((t) => t.panes.some((p) => p.sshSessionId === sessionId))
+      const targets = broadcastInputTargets(
+        tab?.panes ?? [],
+        sessionId,
+        !!tab?.broadcastInput,
+        userInput
+      )
+      for (const id of targets) window.api.ssh.input(id, data)
+    },
+
+    /** Toggles live input broadcast for a tab (the active one by default).
+     *  Needs at least two connected panes; returns the new state, or null when
+     *  it could not be toggled. */
+    toggleBroadcastInput(tabId?: string): boolean | null {
+      const tab = tabId ? this.tabs.find((t) => t.id === tabId) : this.active
+      if (!tab) return null
+      const count = connectedSessionIds(tab.panes).length
+      if (count < 2) {
+        toast(t('app.broadcastNeedTwo'), 'error')
+        return null
+      }
+      tab.broadcastInput = !tab.broadcastInput
+      if (tab.broadcastInput) toast(t('app.broadcastOn', { n: count }), 'info')
+      else toast(t('app.broadcastOff'), 'info')
+      return tab.broadcastInput
+    },
+
     /** Sends a single command line to every connected pane across all tabs
      *  (broadcast). Silently skips panes that aren't live. */
     broadcastCommand(cmd: string): number {
@@ -2158,6 +2201,7 @@ export const useSessions = defineStore('sessions', {
         }
       }
       tab.panes = tab.panes.filter((p) => p.id === keep)
+      normalizeBroadcast(tab)
       // Open the remaining panes to fill the grid.
       const fillRows = Math.max(1, rows)
       // Columns, not the total cell count: using `cells` here put every pane in
@@ -2210,6 +2254,7 @@ export const useSessions = defineStore('sessions', {
       if (!found || inFlight.has(paneId)) return // ignore overlapping connects
       found.pane.status = 'connecting'
       found.pane.message = undefined
+      normalizeBroadcast(found.tab)
       // Clear the previous failure's code as we start. Leaving it set kept
       // handleNetworkOnline's `!errorCode` guard permanently false for a pane
       // that had failed once (e.g. with 'locked'), so the automatic revivers
@@ -2285,6 +2330,7 @@ export const useSessions = defineStore('sessions', {
         }
       } else {
         live.pane.status = 'error'
+        normalizeBroadcast(live.tab)
         // Map the codes main uses to their own wording. Anything unmapped keeps
         // main's message, which is already user-facing (friendlyError).
         const keyCode = result.code === 'host_key_unknown' || result.code === 'host_key_changed'
@@ -2447,6 +2493,8 @@ export const useSessions = defineStore('sessions', {
         // so the "session closed · reconnect" banner shows; no auto-reconnect.
         pane.status = status
         if (message) pane.message = sessionEventMessage(message, t)
+        const owner = this.findPane(pane.id)
+        if (owner) normalizeBroadcast(owner.tab)
         return
       }
       // Drop the dead id so the terminal unmounts and the error / reconnect UI
@@ -2455,6 +2503,8 @@ export const useSessions = defineStore('sessions', {
       pane.sshSessionId = undefined
       delete this.latency[sessionId]
       pane.status = 'error'
+      const owner = this.findPane(pane.id)
+      if (owner) normalizeBroadcast(owner.tab)
       // A multiplexed bridge that was already closed reports a machine code
       // (older builds sent the Chinese literal); show it in the UI language
       // instead of leaking either into the pane / toast / notification.
@@ -2568,6 +2618,7 @@ export const useSessions = defineStore('sessions', {
       const neighbour = order[oi + 1] ?? order[oi - 1]
       const idx = tab.panes.findIndex((p) => p.id === paneId)
       tab.panes.splice(idx, 1)
+      normalizeBroadcast(tab)
       if (tab.panes.length === 0) {
         this.closeTab(tab.id)
         return
