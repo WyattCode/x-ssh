@@ -1026,8 +1026,9 @@ export const useSessions = defineStore('sessions', {
       return { ok: true }
     },
 
-    /** The OS network went offline: flag it (drives the offline banner). */
+    /** The OS network went offline: flag it (drives the top-bar warning). */
     handleNetworkOffline(): void {
+      if (!this.networkOnline) return
       this.networkOnline = false
       toast(t('app.networkOffline'), 'info')
     },
@@ -1068,10 +1069,9 @@ export const useSessions = defineStore('sessions', {
 
     /** Machine woke from sleep / screen unlocked (main powerMonitor). The network
      *  may have dropped while suspended, but the OS usually stays "online", so
-     *  handleNetworkOnline's wasOffline-gate would no-op here. Re-read the actual
-     *  connectivity and force a fresh retry of any genuinely-dropped pane. */
+     *  handleNetworkOnline's wasOffline-gate would no-op here. Force a fresh
+     *  retry of any genuinely-dropped pane; App.vue re-checks connectivity too. */
     handleWake(): void {
-      this.networkOnline = typeof navigator !== 'undefined' ? navigator.onLine : true
       for (const tab of this.tabs) {
         for (const pane of tab.panes) {
           // Same guard as handleNetworkOnline: a pane whose last attempt returned

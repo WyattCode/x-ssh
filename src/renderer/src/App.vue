@@ -26,7 +26,6 @@ import SessionReplayDialog from './components/SessionReplayDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import StatusBar from './components/StatusBar.vue'
 import CompareBar from './components/CompareBar.vue'
-import Icon from './components/Icon.vue'
 import ModalShell from './components/ModalShell.vue'
 import StartScreen from './components/StartScreen.vue'
 import PaneNode from './components/PaneNode.vue'
@@ -60,6 +59,13 @@ const SftpDrawer = defineAsyncComponent(() => import('./components/SftpDrawer.vu
 const store = useSessions()
 const { t } = useI18n()
 const { toast } = useToast()
+// The Windows caption strip is OS-painted above the page; keep it in step with
+// the top bar's offline tint (TabBar.vue / HostRail.vue).
+watch(
+  () => store.networkOnline,
+  (online) => window.api.setCaptionOffline(!online),
+  { immediate: true }
+)
 /** Maps a main-process error code from editExternal / openWith to a message. */
 function openErr(err?: string): string {
   if (err === 'invalid-name') return t('sfp.invalidName')
@@ -199,11 +205,47 @@ function onWheel(e: WheelEvent): void {
   }
 }
 
+// Chromium's navigator.onLine follows the OS/NLA "internet" verdict, which on
+// Windows can be false while real internet works. When it says offline, confirm
+// with main (OS interface list) before showing the warning. While offline, poll
+// so a stale Chromium state recovers even if no `online` event ever arrives.
+let networkCheckSeq = 0
+let offlinePoll: ReturnType<typeof setInterval> | undefined
+function stopOfflinePoll(): void {
+  if (offlinePoll === undefined) return
+  clearInterval(offlinePoll)
+  offlinePoll = undefined
+}
+function startOfflinePoll(): void {
+  if (offlinePoll !== undefined) return
+  offlinePoll = setInterval(() => void refreshNetworkStatus(), 5000)
+}
+async function refreshNetworkStatus(): Promise<void> {
+  const seq = ++networkCheckSeq
+  let online = typeof navigator === 'undefined' ? true : navigator.onLine
+  if (!online) {
+    try {
+      online = await window.api.networkStatus()
+    } catch {
+      /* keep the navigator verdict when the IPC check fails */
+    }
+  }
+  if (seq !== networkCheckSeq) return
+  if (online) {
+    stopOfflinePoll()
+    store.handleNetworkOnline()
+  } else {
+    store.handleNetworkOffline()
+    startOfflinePoll()
+  }
+}
 function onNetworkOnline(): void {
+  networkCheckSeq++
+  stopOfflinePoll()
   store.handleNetworkOnline()
 }
 function onNetworkOffline(): void {
-  store.handleNetworkOffline()
+  void refreshNetworkStatus()
 }
 
 function onGlobalKey(e: KeyboardEvent): void {
@@ -414,7 +456,10 @@ onMounted(async () => {
   })
   // Machine woke from sleep / screen unlocked: the network may have dropped while
   // suspended, so re-evaluate connectivity and let dropped sessions retry.
-  offOnlineChanged = window.api.onOnlineChanged(() => store.handleWake())
+  offOnlineChanged = window.api.onOnlineChanged(() => {
+    store.handleWake()
+    void refreshNetworkStatus()
+  })
   // electron-updater state → 轻量提示。Windows 会自动后台下载、退出时安装;mac 只
   // 提示,让用户去设置里的更新卡片「前往下载」覆盖安装(见 src/main/updater.ts)。
   offUpdateState = window.api.onUpdateState((s) => {
@@ -450,7 +495,7 @@ onMounted(async () => {
   if (store.tabs.length) store.setPage('terminal')
   booted.value = true
   store.initSftpProgress()
-  store.networkOnline = navigator.onLine
+  void refreshNetworkStatus()
   window.addEventListener('keydown', onGlobalKey)
   window.addEventListener('wheel', onWheel, { passive: false, capture: true })
   window.addEventListener('online', onNetworkOnline)
@@ -470,6 +515,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('wheel', onWheel, { capture: true } as EventListenerOptions)
   window.removeEventListener('online', onNetworkOnline)
   window.removeEventListener('offline', onNetworkOffline)
+  stopOfflinePoll()
+  window.api.setCaptionOffline(false)
   offEvent?.()
   offOpenTarget?.()
   offOnlineChanged?.()
@@ -483,11 +530,6 @@ onBeforeUnmount(() => {
     <AppSidebar :hidden="store.termSidebarHidden" @new-host="openNewHost" @edit-host="openEditHost" />
 
     <div class="workspace">
-      <div v-if="!store.networkOnline" class="offline-banner">
-        <Icon name="wifi-off" :size="14" />
-        <span>{{ t('app.networkOffline') }}</span>
-      </div>
-
       <!-- The one shell: tabs, the stage, the status line. Settings and port forwarding
            open as sheets over it; the host rail is the only list of hosts. -->
       <section class="page term-page">
@@ -700,18 +742,5 @@ onBeforeUnmount(() => {
 }
 .banner-dim {
   color: var(--text-faint);
-}
-.offline-banner {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 5px 12px;
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-  color: var(--warn);
-  font-size: 12px;
-  font-weight: 500;
-  border-top: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
 }
 </style>

@@ -6,13 +6,14 @@ import { app, shell, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, s
 import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { tmpdir, homedir } from 'node:os'
+import { tmpdir, homedir, networkInterfaces } from 'node:os'
 import { mkdtemp, rm, readFile, stat, readdir, mkdir, unlink, rename, writeFile, access, cp } from 'node:fs/promises'
 import { existsSync, watchFile, unwatchFile } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { IPC, PREFS_ARG } from '../shared/ipc'
 import { COMPARE_METRICS, DEFAULT_COMPARE_SERVICE, isValidService, type CompareMetric } from '../shared/compare'
-import { dimHex } from '../shared/dim'
+import { dimHex, mixHex } from '../shared/dim'
+import { hasActiveNetworkInterface } from '../shared/network'
 import type { HostPatch } from '../shared/hostGroups'
 import type { ConnectParams, Host, HostForward, ForwardMode, JumpConfig, KeyErrorCode, LocalEntry, Snippet, ThemePref, UiPrefs, UploadOverwrite } from '../shared/types'
 import { readLaunchTarget, targetFromUrl, PROTOCOL } from '../shared/launchTarget'
@@ -1429,6 +1430,14 @@ let overlayFactor = 1
  *  the OS-drawn caption buttons, so they are painted this much darker too. */
 let overlayDim = 0
 
+/** Whether the renderer is showing the offline warning tint in the top bar. */
+let overlayOffline = false
+
+/** The offline tint used by TabBar.vue / HostRail.vue (`--warn` 25% over `--chrome`). */
+function offlineBarColor(dark: boolean): string {
+  return dark ? mixHex('#e5c07b', '#050505', 0.25) : mixHex('#9d671b', '#eef0f3', 0.25)
+}
+
 /** Windows caption-button strip: the tab bar's colour and height (TabBar.vue, --chrome), darkened
  *  like the page while a dialog is up. The bar is 40 CSS px with a 1 px hairline as its last row;
  *  the strip stops one px short of it (39 × the zoom factor), so the hairline runs under the
@@ -1447,9 +1456,16 @@ function windowOverlay(): { color: string; symbolColor: string; height: number }
     }
   })()
   const height = Math.max(8, Math.floor((39 * overlayFactor * scale - 1) / scale))
-  const base = nativeTheme.shouldUseDarkColors
-    ? { color: '#050505', symbolColor: '#e6e6e6' }
-    : { color: '#eef0f3', symbolColor: '#1a1d23' }
+  const dark = nativeTheme.shouldUseDarkColors
+  const base = dark
+    ? {
+        color: overlayOffline ? offlineBarColor(true) : '#050505',
+        symbolColor: '#e6e6e6'
+      }
+    : {
+        color: overlayOffline ? offlineBarColor(false) : '#eef0f3',
+        symbolColor: '#1a1d23'
+      }
   return overlayDim > 0
     ? { color: dimHex(base.color, overlayDim), symbolColor: dimHex(base.symbolColor, overlayDim), height }
     : { ...base, height }
@@ -1499,6 +1515,15 @@ function registerIpc(): void {
       setMacLights(w, factor)
     }
   })
+  on(IPC.windowOffline, (_e, offline: unknown) => {
+    if (typeof offline !== 'boolean' || offline === overlayOffline) return
+    overlayOffline = offline
+    const w = mainWindow
+    if (process.platform === 'win32' && w && !w.isDestroyed()) {
+      w.setTitleBarOverlay(windowOverlay())
+    }
+  })
+  handle(IPC.appNetworkStatus, () => hasActiveNetworkInterface(networkInterfaces()))
   on(IPC.clipboardRead, (e) => { e.returnValue = clipboard.readText() })
   on(IPC.clipboardWrite, (e, text: unknown) => {
     if (typeof text === 'string' && text.length <= 2_000_000) clipboard.writeText(text)

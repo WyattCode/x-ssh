@@ -109,6 +109,7 @@ export const IPC = {
   hostsPatch: 'hosts:patch', // renderer -> main : group / order changes for several hosts in one write
   windowDim: 'window:dim', // renderer -> main : a dialog's dim layer is up (the OS-drawn caption buttons follow it)
   windowZoom: 'window:zoom', // renderer -> main : the app zoom factor changed (Windows caption buttons follow it)
+  windowOffline: 'window:offline', // renderer -> main : offline top-bar tint (Windows caption buttons follow it)
   sshPing: 'ssh:ping', // round-trip time of a live session, in ms (null when it cannot be measured)
   sshCompare: 'ssh:compare', // run one fixed comparison probe (service version / disk use) on a live session
   sshTmuxList: 'ssh:tmuxList', // list remote tmux sessions
@@ -167,7 +168,11 @@ export const IPC = {
   appGlobalShortcut: 'app:globalShortcut',
 
   // Main → renderer: machine woke from sleep / unlock → re-evaluate connectivity
-  appOnlineChanged: 'app:onlineChanged'
+  appOnlineChanged: 'app:onlineChanged',
+
+  // Renderer → main: real network-path check (OS interfaces), used to correct
+  // Chromium's `navigator.onLine` false negatives.
+  appNetworkStatus: 'app:networkStatus'
 } as const
 
 /**

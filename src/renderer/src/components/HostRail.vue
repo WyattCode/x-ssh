@@ -410,7 +410,7 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
 
 <template>
   <div class="rail">
-    <div class="rail-title">
+    <div class="rail-title" :class="{ offline: !store.networkOnline }">
       <span class="rt-name">$ hosts<small>{{ store.hosts.length }}</small></span>
       <span class="rt-sort">
         <button class="rt-btn" :class="{ on: sortOpen }" :title="`${t('rail.sort')}: ${sortLabel(store.hostsSort)}`" :aria-label="t('rail.sort')" @click.stop="sortOpen = !sortOpen">
@@ -579,6 +579,11 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
   margin: 0 -10px;
   padding: 0 8px 0 18px;
   box-shadow: inset 0 -1px 0 var(--chrome-line);
+}
+/* Offline: the whole top band (rail title + tab bar) carries the warning tint. */
+.rail-title.offline {
+  background: color-mix(in srgb, var(--warn) 25%, var(--chrome));
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warn) 50%, var(--chrome-line));
 }
 /* macOS: the OS buttons are moved by the main process with the zoom step
    (src/main/macLights.ts), so this row needs no counter-scale. Their size and

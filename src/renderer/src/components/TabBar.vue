@@ -230,7 +230,11 @@ function cancelRename(): void {
 </script>
 
 <template>
-  <div class="tabbar" :class="{ mac: underLights }" :style="isMac ? { '--zf': factor } : undefined">
+  <div
+    class="tabbar"
+    :class="{ mac: underLights, offline: !store.networkOnline }"
+    :style="isMac ? { '--zf': factor } : undefined"
+  >
     <!-- Fold / unfold the host rail (Ctrl+B outside a live terminal). -->
     <button
       class="rail-toggle"
@@ -287,7 +291,12 @@ function cancelRename(): void {
     <button class="new" :title="t('tabbar.newConn', { key: `${modKey}+K` })" :aria-label="t('tabbar.newConn', { key: `${modKey}+K` })" @click="store.openNewTabPalette()">
       <Icon name="plus" :ink="10.1" :weight="1.3" />
     </button>
-    <div class="drag-spacer" />
+    <div class="drag-spacer">
+      <span v-if="!store.networkOnline" class="offline-label" role="status">
+        <Icon name="wifi-off" :size="13" />
+        <span>{{ t('app.networkOffline') }}</span>
+      </span>
+    </div>
     <div class="right-tools">
       <!-- Tab search and layouts only mean something once there are tabs. -->
       <button v-if="store.tabs.length" class="tool" :class="{ on: filterOpen }" :title="t('tabbar.filter')" :aria-label="t('tabbar.filter')" @click="toggleFilter">
@@ -368,6 +377,17 @@ function cancelRename(): void {
      full 40px and its icons sit on the same centre line as the system's caption buttons. */
   box-shadow: inset 0 -1px 0 var(--chrome-line);
   -webkit-app-region: drag;
+}
+/* Offline: tint the WHOLE top bar (not a separate strip above it); the Windows
+   caption strip gets the same colour from main (offlineBarColor). */
+.tabbar.offline {
+  background: color-mix(in srgb, var(--warn) 25%, var(--chrome));
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warn) 50%, var(--chrome-line));
+}
+/* The active tab normally melts into the black console below; while offline it
+   stays a stronger yellow shade so the whole top bar carries the warning. */
+.tabbar.offline .tab.active {
+  background: color-mix(in srgb, var(--warn) 35%, var(--chrome));
 }
 .rail-toggle {
   display: grid;
@@ -664,8 +684,31 @@ function cancelRename(): void {
   background: var(--selected);
 }
 .drag-spacer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex: 1;
+  min-width: 0;
   height: 100%;
+  padding: 0 12px;
+  overflow: hidden;
+}
+.offline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.offline-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.offline-label > svg {
+  flex: none;
 }
 .ctx-overlay {
   position: fixed;

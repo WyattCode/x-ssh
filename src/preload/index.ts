@@ -369,6 +369,9 @@ const api = {
     ipcRenderer.on(IPC.appOnlineChanged, listener)
     return () => ipcRenderer.removeListener(IPC.appOnlineChanged, listener)
   },
+  /** Real network-path check from the main process (OS interface list), used
+   *  to avoid trusting Chromium's `navigator.onLine` false negatives. */
+  networkStatus: (): Promise<boolean> => ipcRenderer.invoke(IPC.appNetworkStatus),
   checkUpdate: (): Promise<{
     ok: boolean
     fresh?: boolean
@@ -426,6 +429,8 @@ const api = {
   /** How dark the dialogs' dim layers make the window now (0 = none, 0.6 = one dialog): the
    *  Windows caption buttons are drawn that much darker, to match. */
   setCaptionDim: (alpha: number): void => ipcRenderer.send(IPC.windowDim, alpha),
+  /** Whether the top bar is showing the offline warning tint (Windows caption buttons match it). */
+  setCaptionOffline: (offline: boolean): void => ipcRenderer.send(IPC.windowOffline, offline),
   zoom: {
     get: (): number => webFrame.getZoomLevel(),
     // Always a level on the 10 % ladder, whoever asks. Main is told the factor so the
