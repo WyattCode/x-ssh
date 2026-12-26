@@ -1,4 +1,18 @@
-# 会话记录:M3.229(2026-12-26,全项目只读审查 + 全面修复;未发版)
+# 会话记录:M3.230(2026-12-27,全面修复提交、v0.8.12 发布与校验)
+
+## 提交与发布
+
+- 审查修复提交 `e9b1d20`(`fix: 全面审查并修复连接、转发、主锁、密钥与移动端问题`,47 文件,+1381/-331),只包含本次审查修复;工作区原有 249 个 CRLF 级差异文件与未跟踪的 `pelican-bicycle.html` 未动。
+- 版本提交 `d1aef94`(`chore: release 0.8.12`):`package.json` / `package-lock.json` 0.8.12,CHANGELOG `[Unreleased]` 改为 `[0.8.12] - 2026-12-27`。
+- `e9b1d20`、`d1aef94` 已推 `origin/main`;annotated tag `v0.8.12`(`c15a30c`)已推。
+- CI tag run `51990721887` 四个 job 全绿:`test-build`、`rust-core`、`release`、`release-mac`(macOS job 18:47:49Z–18:50:06Z,含整包 ad-hoc 签名校验与 `latest-mac.yml` 校验)。
+- Release `v0.8.12` 非 draft/prerelease,已标为 Latest;9 个资产齐全:`X-SSH-Setup-0.8.12.exe` 81,793,920 B、`X-SSH-0.8.12-arm64.dmg` 100,229,913 B、`X-SSH-0.8.12-arm64-mac.zip` 100,200,484 B、两个 blockmap、`latest.yml`(341 B)、`latest-mac.yml`(503 B)、`SHA256SUMS-macos.txt`(182 B)。
+- 从 GitHub 重新下载校验:三件套大小与两份清单一致,`shasum -a 256 -c` 两行 OK,sha512(base64) 与 `latest.yml`/`latest-mac.yml` 完全一致;`releases/latest/download/latest.yml` / `latest-mac.yml` 均 302 → `v0.8.12`;zip 内 app `codesign --verify --deep --strict` 通过(`Identifier=com.wyatt.ssh`、`Signature=adhoc`、`Sealed Resources ... files=127`),Info.plist 版本 0.8.12;`hdiutil verify` 校验 dmg 通过。
+- 未验:Windows 真机 0.8.11 → 0.8.12 自动更新;打包后的 macOS app 在带 quarantine 的浏览器下载场景实机双击;Android/iOS 未在本机编译,移动端未发版。
+
+---
+
+# 会话记录:M3.229(2026-12-26,全项目只读审查 + 全面修复;v0.8.12 已发)
 
 ## 审查方式
 
