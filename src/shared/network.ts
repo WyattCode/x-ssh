@@ -24,7 +24,8 @@ export function hasActiveNetworkInterface(
         if (!info.address.startsWith('169.254.')) return true
       } else if (family === 'IPv6' || family === '6') {
         const addr = info.address.toLowerCase()
-        if (addr !== '::1' && !addr.startsWith('fe80:')) return true
+        // Link-local is fe80::/10: first hextet fe80–febf.
+        if (addr !== '::1' && !/^fe[89ab][0-9a-f]:/.test(addr)) return true
       }
     }
   }

@@ -582,6 +582,9 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
 }
 /* Offline: the whole top band (rail title + tab bar) carries the warning tint. */
 .rail-title.offline {
+  /* Keep the title's secondary text above the 4.5:1 AA floor on the yellow tint. */
+  --text-dim: color-mix(in srgb, var(--text) 88%, var(--chrome));
+  --text-faint: color-mix(in srgb, var(--text) 80%, var(--chrome));
   background: color-mix(in srgb, var(--warn) 25%, var(--chrome));
   box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warn) 50%, var(--chrome-line));
 }

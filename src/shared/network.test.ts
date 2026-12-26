@@ -21,7 +21,9 @@ describe('hasActiveNetworkInterface', () => {
         lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
         lo6: [{ address: '::1', family: 'IPv6', internal: true }],
         eth0: [{ address: '169.254.12.3', family: 'IPv4', internal: false }],
-        en1: [{ address: 'fe80::1', family: 'IPv6', internal: false }]
+        en1: [{ address: 'fe80::1', family: 'IPv6', internal: false }],
+        en2: [{ address: 'fe90::1', family: 'IPv6', internal: false }],
+        en3: [{ address: 'febf::1', family: 'IPv6', internal: false }]
       })
     ).toBe(false)
   })

@@ -292,7 +292,12 @@ function cancelRename(): void {
       <Icon name="plus" :ink="10.1" :weight="1.3" />
     </button>
     <div class="drag-spacer">
-      <span v-if="!store.networkOnline" class="offline-label" role="status">
+      <span
+        v-if="!store.networkOnline"
+        class="offline-label"
+        role="status"
+        :title="t('app.networkOffline')"
+      >
         <Icon name="wifi-off" :size="13" />
         <span>{{ t('app.networkOffline') }}</span>
       </span>
@@ -381,13 +386,26 @@ function cancelRename(): void {
 /* Offline: tint the WHOLE top bar (not a separate strip above it); the Windows
    caption strip gets the same colour from main (offlineBarColor). */
 .tabbar.offline {
+  /* Keep the bar's secondary text above the 4.5:1 AA floor on the yellow tint:
+     blend it toward --text instead of leaving --text-dim/--text-faint unchanged. */
+  --text-dim: color-mix(in srgb, var(--text) 88%, var(--chrome));
+  --text-faint: color-mix(in srgb, var(--text) 80%, var(--chrome));
   background: color-mix(in srgb, var(--warn) 25%, var(--chrome));
   box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warn) 50%, var(--chrome-line));
+}
+.tabbar.offline .prod {
+  /* --prod is too light/dark on the tinted bar; the label still reads as text. */
+  color: var(--text);
 }
 /* The active tab normally melts into the black console below; while offline it
    stays a stronger yellow shade so the whole top bar carries the warning. */
 .tabbar.offline .tab.active {
   background: color-mix(in srgb, var(--warn) 35%, var(--chrome));
+}
+/* Reserve room for the offline label even when tabs overflow: without a flex
+   basis the spacer stays 0px and the label is clipped away entirely. */
+.tabbar.offline .drag-spacer {
+  flex: 1 1 180px;
 }
 .rail-toggle {
   display: grid;

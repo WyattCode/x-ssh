@@ -207,8 +207,9 @@ function onWheel(e: WheelEvent): void {
 
 // Chromium's navigator.onLine follows the OS/NLA "internet" verdict, which on
 // Windows can be false while real internet works. When it says offline, confirm
-// with main (OS interface list) before showing the warning. While offline, poll
-// so a stale Chromium state recovers even if no `online` event ever arrives.
+// with main (OS interface list) before showing the warning. While offline — or
+// while Chromium still claims offline — poll so both a stale state and a later
+// real interface loss are noticed even if no `online`/`offline` event arrives.
 let networkCheckSeq = 0
 let offlinePoll: ReturnType<typeof setInterval> | undefined
 function stopOfflinePoll(): void {
@@ -232,7 +233,11 @@ async function refreshNetworkStatus(): Promise<void> {
   }
   if (seq !== networkCheckSeq) return
   if (online) {
-    stopOfflinePoll()
+    // Chromium may still be stuck reporting offline (the false-negative this
+    // check exists for). Keep polling so a later real interface loss is seen
+    // even though no `offline` event will fire (`false` -> `false`).
+    if (typeof navigator === 'undefined' || navigator.onLine) stopOfflinePoll()
+    else startOfflinePoll()
     store.handleNetworkOnline()
   } else {
     store.handleNetworkOffline()
