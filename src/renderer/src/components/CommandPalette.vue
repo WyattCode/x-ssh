@@ -28,6 +28,13 @@ const emit = defineEmits<{
 
 /** hostId of the currently-focused pane, so host-scoped snippets filter in. */
 const activeHostId = computed(() => store.activePane?.params.hostId ?? null)
+/** Panes across all tabs whose last connection failed or ended. */
+const failedPaneCount = computed(() =>
+  store.tabs.reduce(
+    (n, t) => n + t.panes.filter((p) => p.status === 'error' || p.status === 'closed').length,
+    0
+  )
+)
 
 type Item =
   | { kind: 'quick'; title: string; sub: string; params: ConnectParams }
@@ -223,6 +230,21 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
 
   const actions: Item[] = []
   const matchesAction = (label: string): boolean => !q || fuzzyScore(q, label) > -1
+  if (
+    failedPaneCount.value > 0 &&
+    matchesAction('重连 失败 面板 会话 reconnect failed panes all')
+  ) {
+    actions.push({
+      kind: 'action',
+      title: t('pal.reconnectFailed'),
+      sub: t('pal.reconnectFailedDesc', { n: failedPaneCount.value }),
+      icon: 'refresh',
+      run: () => {
+        const n = store.reconnectFailedPanes()
+        if (n) toast(t('pal.reconnectSent', { n }), 'success')
+      }
+    })
+  }
   if (matchesAction('重新打开 关闭 标签页 reopen closed tab')) {
     actions.push({
       kind: 'action',

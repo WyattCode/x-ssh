@@ -2482,6 +2482,26 @@ export const useSessions = defineStore('sessions', {
       if (tab) void this.reconnect(tab.activePaneId)
     },
 
+    /** Reconnects every failed/closed pane across all tabs. Returns how many
+     *  were started (0 while the app is locked). */
+    reconnectFailedPanes(): number {
+      if (this.lockLocked) {
+        toast(t('app.locked'), 'error')
+        return 0
+      }
+      let count = 0
+      for (const tab of this.tabs) {
+        for (const pane of tab.panes) {
+          if (pane.status !== 'error' && pane.status !== 'closed') continue
+          // Canonical path: retires any stale session id left by a clean close
+          // (the terminal would otherwise stay mounted over the new attempt).
+          void this.reconnect(pane.id)
+          count++
+        }
+      }
+      return count
+    },
+
     /** Opens a fresh tab to the same target as an existing tab. */
     duplicate(tabId: string): void {
       const tab = this.tabs.find((t) => t.id === tabId)

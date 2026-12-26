@@ -1,3 +1,22 @@
+# 会话记录:M3.236(2026-12-27,新增批量重连失败面板)
+
+## 功能
+
+- 命令面板新增「重连所有失败面板」：统计所有标签页中状态为 `error` 或 `closed` 的窗格，逐个走 `reconnect()` 路径重连（取消挂起定时器、清理旧 session id、必要时发送 exit），应用锁定时不执行并提示。
+- 面板动作仅在存在失败/已关闭窗格时出现，副标题显示数量，执行后 toast 提示开始重连数量。
+
+## 复核
+
+- 审查代理发现并修复：`reconnectFailedPanes` 原先直接调用 `runConnect`，干净关闭（`exit`）的窗格仍保留旧 `sshSessionId`，重连失败时终端仍盖在错误卡片上；现改为调用 `reconnect(pane.id)`，并补测试断言旧 id 被清理、失败后显示 error 状态。
+
+## 验证
+
+- 新增 `stores/reconnectFailed.test.ts`（2 项：跨标签重连失败/关闭窗格、锁定时不执行）。
+- 完整 vitest **123 文件 1096 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 未做真机 GUI 点击验证；未发版。
+
+---
+
 # 会话记录:M3.235(2026-12-27,新增重新打开关闭的标签页)
 
 ## 功能
