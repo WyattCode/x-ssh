@@ -356,6 +356,12 @@ impl Sftp {
             // 否则"改名盖过去"会把链接本身换成一个普通文件。解析不了(新文件、悬空链接)就用原路径。
             let target = self.session.canonicalize(path).await.unwrap_or_else(|_| path.to_owned());
             let previous = self.session.metadata(target.clone()).await.ok();
+            // A directory target must never be renamed aside and replaced by a
+            // file: the backup cleanup would fail (EISDIR) and its contents
+            // would be stranded under a hidden .xssh-old-* name.
+            if previous.as_ref().is_some_and(|m| m.is_dir()) {
+                return Err(SshError::Sftp("target-not-a-regular-file".to_owned()));
+            }
             // 先开临时文件,**创建的那一刻就带上原来的权限位**:原来是等改名之后才补回去,
             // 整个上传期间 0600 的私钥 / 凭据文件的新内容是按服务端默认(通常 0644)躺在磁盘上的。
             //

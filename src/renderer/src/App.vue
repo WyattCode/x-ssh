@@ -387,34 +387,9 @@ onBeforeUnmount(() => stopCaptionDim?.())
 
 const booted = ref(false)
 onMounted(async () => {
-  // The preload already applied the launch-time zoom before the first paint;
-  // the stored value wins if it differs (a renderer reload after the user
-  // zoomed carries stale launch prefs).
-  const storedRaw = await window.api.settings.get<number>('zoom')
-  // Never saved: keep the default the preload applied (Number(null) would read as 0).
-  const storedZoom = storedRaw === undefined || storedRaw === null ? NaN : Number(storedRaw)
-  if (Number.isFinite(storedZoom)) zoom.restore(storedZoom)
-  await Promise.all([
-    store.loadHosts(),
-    store.loadSecretsStatus(),
-    store.loadSettings(),
-    store.loadSnippets(),
-    store.loadKnownHosts(),
-    store.loadSftpBookmarks(),
-    store.loadSftpRecent(),
-    store.loadSnapshots(),
-    store.loadLockStatus()
-  ])
-  await store.restoreSavedTabs()
-  // Tabs restored from last time: open on them rather than the host list.
-  if (store.tabs.length) store.setPage('terminal')
-  booted.value = true
-  store.initSftpProgress()
-  store.networkOnline = navigator.onLine
-  window.addEventListener('keydown', onGlobalKey)
-  window.addEventListener('wheel', onWheel, { passive: false, capture: true })
-  window.addEventListener('online', onNetworkOnline)
-  window.addEventListener('offline', onNetworkOffline)
+  // Subscribe to main→renderer events before the first await: booting awaits
+  // several IPC round-trips (and restoreSavedTabs starts connections), while
+  // did-finish-load may already deliver a launch target or session event.
   offEvent = window.api.ssh.onEvent((ev) => {
     // Non-fatal, session-scoped advisories (X11 refused / no local X server)
     // never touch the connection state machine — just tell the user once.
@@ -452,6 +427,34 @@ onMounted(async () => {
   })
   // Main updated a saved host on its own (the OS detected on connect).
   offHostsChanged = window.api.hosts.onChanged(() => void store.loadHosts())
+  // The preload already applied the launch-time zoom before the first paint;
+  // the stored value wins if it differs (a renderer reload after the user
+  // zoomed carries stale launch prefs).
+  const storedRaw = await window.api.settings.get<number>('zoom')
+  // Never saved: keep the default the preload applied (Number(null) would read as 0).
+  const storedZoom = storedRaw === undefined || storedRaw === null ? NaN : Number(storedRaw)
+  if (Number.isFinite(storedZoom)) zoom.restore(storedZoom)
+  await Promise.all([
+    store.loadHosts(),
+    store.loadSecretsStatus(),
+    store.loadSettings(),
+    store.loadSnippets(),
+    store.loadKnownHosts(),
+    store.loadSftpBookmarks(),
+    store.loadSftpRecent(),
+    store.loadSnapshots(),
+    store.loadLockStatus()
+  ])
+  await store.restoreSavedTabs()
+  // Tabs restored from last time: open on them rather than the host list.
+  if (store.tabs.length) store.setPage('terminal')
+  booted.value = true
+  store.initSftpProgress()
+  store.networkOnline = navigator.onLine
+  window.addEventListener('keydown', onGlobalKey)
+  window.addEventListener('wheel', onWheel, { passive: false, capture: true })
+  window.addEventListener('online', onNetworkOnline)
+  window.addEventListener('offline', onNetworkOffline)
   // Pull the deferred chunks in while the app is idle, so the first connection
   // never waits on them.
   const prefetch = (): void => {

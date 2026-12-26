@@ -719,13 +719,33 @@ export class SshManager {
   }
 
   private safeForwardOut(client: Client, host: string, port: number, target: string, targetPort: number, cb: (err: Error | undefined, channel: ClientChannel) => void): void {
-    try { client.forwardOut(host, port, target, targetPort, cb) }
-    catch (error) { cb(error as Error, undefined as unknown as ClientChannel) }
+    let called = false
+    const done = (err: Error | undefined, channel: ClientChannel): void => {
+      if (called) return
+      called = true
+      cb(err, channel)
+    }
+    try { client.forwardOut(host, port, target, targetPort, done) }
+    catch (error) {
+      // A throw from the callback itself must not be mistaken for a failed
+      // forwardOut and answered a second time.
+      if (called) throw error
+      done(error as Error, undefined as unknown as ClientChannel)
+    }
   }
 
   private safeForwardIn(client: Client, host: string, port: number, cb: (err?: Error) => void): void {
-    try { client.forwardIn(host, port, cb) }
-    catch (error) { cb(error as Error) }
+    let called = false
+    const done = (err?: Error): void => {
+      if (called) return
+      called = true
+      cb(err)
+    }
+    try { client.forwardIn(host, port, done) }
+    catch (error) {
+      if (called) throw error
+      done(error as Error)
+    }
   }
 
   /** Opens a single port forward per rule mode (local -L, remote -R, dynamic
@@ -788,16 +808,18 @@ export class SshManager {
 
   /** Opens port forwards per rule mode (used at connect time). Awaits each
    *  local/dynamic bind (and each remote forwardIn) so a busy port is dropped
-   *  instead of silently looking live. Returns the localPorts that failed. */
-  private async openForwards(session: Session, rules: HostForward[]): Promise<number[]> {
-    const failed: number[] = []
+   *  instead of silently looking live. Returns the rule keys (`mode:port`)
+   *  that failed. */
+  private async openForwards(session: Session, rules: HostForward[]): Promise<string[]> {
+    const failed: string[] = []
     const servers: Server[] = []
     for (const rule of rules) {
       if (this.sessions.get(session.id) !== session) break
       if (!rule.localPort) continue
       const mode = rule.mode ?? 'local'
+      const key = `${mode}:${rule.localPort}`
       if (mode === 'remote') {
-        if (!(await this.openRemoteForward(session, rule))) failed.push(rule.localPort)
+        if (!(await this.openRemoteForward(session, rule))) failed.push(key)
         else this.audit(session.id, 'forward', `open remote:${rule.localPort}`)
         continue
       }
@@ -806,7 +828,7 @@ export class SshManager {
       const bound = await Promise.all(created.map((s) => this.waitForListen(s)))
       if (this.sessions.get(session.id) !== session || bound.some((b) => !b)) {
         created.forEach((s) => s.close())
-        failed.push(rule.localPort)
+        failed.push(key)
       } else {
         servers.push(...created)
         this.audit(session.id, 'forward', `open ${mode}:${rule.localPort}`)
@@ -974,14 +996,22 @@ export class SshManager {
   /** Remote forward (-R): listen on the server; each inbound connection is
    *  piped to the local destination. ssh2 reports these via a single client
    *  'tcp connection' event, keyed by the remote listen port. */
-  private readonly pendingRemoteForwards = new WeakMap<Client, Set<number>>()
+  private readonly pendingRemoteForwards = new WeakMap<
+    Client,
+    Map<number, { sessionId: string; token: symbol; cancel: () => void }>
+  >()
 
   private openRemoteForward(session: Session, rule: HostForward): Promise<boolean> {
     const table = this.remoteForwardTable(session.client)
     let pending = this.pendingRemoteForwards.get(session.client)
-    if (!pending) { pending = new Set(); this.pendingRemoteForwards.set(session.client, pending) }
-    if (table.has(rule.localPort) || pending.has(rule.localPort)) return Promise.resolve(false)
-    pending.add(rule.localPort)
+    if (!pending) { pending = new Map(); this.pendingRemoteForwards.set(session.client, pending) }
+    const port = rule.localPort
+    if (table.has(port) || pending.has(port)) return Promise.resolve(false)
+    // A token identifies this attempt: a late forwardIn callback must never
+    // clear a newer attempt's reservation or stop its server listener.
+    const token = Symbol('remote-forward')
+    const entry = { sessionId: session.id, token, cancel: () => {} }
+    pending.set(port, entry)
     if (!session.remoteForwards) session.remoteForwards = new Map()
     const destHost = rule.remoteHost || '127.0.0.1'
     const destPort = rule.remotePort
@@ -1021,14 +1051,30 @@ export class SshManager {
     }
     return new Promise<boolean>((resolve) => {
       let settled = false
-      const timer = setTimeout(() => { settled = true; resolve(false) }, this.forwardOutTimeoutMs)
-      timer.unref?.()
-      this.safeForwardIn(session.client, '127.0.0.1', rule.localPort, (err) => {
-        pending!.delete(rule.localPort)
+      const finish = (value: boolean): void => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
-        if (settled || this.sessions.get(session.id) !== session) {
-          if (!err) this.unregisterRemoteForward(session.client, rule.localPort, handler)
-          resolve(false)
+        if (pending!.get(port)?.token === token) pending!.delete(port)
+        resolve(value)
+      }
+      const timer = setTimeout(() => finish(false), this.forwardOutTimeoutMs)
+      timer.unref?.()
+      entry.cancel = () => finish(false)
+      this.safeForwardIn(session.client, '127.0.0.1', port, (err) => {
+        const stillOurs = pending!.get(port)?.token === token
+        if (stillOurs) pending!.delete(port)
+        clearTimeout(timer)
+        if (settled || !stillOurs || this.sessions.get(session.id) !== session) {
+          // A callback arriving after a timeout/cancel still opened a
+          // server-side listener. Close it unless a live handler now owns the
+          // port: a merely pending retry may fail (or never answer) because
+          // this old listener is what holds the port, so skipping cleanup for
+          // it would leak the listener for the life of the client.
+          if (!err && !table.has(port)) {
+            this.unregisterRemoteForward(session.client, port, handler)
+          }
+          finish(false)
           return
         }
         settled = true
@@ -1132,6 +1178,18 @@ export class SshManager {
       this.unregisterRemoteForward(session.client, port, handler)
     })
     session.remoteForwards = undefined
+    // A forwardIn request still in flight belongs to this session; release its
+    // reservation so a later session on the same client is not blocked for the
+    // full negotiation timeout.
+    const pending = this.pendingRemoteForwards.get(session.client)
+    if (pending) {
+      for (const [port, entry] of pending) {
+        if (entry.sessionId === session.id) {
+          pending.delete(port)
+          entry.cancel()
+        }
+      }
+    }
     // Pipes already accepted by a forward keep their two sockets alive; closing
     // the listener alone leaves them running after the session is gone.
     session.forwardSockets?.forEach((s) => s.destroy())
@@ -1154,6 +1212,9 @@ export class SshManager {
     this.stopWatchSyncsForSession(sessionId)
     s.sftp?.end()
     s.sftp = undefined
+    for (const k of [...this.partialDownloads.keys()]) {
+      if (k.startsWith(`${sessionId}\u0000`)) this.partialDownloads.delete(k)
+    }
   }
 
   /** Live sessions still sharing an SSH client (optionally excluding one). */
@@ -1533,7 +1594,7 @@ export class SshManager {
 
       const connectTimer = setTimeout(() => {
         this.disconnect(id)
-        settle({ ok: false, error: 'connect-timeout' })
+        settle({ ok: false, error: 'connect-timeout', transient: true })
       }, params.readyTimeoutMs ?? 60_000)
       connectTimer.unref?.()
       this.emit({ sessionId: id, status: 'connecting' })
@@ -1572,6 +1633,9 @@ export class SshManager {
             // Shell establishment ends the connection watchdog; forwards have their own budgets.
             clearTimeout(connectTimer)
             session.stream = stream
+            // A shell stream can error (e.g. write after the channel closed);
+            // without a listener that becomes an uncaught exception in main.
+            stream.on('error', () => undefined)
 
             stream.on('data', (data: Buffer) => this.emitData(id, data.toString('utf8')))
             stream.stderr.on('data', (data: Buffer) => this.sendData(id, data.toString('utf8')))
@@ -1636,28 +1700,42 @@ export class SshManager {
             void (async () => {
               let forwardCode: string | undefined
               let forwardError: string | undefined
+              let failed: string[] = []
               if (session && params.portForwards?.length) {
-                const failed = await this.openForwards(session, params.portForwards)
+                failed = await this.openForwards(session, params.portForwards)
                 if (failed.length) {
                   forwardCode = 'forward:in-use'
-                  forwardError = failed.join(',')
+                  forwardError = failed.map((key) => key.slice(key.indexOf(':') + 1)).join(',')
                 }
               }
+              const failedSet = new Set(failed)
+              const openedForwards = (params.portForwards ?? [])
+                .filter((rule) => rule.localPort)
+                .map((rule) => `${rule.mode ?? 'local'}:${rule.localPort}`)
+                .filter((key) => !failedSet.has(key))
 
               if (!session || this.sessions.get(id) !== session) return settle({ ok: false, error: 'session-missing' })
               // Send the per-host startup command(s) after the shell is ready. An
               // optional delay lets a slow login shell/MOTD finish first (values
               // up to a few seconds are typical for `wait`-style startup hooks).
               if (params.onConnect) {
-                const sendStartup = (): boolean => stream.write(params.onConnect + '\n')
                 const delay = params.onConnectDelayMs ?? 0
-                if (delay > 0) setTimeout(() => void sendStartup(), delay)
-                else sendStartup()
+                const sendStartup = (): void => {
+                  // The shell may have exited while the delay was pending: a
+                  // write after end emits an 'error' on the stream (and used to
+                  // crash main). Only write to the session's own live stream.
+                  if (this.sessions.get(id)?.stream !== stream || stream.destroyed || !stream.writable || stream.writableEnded) return
+                  try { stream.write(params.onConnect + '\n') } catch { /* stream went away */ }
+                }
+                if (delay > 0) {
+                  const t = setTimeout(sendStartup, delay)
+                  t.unref?.()
+                } else sendStartup()
               }
 
               if (!session || this.sessions.get(id) !== session) return settle({ ok: false, error: 'session-missing' })
               this.emit({ sessionId: id, status: 'connected' })
-              settle({ ok: true, sessionId: id, code: forwardCode, error: forwardError })
+              settle({ ok: true, sessionId: id, code: forwardCode, error: forwardError, openedForwards })
             })().catch((error: Error) => { this.disconnect(id); settle({ ok: false, error: friendlyError(error.message) }) })
           }
           )
@@ -1737,7 +1815,7 @@ export class SshManager {
       }
       const connectTimer = setTimeout(() => {
         this.disconnect(id)
-        settle({ ok: false, error: 'connect-timeout' })
+        settle({ ok: false, error: 'connect-timeout', transient: true })
       }, params.readyTimeoutMs ?? 60_000)
       connectTimer.unref?.()
       this.emit({ sessionId: id, status: 'connecting' })
@@ -1764,6 +1842,7 @@ export class SshManager {
           // Shell establishment ends the connection watchdog; forwards have their own budgets.
             clearTimeout(connectTimer)
             session.stream = stream
+          stream.on('error', () => undefined)
           stream.on('data', (d: Buffer) => this.emitData(id, d.toString('utf8')))
           stream.stderr.on('data', (d: Buffer) => this.sendData(id, d.toString('utf8')))
           stream.on('close', () => {
@@ -1789,22 +1868,34 @@ export class SshManager {
           void (async () => {
             let forwardCode: string | undefined
             let forwardError: string | undefined
+            let failed: string[] = []
             if (session && params.portForwards?.length) {
-              const failed = await this.openForwards(session, params.portForwards)
+              failed = await this.openForwards(session, params.portForwards)
               if (failed.length) {
                 forwardCode = 'forward:in-use'
-                forwardError = failed.join(',')
+                forwardError = failed.map((key) => key.slice(key.indexOf(':') + 1)).join(',')
               }
             }
+            const failedSet = new Set(failed)
+            const openedForwards = (params.portForwards ?? [])
+              .filter((rule) => rule.localPort)
+              .map((rule) => `${rule.mode ?? 'local'}:${rule.localPort}`)
+              .filter((key) => !failedSet.has(key))
             if (!session || this.sessions.get(id) !== session) return settle({ ok: false, error: 'session-missing' })
             if (params.onConnect) {
               const delay = params.onConnectDelayMs ?? 0
-              if (delay > 0) setTimeout(() => stream.write(params.onConnect + '\n'), delay)
-              else stream.write(params.onConnect + '\n')
+              const sendStartup = (): void => {
+                if (this.sessions.get(id)?.stream !== stream || stream.destroyed || !stream.writable || stream.writableEnded) return
+                try { stream.write(params.onConnect + '\n') } catch { /* stream went away */ }
+              }
+              if (delay > 0) {
+                const t = setTimeout(sendStartup, delay)
+                t.unref?.()
+              } else sendStartup()
             }
             if (!session || this.sessions.get(id) !== session) return settle({ ok: false, error: 'session-missing' })
             this.emit({ sessionId: id, status: 'connected' })
-            settle({ ok: true, sessionId: id, code: forwardCode, error: forwardError })
+            settle({ ok: true, sessionId: id, code: forwardCode, error: forwardError, openedForwards })
           })().catch((error: Error) => { this.disconnect(id); settle({ ok: false, error: friendlyError(error.message) }) })
         }
       )
@@ -2587,7 +2678,20 @@ export class SshManager {
             if (settled) return
             onDelta((chunk as Buffer).length)
             if (!writable.write(chunk)) {
-              await new Promise<void>((r) => writable.once('drain', r))
+              // A destroyed/errored writable emits 'close'/'error', never
+              // 'drain': waiting only for drain leaked this coroutine forever.
+              await new Promise<void>((r) => {
+                const done = (): void => {
+                  writable.removeListener('drain', done)
+                  writable.removeListener('close', done)
+                  writable.removeListener('error', done)
+                  r()
+                }
+                writable.once('drain', done)
+                writable.once('close', done)
+                writable.once('error', done)
+              })
+              if (settled) return
             }
           }
           // The readable ended: signal EOF to the writable so it flushes and
@@ -2740,7 +2844,9 @@ export class SshManager {
           remoteInfo = await this.statFile(sftp, item.remote)
           const localSize = await stat(this.longPath(stagedLocal)).then(s => s.size).catch(() => 0)
           if (remoteInfo && priorPartial && priorPartial.localSize === localSize && priorPartial.remoteSize === remoteInfo.size && priorPartial.remoteMtimeMs === remoteInfo.mtimeMs) offset = localSize
-          else await unlink(this.longPath(stagedLocal)).catch(() => undefined)
+          // offset 0 (including a zero-byte partial) must clear the staged file:
+          // creating it below with flags 'wx' would fail with EEXIST forever.
+          if (offset === 0) await unlink(this.longPath(stagedLocal)).catch(() => undefined)
           read = offset ? sftp.createReadStream(item.remote, { start: offset }) : sftp.createReadStream(item.remote)
           read.on('error', () => undefined)
           write = createWriteStream(this.longPath(stagedLocal), offset ? { flags: 'a' } : { flags: 'wx' })
@@ -2787,6 +2893,13 @@ export class SshManager {
                 remoteSize: remoteInfo.size,
                 remoteMtimeMs: remoteInfo.mtimeMs
               })
+              // Bound the map: interrupted downloads of closed sessions are
+              // cleared above, but a long-lived session could still grow it.
+              while (this.partialDownloads.size > 500) {
+                const oldest = this.partialDownloads.keys().next().value
+                if (oldest === undefined) break
+                this.partialDownloads.delete(oldest)
+              }
             }
           }
           if (!remoteInfo && ownsLocalStage) await unlink(this.longPath(stagedLocal)).catch(() => undefined)
@@ -3658,9 +3771,23 @@ export class SshManager {
     if (st.size > maxBytes) {
       throw new Error('preview-too-large')
     }
-    const buf = await new Promise<Buffer>((res, rej) =>
-      sftp.readFile(path, (e, d) => (e ? rej(e) : res(d as never)))
-    )
+    // Never trust stat alone: a malicious server can report a small size and
+    // then stream far more. Count the actual bytes and abort at the cap.
+    const buf = await new Promise<Buffer>((res, rej) => {
+      const stream = sftp.createReadStream(path)
+      const chunks: Buffer[] = []
+      let size = 0
+      stream.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > maxBytes) {
+          stream.destroy(new Error('preview-too-large'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      stream.on('error', rej)
+      stream.on('end', () => res(Buffer.concat(chunks)))
+    })
     return buf.toString('base64')
   }
 
@@ -3702,10 +3829,19 @@ export class SshManager {
       timer.unref?.()
       session.client.exec(command, (err, ch) => {
         if (err) return finish(() => reject(err))
+        if (settled) {
+          // Timed out before the server answered: close the late channel.
+          try { ch.close() } catch { /* already gone */ }
+          return
+        }
         channel = ch
         let out = ''
-        ch.on('data', (d: Buffer) => (out += d.toString('utf8')))
-        ch.stderr.on('data', (d: Buffer) => (out += d.toString('utf8')))
+        const append = (d: Buffer): void => {
+          if (settled || out.length >= 65536) return
+          out += d.toString('utf8').slice(0, 65536 - out.length)
+        }
+        ch.on('data', append)
+        ch.stderr.on('data', append)
         ch.on('close', (code: number) => finish(() => resolve({ code, out })))
         ch.on('error', (e: Error) => finish(() => reject(e)))
       })
@@ -3752,6 +3888,7 @@ export class SshManager {
       // `files-failed:N` to the user's language (transferFormat), whereas a
       // Chinese literal would leak through untranslated on an English UI.
       if (dl.failures) return { ok: false, error: `files-failed:${dl.failures}` }
+      if (dl.walkError) return { ok: false, error: dl.walkError }
       if (!dl.files) return { ok: false, error: 'pack-empty' }
       return { ok: true, localPath: outPath }
     } catch (e) {

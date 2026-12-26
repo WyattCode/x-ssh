@@ -130,9 +130,17 @@ async function remove(row: ForwardRow): Promise<void> {
   if (!(await confirm(t('fwp.removeConfirm', { rule: label }), { danger: true, confirmText: t('fw.remove') }))) return
   removing.value = true
   try {
-    // Stop it now if it's running on the session this group belongs to.
-    if (row.running && g.pane) {
-      const r = await store.removeForwardFrom(g.pane, f.mode, f.localPort)
+    // Saved rules run on every connected pane of the host; a temporary rule
+    // may have been cloned into several panes, so remove it from every pane
+    // that still carries it.
+    const targets = row.saved
+      ? (g.panes ?? (g.pane ? [g.pane] : []))
+      : (row.panes ?? (row.pane ? [row.pane] : []))
+    // Remove even when `running` is false: a failed bind still leaves a
+    // temporary rule in pane.params.portForwards (or a stale failed marker).
+    for (const pane of targets) {
+      if (!pane?.sshSessionId) continue
+      const r = await store.removeForwardFrom(pane, f.mode, f.localPort)
       if (!r.ok) {
         toast(mainErrorOr(r.error, 'fw.removeFail', t), 'error')
         return

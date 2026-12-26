@@ -40,8 +40,10 @@ Basic SKU 资格、身份验证实际耗时。preview 期这几项变动频繁�
 ## 落地时要动的三处（证书到位后我再改，现在只列位置）
 
 1. `package.json` → `build.win`：加签名相关配置（证书来源、时间戳服务）。
-   注意现有配置已经是 `"win": { "icon": "build/icon.ico", "target": "nsis" }`，
-   `nsis.oneClick=false` / `allowToChangeInstallationDirectory=true` 保持不动。
+   现有配置是 `"win": { "icon": "build/icon.ico", "target": "nsis", "verifyUpdateCodeSignature": false }`，
+   `nsis.oneClick=true` / `allowToChangeInstallationDirectory=false` 必须保持不动
+   （electron-updater 退出时静默安装依赖 one-click 模板；未签名前 `verifyUpdateCodeSignature`
+   也必须保持 `false`，拿到证书后再按需打开）。
 2. `.github/workflows/ci.yml` 的 `release` job：注入凭据 secret（仓库 Settings → Secrets）。
    该 job 目前只有 `permissions: contents: write` 和 `GH_TOKEN`，签名要额外凭据。
    顺手一处：那里的注释写着"The app is not code-signed, so SmartScreen may warn"，
@@ -52,8 +54,8 @@ Basic SKU 资格、身份验证实际耗时。preview 期这几项变动频繁�
 
 ```powershell
 # 1) 签名有效且指向受信任的证书链
-Get-AuthenticodeSignature ".\X-SSH Setup 0.6.1.exe" | Format-List Status, SignerCertificate
-signtool verify /pa /v ".\X-SSH Setup 0.6.1.exe"
+Get-AuthenticodeSignature ".\X-SSH-Setup-<version>.exe" | Format-List Status, SignerCertificate
+signtool verify /pa /v ".\X-SSH-Setup-<version>.exe"
 # 2) 时间戳存在（否则证书过期后签名就失效）
 #    上面 signtool 输出里应能看到 timestamp
 # 3) 在一台干净 Windows（新装、无历史信誉）上双击：不再出现蓝底 SmartScreen

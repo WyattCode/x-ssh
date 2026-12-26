@@ -135,8 +135,10 @@ export function registerUserVerifyIpc(opts: {
       sessionUnlocked: uv.isSessionUnlocked()
     }
   }
-  // Read-only: no side effect, so no sender check needed.
-  ipcMain.handle(IPC.userVerifyStatus, () => status())
+  ipcMain.handle(IPC.userVerifyStatus, (e) => {
+    if (!guard(e)) return { supported: false, enabled: false, available: 'unsupported' as const, sessionUnlocked: false }
+    return status()
+  })
   ipcMain.handle(IPC.userVerifySetEnabled, async (e, on: unknown) => {
     if (!guard(e)) return status()
     await uv.setEnabled(on === true)

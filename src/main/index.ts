@@ -3,7 +3,8 @@ import { rendererConnLogPush } from './connLogIpc'
 import { renameNoReplace } from './localRename'
 import { LocalAccess } from './localAccess'
 import { app, shell, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, screen, Menu, Notification, Tray, globalShortcut, powerMonitor, clipboard, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
-import { join, dirname, basename, isAbsolute, sep } from 'node:path'
+import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { tmpdir, homedir } from 'node:os'
 import { mkdtemp, rm, readFile, stat, readdir, mkdir, unlink, rename, writeFile, access, cp } from 'node:fs/promises'
@@ -120,8 +121,11 @@ function isTrustedIpcSender(e: IpcMainInvokeEvent | IpcMainEvent): boolean {
   const w = mainWindow
   if (!w || w.isDestroyed()) return false
   // The comparison itself is pure and unit-tested (ipcGuard.test.ts): identity,
-  // not URL, so a same-origin iframe cannot get through.
-  return isTrustedFrame(e.senderFrame, w.webContents.mainFrame)
+  // not URL, so a same-origin iframe cannot get through. The URL check is a
+  // second line of defence: a main frame navigated elsewhere must not keep the
+  // preload API just because it is still the same frame object.
+  const frame = e.senderFrame
+  return !!frame && isTrustedFrame(frame, w.webContents.mainFrame) && isAppUrl(frame.url)
 }
 
 /** Registers an invoke handler behind the sender check. `any` keeps the dozens
@@ -146,11 +150,63 @@ function on(channel: string, fn: (...args: any[]) => void): void {
 /** The only URLs the window may navigate to: the dev server, or our own bundle. */
 function isAppUrl(url: string): boolean {
   const dev = process.env['ELECTRON_RENDERER_URL']
-  if (dev) return url.startsWith(dev)
-  return url.startsWith('file://') && url.includes('/out/renderer/')
+  try {
+    const parsed = new URL(url)
+    if (dev) return parsed.origin === new URL(dev).origin
+    if (parsed.protocol !== 'file:') return false
+    return resolve(fileURLToPath(parsed)) === resolve(join(__dirname, '../renderer/index.html'))
+  } catch {
+    return false
+  }
 }
 /** Cached copy of the `minimizeToTray` setting, kept in sync by the setter. */
 let minimizeToTray = false
+
+/** Programs the user picked through the native executable dialog. Seeded once
+ *  from the persisted settings (values chosen through the dialog in an earlier
+ *  run) and extended only by pickExecutable. */
+let executableGrants: Promise<Set<string>> | null = null
+async function ensureExecutableGrants(): Promise<Set<string>> {
+  if (!executableGrants) {
+    executableGrants = (async () => {
+      const grants = new Set<string>()
+      const editor = await settings.get<string>('externalEditor')
+      if (typeof editor === 'string' && editor) grants.add(resolve(editor))
+      const openers = await settings.get<Record<string, string>>('fileOpeners')
+      if (openers && typeof openers === 'object') {
+        for (const program of Object.values(openers)) {
+          if (typeof program === 'string' && program) grants.add(resolve(program))
+        }
+      }
+      return grants
+    })().catch((error) => {
+      // A transient settings read failure must not cache the rejection.
+      executableGrants = null
+      throw error
+    })
+  }
+  return executableGrants
+}
+
+/** Extensions the OS would execute/open as a program rather than display. */
+const DANGEROUS_OPEN_EXT =
+  /\.(exe|com|bat|cmd|ps1|psm1|psd1|psc1|ps1xml|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|pif|lnk|reg|hta|jar|app|command|sh|bash|zsh|desktop|run|bin|dll|dylib|so|py|pyw|scf|cpl|msc|pl|rb|lua|terminal|workflow|scpt|applescript|action|inetloc|appref-ms|xbap)$/i
+/** True for a name whose effective extension is dangerous. Windows strips
+ *  trailing dots/spaces when resolving a path, so `evil.exe.` still launches. */
+function isDangerousOpenName(name: string): boolean {
+  // On Windows a colon selects an alternate data stream (`evil.exe::$DATA`);
+  // the OS resolves the base file, so the extension check alone would miss it.
+  if (process.platform === 'win32' && name.includes(':')) return true
+  return DANGEROUS_OPEN_EXT.test(name.replace(/[. ]+$/, ''))
+}
+/** Programs that run their file argument as code (or hand it to the OS
+ *  default handler). They must never be accepted as an editor/opener even if
+ *  picked through the native dialog: a remote `.sh`/`.exe` would then execute. */
+const UNSAFE_PROGRAM =
+  /^(cmd|powershell|pwsh|wscript|cscript|mshta|bash|sh|zsh|fish|csh|ksh|regsvr32|rundll32|explorer|open|xdg-open|python|python3|node|nodejs|perl|ruby|php|lua|osascript)(\.exe)?$/i
+function isUnsafeProgram(program: string): boolean {
+  return UNSAFE_PROGRAM.test(basename(program))
+}
 /** The OS's preferred locales, most preferred first, for the "follow system" language. */
 function systemLocales(): string[] {
   let preferred: string[] = []
@@ -1313,6 +1369,14 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
 
   win.on('closed', () => {
     localAccess.clear()
+    // The tray menu closes over this window; after it is destroyed the tray
+    // must go too (recreated with the next window) or its clicks throw.
+    if (tray) {
+      tray.destroy()
+      tray = null
+    }
+    const closedManager = sshManager
+    const closedSender = targetSender
     // Persist session output so history search still finds it after a restart.
     //
     // Bounded by BYTES, not by entry count. A scrollback buffer for a busy
@@ -1322,7 +1386,7 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
     // temp file — on EVERY settings write. At that size a single edit to a
     // 4.9 KB hosts.json could fail on a Windows rename, which surfaced as
     // "保存失败" in the host editor even though the host itself saved.
-    const live = sshManager?.historyList() ?? []
+    const live = closedManager?.historyList() ?? []
     if (live.length) {
       void settings
         .get<{ label: string; text: string }[]>('sessionHistory')
@@ -1338,10 +1402,12 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
     editCleanups.clear()
     activeEdits.clear()
     const closeSessions = (): void => {
-      sshManager?.disposeAll()
-      sshManager = null
-      targetSender = null
-      mainWindow = null
+      closedManager?.disposeAll()
+      // Only clear globals that still belong to this window: a new window can
+      // be created while the 10s external-edit flush is still pending.
+      if (sshManager === closedManager) sshManager = null
+      if (targetSender === closedSender) targetSender = null
+      if (mainWindow === win) mainWindow = null
     }
     if (!stops.length) return closeSessions()
     // An open external edit may hold bytes the server has not seen. Give each
@@ -1682,7 +1748,7 @@ function registerIpc(): void {
   // the original caller-supplied path.
   async function chooseLocalDirectory(defaultPath?: string): Promise<string | undefined> {
     const res = await dialog.showOpenDialog({ defaultPath, properties: ['openDirectory', 'createDirectory'] })
-    if (res.canceled || !res.filePaths[0]) return undefined
+    if (res.canceled || !res.filePaths[0]) return
     await localAccess.grantDirectory(res.filePaths[0])
     return res.filePaths[0]
   }
@@ -2218,7 +2284,11 @@ function registerIpc(): void {
   handle(
     IPC.sftpDownload,
     async (_e, sessionId: string, remotePath: string, name: string, concurrency?: number) => {
-      const res = await dialog.showSaveDialog({ defaultPath: name })
+      // The renderer supplies only a file name: an absolute/relative path here
+      // would let a compromised renderer pre-target any local file in the
+      // save dialog. Keep one plain segment (or no default name at all).
+      const safeName = typeof name === 'string' && name && name !== '.' && name !== '..' && basename(name) === name ? name : undefined
+      const res = await dialog.showSaveDialog(safeName ? { defaultPath: safeName } : {})
       if (res.canceled || !res.filePath) return { ok: false, canceled: true }
       try {
         await localAccess.grantOutputFile(res.filePath)
@@ -2481,6 +2551,9 @@ function registerIpc(): void {
         properties: ['openDirectory']
       })
       if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
+      // The chosen directory is a user grant like any other: downloadJob's
+      // assertLocal would otherwise reject every file with local-path-denied.
+      await localAccess.grantDirectory(res.filePaths[0])
       return sshManager.packAndDownload(sessionId, items, res.filePaths[0], archiveName)
     }
   )
@@ -2645,6 +2718,15 @@ function registerIpc(): void {
         if (editor && (!isAbsolute(editor) || !existsSync(editor))) {
           return { ok: false, error: 'editor-missing' }
         }
+        if (editor && isUnsafeProgram(editor)) {
+          return { ok: false, error: 'program-not-allowed' }
+        }
+        if (editor && !(await ensureExecutableGrants()).has(resolve(editor))) {
+          return { ok: false, error: 'program-not-allowed' }
+        }
+        if (!editor && isDangerousOpenName(name)) {
+          return { ok: false, error: 'program-not-allowed' }
+        }
         const dir = await mkdtemp(join(tmpdir(), 'xssh-edit-'))
         const local = join(dir, name)
         await requireSshManager().downloadTree(sessionId, remotePath, dir, name, false)
@@ -2759,19 +2841,17 @@ function registerIpc(): void {
       // otherwise this channel is a way to run any binary on the machine.
       // Checked before the download so a refusal costs nothing.
       if (program) {
-        // The allow-list itself lives in settings, which the renderer can write,
-        // so the check alone proves nothing. Refuse the obvious launchers: a
-        // script host would turn any downloaded file into code execution.
-        const base = basename(program).toLowerCase()
-        const SCRIPT_HOST =
-          /^(cmd|powershell|pwsh|wscript|cscript|mshta|bash|sh|zsh|fish|csh|ksh|regsvr32|rundll32)(\.exe)?$/
-        if (SCRIPT_HOST.test(base) || !isAbsolute(program) || !existsSync(program)) {
+        // The allow-list lives in main (native picker grants), not in settings:
+        // a compromised renderer can write settings, but not add a grant.
+        // Refuse script hosts/launchers: they would run the downloaded file.
+        if (isUnsafeProgram(program) || !isAbsolute(program) || !existsSync(program)) {
           return { ok: false, error: 'program-not-allowed' }
         }
-        const editor = (await settings.get<string>('externalEditor')) || ''
-        const openers = (await settings.get<Record<string, string>>('fileOpeners')) || {}
-        const allowed = new Set([editor, ...Object.values(openers)].filter(Boolean))
-        if (!allowed.has(program)) return { ok: false, error: 'program-not-allowed' }
+        if (!(await ensureExecutableGrants()).has(resolve(program))) {
+          return { ok: false, error: 'program-not-allowed' }
+        }
+      } else if (isDangerousOpenName(name)) {
+        return { ok: false, error: 'program-not-allowed' }
       }
       const dir = await mkdtemp(join(tmpdir(), 'xssh-open-'))
       const local = join(dir, name)
@@ -2811,6 +2891,30 @@ function registerIpc(): void {
     // could overwrite any of them by key name.
     if (!isRendererSettableKey(key)) {
       return { ok: false, error: `refusing to write settings key: ${String(key)}` }
+    }
+    if (key === 'externalEditor') {
+      if (
+        typeof value !== 'string' ||
+        (value !== '' && (isUnsafeProgram(value) || !(await ensureExecutableGrants()).has(resolve(value))))
+      ) {
+        return { ok: false, error: 'program-not-allowed' }
+      }
+    }
+    if (key === 'fileOpeners') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return { ok: false, error: 'program-not-allowed' }
+      }
+      const grants = await ensureExecutableGrants()
+      for (const [ext, program] of Object.entries(value as Record<string, unknown>)) {
+        if (
+          !/^[A-Za-z0-9._+-]{1,32}$/.test(ext) ||
+          typeof program !== 'string' ||
+          isUnsafeProgram(program) ||
+          !grants.has(resolve(program))
+        ) {
+          return { ok: false, error: 'program-not-allowed' }
+        }
+      }
     }
     if (key === 'minimizeToTray') minimizeToTray = Boolean(value)
     try {
@@ -2909,7 +3013,12 @@ function registerIpc(): void {
           ? [{ name: await dl('filterExecutable'), extensions: ['exe', 'cmd', 'bat'] }]
           : []
     })
-    return res.canceled ? undefined : res.filePaths[0]
+    if (res.canceled || !res.filePaths[0]) return
+    // Only a program the user picked through the native dialog may ever be
+    // launched by the editor/open-with channels. The renderer can read the
+    // setting but cannot invent a new executable path.
+    (await ensureExecutableGrants()).add(resolve(res.filePaths[0]))
+    return res.filePaths[0]
   })
   handle(IPC.pickDirectory, async () => {
     const res = await dialog.showOpenDialog({

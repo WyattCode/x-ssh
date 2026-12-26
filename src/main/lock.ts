@@ -1,4 +1,4 @@
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import type { SettingsStore } from './settings'
 
 /**
@@ -26,7 +26,16 @@ export class MasterLock {
   private salt = ''
   private hash: string | null = null
   private unlocked = true
-  private verifying = false
+  /** In-flight scrypt verification, keyed by a digest of the passphrase so a
+   *  double-submit of the same passphrase shares one result instead of the
+   *  second call being reported as a wrong password. */
+  private verifyInFlight?: { key: string; promise: Promise<boolean> }
+  private settingPassphrase = false
+  private setPassphrasePending = false
+  /** Serializes persisted-lock mutations (setPassphrase/forget) so they cannot
+   *  interleave their verify + settings.set pairs and diverge memory/disk. */
+  private stateWriteBusy = false
+  private stateWriteQueue: Array<() => void> = []
   private lockEpoch = 0
   private failures = 0
   private nextAttempt = 0
@@ -65,18 +74,70 @@ export class MasterLock {
     }))
   }
 
-  private async verify(passphrase: string): Promise<boolean> {
-    if (!this.hash || this.verifying || Date.now() < this.nextAttempt) return false
-    this.verifying = true
-    const hash = this.hash, salt = this.salt, epoch = this.lockEpoch
+  private runStateWrite<T>(op: () => Promise<T>): Promise<T> {
+    this.stateWriteBusy = true
+    let result: Promise<T>
     try {
+      result = Promise.resolve(op())
+    } catch (error) {
+      result = Promise.reject(error)
+    }
+    const finish = (): void => {
+      const next = this.stateWriteQueue.shift()
+      if (next) {
+        next()
+        return
+      }
+      this.stateWriteBusy = false
+    }
+    void result.then(finish, finish)
+    return result
+  }
+
+  private enqueueStateWrite<T>(op: () => Promise<T>): Promise<T> {
+    if (!this.stateWriteBusy) return this.runStateWrite(op)
+    return new Promise<T>((resolve, reject) => {
+      this.stateWriteQueue.push(() => {
+        this.runStateWrite(op).then(resolve, reject)
+      })
+    })
+  }
+
+  private async verify(passphrase: string): Promise<boolean> {
+    if (!this.hash || this.settingPassphrase || Date.now() < this.nextAttempt) return false
+    const key = createHash('sha256').update(passphrase).digest('hex')
+    while (this.verifyInFlight) {
+      if (this.verifyInFlight.key === key) return this.verifyInFlight.promise
+      // Different passphrase: wait for the active derivation to settle, then
+      // re-check the throttle/state (and any newly started verification)
+      // before running our own.
+      await this.verifyInFlight.promise.catch(() => false)
+      if (!this.hash || this.settingPassphrase || Date.now() < this.nextAttempt) return false
+    }
+    if (!this.hash || this.settingPassphrase || Date.now() < this.nextAttempt) return false
+    const hash = this.hash, salt = this.salt, epoch = this.lockEpoch
+    const promise = (async () => {
       const candidate = Buffer.from(await this.derive(passphrase, salt), 'hex')
       const stored = Buffer.from(hash, 'hex')
-      const valid = this.lockEpoch === epoch && this.hash === hash && candidate.length === stored.length && timingSafeEqual(candidate, stored)
-      if (valid) { this.failures = 0; this.nextAttempt = 0 }
-      else { this.nextAttempt = Date.now() + Math.min(30_000, 500 * 2 ** Math.min(this.failures++, 6)) }
+      const unchanged = this.lockEpoch === epoch && this.hash === hash
+      const valid = unchanged && candidate.length === stored.length && timingSafeEqual(candidate, stored)
+      if (valid) {
+        this.failures = 0
+        this.nextAttempt = 0
+        this.unlocked = true
+      } else if (unchanged) {
+        this.nextAttempt = Date.now() + Math.min(30_000, 500 * 2 ** Math.min(this.failures++, 6))
+      }
+      // A lock()/passphrase change during the derivation is not a wrong
+      // password: return false without counting a failure or throttling.
       return valid
-    } finally { this.verifying = false }
+    })()
+    this.verifyInFlight = { key, promise }
+    try {
+      return await promise
+    } finally {
+      if (this.verifyInFlight?.promise === promise) this.verifyInFlight = undefined
+    }
   }
 
   /** Enables (or changes) the master passphrase. The caller just succeeded in
@@ -88,19 +149,28 @@ export class MasterLock {
   async setPassphrase(passphrase: string): Promise<void> {
     if (!passphrase) throw new Error('passphrase-empty')
     if (this.enabled && !this.unlocked) throw new Error('app-locked')
-    if (this.verifying) throw new Error('app-locked')
-    this.verifying = true
+    if (this.settingPassphrase || this.setPassphrasePending) throw new Error('app-locked')
+    this.setPassphrasePending = true
+    // Capture the lock epoch at request time: a lock() while the queued
+    // operation waits or derives must leave the new passphrase locked.
     const epoch = this.lockEpoch
-    try {
-      const salt = randomBytes(16).toString('hex')
-      const hash = await this.derive(passphrase, salt)
-      await this.settings.set(KEY, { salt, hash })
-      this.salt = salt
-      this.hash = hash
-      this.unlocked = this.lockEpoch === epoch
-      this.failures = 0
-      this.nextAttempt = 0
-    } finally { this.verifying = false }
+    return this.enqueueStateWrite(async () => {
+      this.setPassphrasePending = false
+      this.settingPassphrase = true
+      try {
+        while (this.verifyInFlight) {
+          await this.verifyInFlight.promise.catch(() => false)
+        }
+        const salt = randomBytes(16).toString('hex')
+        const hash = await this.derive(passphrase, salt)
+        await this.settings.set(KEY, { salt, hash })
+        this.salt = salt
+        this.hash = hash
+        this.unlocked = this.lockEpoch === epoch
+        this.failures = 0
+        this.nextAttempt = 0
+      } finally { this.settingPassphrase = false }
+    })
   }
 
   /** Verifies the current passphrase, then removes the lock record. */
@@ -110,7 +180,15 @@ export class MasterLock {
 
   /** Attempts to unlock with the passphrase. Returns true on success. */
   async unlock(passphrase: string): Promise<boolean> {
+    const epoch = this.lockEpoch
     if (!(await this.verify(passphrase))) return false
+    // A lock() while the derivation was finishing (or while this call waited
+    // on another in-flight derivation) supersedes this attempt. verify() may
+    // have flipped `unlocked` when it completed after that lock, so restore it.
+    if (this.lockEpoch !== epoch) {
+      this.unlocked = false
+      return false
+    }
     this.unlocked = true
     return true
   }
@@ -132,11 +210,18 @@ export class MasterLock {
 
   /** Drop the lock record after checking the passphrase. */
   private async forget(passphrase: string): Promise<boolean> {
-    if (!(await this.verify(passphrase))) return false
-    this.hash = null
-    this.salt = ''
-    this.unlocked = true
-    await this.settings.set(KEY, undefined)
-    return true
+    return this.enqueueStateWrite(async () => {
+      const epoch = this.lockEpoch
+      if (!(await this.verify(passphrase))) return false
+      if (this.lockEpoch !== epoch) {
+        this.unlocked = false
+        return false
+      }
+      this.hash = null
+      this.salt = ''
+      this.unlocked = true
+      await this.settings.set(KEY, undefined)
+      return true
+    })
   }
 }

@@ -269,8 +269,9 @@ export class KeyManager {
       }
     }
     await Promise.all([worker(), worker()])
-    // Newest first when types/names are identical; keep insertion order stable.
-    return out.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0))
+    // Newest first; equal mtimes (coarse filesystem timestamps, rapid imports)
+    // fall back to id so the parallel workers cannot shuffle the list.
+    return out.sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || a.id.localeCompare(b.id))
   }
 
   private async describe(p: string, id: string, label?: string): Promise<ManagedKey> {
@@ -493,15 +494,48 @@ export class KeyManager {
     if (this.labelsLoadFailed) throw new Error('labels-corrupt')
     const id = `${sanitizeKeyName(basename(srcPath))}-${randomUUID().slice(0, 8)}`
     const priv = join(dir, id)
+    // Cap before reading: a multi-GB file (or a FIFO) must not be pulled into
+    // main memory just to be rejected as not-a-key.
+    const srcInfo = await stat(srcPath)
+    if (!srcInfo.isFile() || srcInfo.size > 1024 * 1024) throw new Error('invalid-key')
     const buf = await readFile(srcPath)
     await writeFile(priv, buf, { mode: 0o600 })
     const pubSrc = `${srcPath}.pub`
+    let pubText: string | undefined
     try {
-      const pubText = await readFile(pubSrc, 'utf8')
-      await writeFile(`${priv}.pub`, validatePublicKey(pubText) + '\n', { mode: 0o644 })
+      pubText = await readFile(pubSrc, 'utf8')
     } catch (error) {
+      // A missing companion .pub is allowed (publicKey() can derive it for an
+      // unprotected key). Other read errors are real failures, not silently
+      // imported keys with no public half.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        await rm(priv, { force: true })
+        await rm(priv, { force: true }).catch(() => {})
+        throw error
+      }
+    }
+    if (pubText !== undefined) {
+      let pubLine: string | undefined
+      try {
+        pubLine = validatePublicKey(pubText)
+      } catch {
+        // Malformed companion .pub: derive the public half from the private
+        // key when it is unprotected. A passphrase-protected key cannot be
+        // derived here, so fail loudly instead of keeping a key whose public
+        // half (publish/revoke) is permanently unavailable.
+        try {
+          const { stdout } = await this.sshKeygen(['-y', '-P', '', '-f', priv])
+          pubLine = validatePublicKey(stdout)
+        } catch {
+          await rm(priv, { force: true }).catch(() => {})
+          await rm(`${priv}.pub`, { force: true }).catch(() => {})
+          throw new Error('invalid-key')
+        }
+      }
+      try {
+        await writeFile(`${priv}.pub`, pubLine + '\n', { mode: 0o644 })
+      } catch (error) {
+        await rm(priv, { force: true }).catch(() => {})
+        await rm(`${priv}.pub`, { force: true }).catch(() => {})
         throw error
       }
     }
@@ -529,14 +563,15 @@ export class KeyManager {
    *  derived from an unprotected private key). Used by "publish key to hosts". */
   async publicKey(id: string): Promise<string> {
     await this.ensureDir()
-    // Stable marker: main turns this into KeyErrorCode 'bad-id'.
-    if (basename(id) !== id) throw new Error('bad-id')
+    // Stable marker: main turns this into KeyErrorCode 'bad-id'. Reject hidden
+    // sidecar names ('.labels.json'), dot segments and path separators too.
+    if (!id || basename(id) !== id || id.startsWith('.') || id.includes('\\')) throw new Error('bad-id')
     const priv = join(this.keysDir, id)
     try {
       return validatePublicKey(await readFile(`${priv}.pub`, 'utf8'))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      // No .pub alongside — derive it, which only works for passphrase-free keys.
+    } catch {
+      // Missing or malformed .pub alongside — derive it, which only works for
+      // passphrase-free keys.
       const { stdout } = await this.sshKeygen(['-y', '-P', '', '-f', priv])
       return validatePublicKey(stdout)
     }
@@ -545,8 +580,9 @@ export class KeyManager {
   async remove(id: string): Promise<void> {
     await this.ensureDir()
     // Only ever operate inside the key dir: refuse path traversal in the id,
-    // since it arrives over IPC from the renderer.
-    if (basename(id) !== id) throw new Error('bad-id')
+    // since it arrives over IPC from the renderer. Hidden sidecars and dot
+    // segments are not keys either.
+    if (!id || basename(id) !== id || id.startsWith('.') || id.includes('\\')) throw new Error('bad-id')
     const priv = join(this.keysDir, id)
     await rm(priv, { force: true })
     await rm(`${priv}.pub`, { force: true })

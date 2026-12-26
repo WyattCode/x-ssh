@@ -717,7 +717,7 @@ private fun treeName(resolver: ContentResolver, tree: Uri): String? = runCatchin
  */
 fun walkLocalTree(resolver: ContentResolver, tree: Uri): Pair<List<String>, List<UploadItem>> {
     val rootId = DocumentsContract.getTreeDocumentId(tree)
-    val rootName = treeName(resolver, tree)?.replace('/', '_') ?: "folder"
+    val rootName = treeName(resolver, tree)?.let { localSafe(it) } ?: "folder"
     val dirs = mutableListOf(rootName)
     val files = mutableListOf<UploadItem>()
     fun walk(docId: String, rel: String) {
@@ -731,7 +731,7 @@ fun walkLocalTree(resolver: ContentResolver, tree: Uri): Pair<List<String>, List
         val found = mutableListOf<Triple<String, String, Pair<Boolean, Long>>>()
         resolver.query(children, columns, null, null, null)?.use { c ->
             while (c.moveToNext()) {
-                val name = c.getString(1).replace('/', '_')
+                val name = localSafe(c.getString(1))
                 val dir = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
                 found += Triple(c.getString(0), name, dir to (if (c.isNull(3)) -1L else c.getLong(3)))
             }
@@ -824,6 +824,6 @@ fun describe(resolver: ContentResolver, uri: Uri): UploadItem {
         }
     }
     val fallback = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file"
-    // 名字里带 `/` 会被远端当成目录,换掉。
-    return UploadItem(uri, (name ?: fallback).replace('/', '_'), size)
+    // 名字里带 `/`、`\`、`.`/`..` 会被远端当成目录或跳出去,统一清掉。
+    return UploadItem(uri, localSafe(name ?: fallback), size)
 }

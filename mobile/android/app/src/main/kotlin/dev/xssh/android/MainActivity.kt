@@ -86,13 +86,15 @@ class MainActivity : ComponentActivity() {
         AppLanguages.appContext = applicationContext
         // 应用内更新:启动时按设置静默检查一次(24 小时最多一次,失败不打扰)。
         AppUpdater.init(applicationContext)
+        val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         // 调试录制只在可调试的包里可用(还要有 files/record 标记文件才真的录)。
-        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+        if (debuggable) {
             DebugRecorder.dir = filesDir
         }
         // 开发用:adb start 带 --es devAutoConnect <地址> [--es devUser u] [--es devPassword p]
-        // 可直接进入终端联调/自动化;正式版本不带这些 extra 时行为不变。
-        val dev = intent?.getStringExtra("devAutoConnect")?.takeIf { it.isNotBlank() }?.let { address ->
+        // 可直接进入终端联调/自动化。仅在可调试包生效:MainActivity 是 exported 的,
+        // 正式包里开着这个入口等于任何已安装应用都能强制本应用拨号到任意主机。
+        val dev = if (!debuggable) null else intent?.getStringExtra("devAutoConnect")?.takeIf { it.isNotBlank() }?.let { address ->
             // 端口用 --ei devPort 或 --es devPort;私钥用 --es devKeyPath 指向 App 私有目录里的文件。
             val port = intent.getIntExtra("devPort", 0).takeIf { it > 0 }
                 ?: intent.getStringExtra("devPort")?.toIntOrNull()

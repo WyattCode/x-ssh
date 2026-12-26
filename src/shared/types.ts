@@ -141,6 +141,10 @@ export interface LocalEntry {
 export interface TransferHistoryItem {
   id: string
   sessionId?: string
+  /** Saved host the transfer ran against (session ids change on reconnect). */
+  hostId?: string
+  /** Unsaved (quick-connect) endpoint key; session ids change on reconnect. */
+  hostKey?: string
   name: string
   direction: 'up' | 'down'
   bytes: number
@@ -327,6 +331,9 @@ export interface ConnectResult {
    *  'host_key_changed', 'jump_needs_password', 'jump_needs_key', 'auth_failed',
    *  'needs_key', 'needs_password', 'locked', 'forward:*'. */
   code?: string
+  /** Keys (`mode:localPort`) of configured forwards that bound successfully on
+   *  connect; the UI shows saved rules as running only when this contains them. */
+  openedForwards?: string[]
   /** Fingerprint the server presented when a host-key rejection failed the
    *  connect — what the user is being asked to trust. */
   key?: string

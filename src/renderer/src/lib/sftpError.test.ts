@@ -14,6 +14,8 @@ describe('sftpErrorText', () => {
     expect(sftpErrorText('extract-failed', 'fb', t)).toBe('sfp.extractFail')
     expect(sftpErrorText('sync-list-failed', 'fb', t)).toBe('sfp.syncListFailed')
     expect(sftpErrorText('window-not-ready', 'fb', t)).toBe('app.windowNotReady')
+    expect(sftpErrorText('path-invalid', 'fb', t)).toBe('sfp.pathInvalid')
+    expect(sftpErrorText('file-too-large', 'fb', t)).toBe('sfp.fileTooLarge')
   })
 
   it('turns a partial delete into a count', () => {

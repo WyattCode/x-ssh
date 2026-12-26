@@ -55,6 +55,8 @@ function onKey(e: KeyboardEvent): void {
   // exists precisely to type variable values (often Chinese).
   if (isImeKey(e)) return
   if (e.key === 'Enter') {
+    // Let a focused button (Cancel/Close) handle its own Enter.
+    if ((e.target as HTMLElement | null)?.closest('button')) return
     // The dialog owns Enter: don't let it also trigger the default action.
     e.preventDefault()
     submit()

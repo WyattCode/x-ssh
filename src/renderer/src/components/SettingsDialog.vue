@@ -249,13 +249,15 @@ async function clearEditor(): Promise<void> {
 
 // ---- per-extension default openers ----
 const openerForm = reactive({ ext: '', program: '' })
+async function pickOpenerProgram(): Promise<void> {
+  const p = await window.api.pickExecutable()
+  if (p) openerForm.program = p
+}
 async function upsertOpener(): Promise<void> {
   const ext = openerForm.ext.trim().toLowerCase().replace(/^\./, '')
-  if (!ext) return
+  if (!ext || !openerForm.program) return
   const prev = store.fileOpeners
-  const next = { ...store.fileOpeners }
-  if (openerForm.program) next[ext] = openerForm.program
-  else delete next[ext]
+  const next = { ...store.fileOpeners, [ext]: openerForm.program }
   store.fileOpeners = next
   try {
     const r = await window.api.settings.set('fileOpeners', next)
@@ -1173,8 +1175,14 @@ async function saveMasterLock(): Promise<void> {
       lockNewPass.value = ''
       toast(t('lock.saved'), 'success')
     } else {
-      toast(r.error === 'passphrase-empty' ? t('lock.passReq') : (r.error ?? t('lock.saveFail')), 'error')
-      toast(r.error === 'app-locked' ? t('app.locked') : (r.error ?? t('lock.saveFail')), 'error')
+      toast(
+        r.error === 'passphrase-empty'
+          ? t('lock.passReq')
+          : r.error === 'app-locked'
+            ? t('app.locked')
+            : (r.error ?? t('lock.saveFail')),
+        'error'
+      )
     }
   } finally {
     lockBusy.value = false
@@ -1377,8 +1385,11 @@ function onLockPassEnter(e: KeyboardEvent): void {
                 </div>
                 <div class="row form-row">
                   <input v-model="openerForm.ext" class="box mono ext-in" :placeholder="t('set.gen.openerExt')" spellcheck="false" />
-                  <input v-model="openerForm.program" class="box mono grow" :placeholder="t('set.gen.openerProg')" spellcheck="false" />
-                  <button class="btn sm" @click="upsertOpener">{{ t('set.gen.openerAdd') }}</button>
+                  <span class="box mono grow ellipsis" :class="{ dim: !openerForm.program }" :title="openerForm.program || ''">
+                    {{ openerForm.program || t('set.gen.openerProg') }}
+                  </span>
+                  <button class="btn sm" @click="pickOpenerProgram">{{ t('set.gen.openerSet') }}</button>
+                  <button class="btn sm" :disabled="!openerForm.program" @click="upsertOpener">{{ t('set.gen.openerAdd') }}</button>
                 </div>
               </div>
             </section>

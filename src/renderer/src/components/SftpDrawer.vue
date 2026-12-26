@@ -23,7 +23,7 @@ import type { DownloadQueueOp, TransferOp } from '../stores/sessions'
 import { useConfirm } from '../composables/confirm'
 import { useI18n } from '../lib/i18n'
 import { useToast } from '../composables/toast'
-import { useSessions } from '../stores/sessions'
+import { useSessions, connectOwnerKey } from '../stores/sessions'
 import Icon from './Icon.vue'
 import OsIcon from './OsIcon.vue'
 import FileDiff from './FileDiff.vue'
@@ -80,6 +80,7 @@ function closePreview(): void {
 async function previewFile(entry: FileEntry): Promise<void> {
   if (!props.sessionId) return
   preview.value = { open: true, name: entry.name, url: '', error: '' }
+  nextTick(() => previewDlgEl.value?.focus())
   const r = await window.api.sftp.readBinary(props.sessionId, posixJoin(path.value, entry.name))
   if (r.ok && r.base64) {
     preview.value.url = `data:image/${fileExt(entry.name)};base64,${r.base64}`
@@ -396,6 +397,9 @@ function fmtLocalTime(ms?: number): string {
 const resuming = ref(false)
 async function resumePending(): Promise<void> {
   if (!props.sessionId || resuming.value) return
+  const currentPane = store.paneBySession(props.sessionId)
+  const currentHostId = currentPane?.params.hostId
+  const currentKey = currentPane ? connectOwnerKey(currentPane.params) : undefined
   // Spread only unwraps the OUTER array: each element is still a Pinia proxy,
   // and so are its `localPaths`. Electron's structured clone rejects proxies,
   // so the resume button did nothing at all (the promise rejected in the
@@ -403,16 +407,36 @@ async function resumePending(): Promise<void> {
   const ops = toPlain([...store.transferQueue])
   const keep: TransferOp[] = []
   let failed = 0
+  let resumed = 0
   resuming.value = true
   try {
     for (const op of ops) {
-      const r = await window.api.sftp.uploadPaths(props.sessionId, op.remoteDir, op.localPaths, store.transferConcurrency)
-      if (!r.ok && !r.canceled) {
-        // Don't abort the whole resume on the first failure — skip this op and
-        // keep trying the remaining queued uploads. Failed ops stay queued so a
-        // later resume can retry (same policy as resumeDownloads).
-        failed++
+      // Only resume ops that belong to the session/host whose drawer is open:
+      // the queue is global, and running another host's files here would upload
+      // them to this host at that path. Entries from older versions carry no
+      // ownership tag; they resume here (explicit user action), as before.
+      const mine = op.hostId
+        ? op.hostId === currentHostId
+        : op.hostKey
+          ? op.hostKey === currentKey
+          : op.sessionId
+            ? op.sessionId === props.sessionId
+            : true
+      if (!mine) {
         keep.push(op)
+        continue
+      }
+      const r = await window.api.sftp.uploadPaths(props.sessionId, op.remoteDir, op.localPaths, store.transferConcurrency)
+      if (!r.ok) {
+        if (!r.canceled) {
+          // Don't abort the whole resume on the first failure — skip this op and
+          // keep trying the remaining queued uploads. Failed ops stay queued so
+          // a later resume can retry (same policy as resumeDownloads).
+          failed++
+          keep.push(op)
+        }
+      } else {
+        resumed++
       }
     }
     if (keep.length) await store.setTransferQueue(keep)
@@ -420,7 +444,7 @@ async function resumePending(): Promise<void> {
     // Report through a toast: writing to `error` replaced the remote file list
     // with a red banner that looked like the directory had failed to load.
     if (failed > 0) toast(tt('sfp.resumePartial', { n: failed }), 'error')
-    else if (ops.length) toast(tt('sfp.resumeDone', { n: ops.length }), 'success')
+    else if (resumed > 0) toast(tt('sfp.resumeDone', { n: resumed }), 'success')
   } finally {
     resuming.value = false
   }
@@ -436,21 +460,28 @@ async function resumeDownloads(): Promise<void> {
   let resumed = 0
   resuming.value = true
   try {
-    // A reconnect gives the pane a new session id, so ops map through hostId to
-    // whichever session that host has live now; ops whose host is still offline
-    // stay queued instead of being silently dropped.
-    const liveSidFor = (hostId?: string): string | undefined => {
-      if (!hostId) return undefined
+    // A reconnect gives the pane a new session id, so ops map through hostId
+    // (saved hosts) or hostKey (quick connects) to whichever session that
+    // target has live now; ops whose host is still offline stay queued instead
+    // of being silently dropped.
+    const liveSidFor = (op: DownloadQueueOp): string | undefined => {
       for (const t of store.tabs) {
-        const pane = t.panes.find((x) => x.params.hostId === hostId && x.sshSessionId)
-        if (pane) return pane.sshSessionId
+        for (const pane of t.panes) {
+          if (!pane.sshSessionId) continue
+          const matches = op.hostId
+            ? pane.params.hostId === op.hostId
+            : op.hostKey
+              ? connectOwnerKey(pane.params) === op.hostKey
+              : false
+          if (matches) return pane.sshSessionId
+        }
       }
       return undefined
     }
     for (const op of ops) {
       let sid = op.sessionId
       if (!store.paneBySession(sid)) {
-        const mapped = liveSidFor(op.hostId)
+        const mapped = liveSidFor(op)
         if (!mapped) {
           keep.push(op)
           continue
@@ -1156,6 +1187,7 @@ function openDeploy(): void {
   deploy.cmd = ''
   deploy.error = ''
   deploy.open = true
+  nextTick(() => deployDlgEl.value?.focus())
 }
 /** Closing is refused while the upload runs: this dialog is the only progress
  *  UI, and dismissing it would leave the transfer going with nothing shown. */
@@ -1524,6 +1556,7 @@ function openSyncDialog(): void {
   sync.error = ''
   sync.busy = false
   sync.open = true
+  nextTick(() => syncDlgEl.value?.focus())
 }
 function closeSync(): void {
   if (sync.busy) return
@@ -1533,11 +1566,16 @@ function closeSync(): void {
   sync.error = ''
 }
 /** Maps the main process's `sync-items-failed:N` marker to a localized message;
- *  anything else (a thrown walk error, a plain failure) is shown as-is. */
+ *  anything else goes through the regular SFTP error mapping. */
 function syncErrorText(err?: string): string {
   const m = /^sync-items-failed:(\d+)$/.exec(err ?? '')
   if (m) return tt('sfp.syncItemsFailed', { n: Number(m[1]) })
-  return err ?? tt('sfp.syncFail')
+  return sftpErr(err, 'sfp.syncFail')
+}
+/** History rows store the raw main-process error (including checksum/files
+ *  markers), so map both transfer markers and regular SFTP codes. */
+function historyErrorText(err: string): string {
+  return syncErrorText(sftpErr(transferErrorText(err, tt), 'sfp.failed'))
 }
 async function startSync(): Promise<void> {
   if (!props.sessionId || !sync.local || !sync.remote || sync.busy) return
@@ -1553,7 +1591,7 @@ async function startSync(): Promise<void> {
         watchActive.value = true
         sync.open = false
       } else {
-        sync.error = r.error ?? tt('sfp.syncFail')
+        sync.error = syncErrorText(r.error)
       }
       return
     }
@@ -1563,7 +1601,7 @@ async function startSync(): Promise<void> {
     if (r.ok) {
       sync.open = false
     } else {
-      sync.error = r.error ?? tt('sfp.syncFail')
+      sync.error = syncErrorText(r.error)
     }
   } finally {
     sync.busy = false
@@ -1571,6 +1609,8 @@ async function startSync(): Promise<void> {
 }
 function onSyncEnter(e: KeyboardEvent): void {
   if (e.key !== 'Enter' || isImeEnter(e) || sync.busy || !sync.local || !sync.remote) return
+  // Cancel / Close keep their native Enter behaviour.
+  if ((e.target as HTMLElement | null)?.closest('button')) return
   e.preventDefault()
   void startSync()
 }
@@ -1605,8 +1645,16 @@ async function clearHistory(): Promise<void> {
   await store.clearTransferHistory()
   historyMenu.open = false
 }
+function historyInScope(h: TransferHistoryItem): boolean {
+  const currentPane = props.sessionId ? store.paneBySession(props.sessionId) : undefined
+  if (h.hostId) return h.hostId === currentPane?.params.hostId
+  if (h.hostKey) return h.hostKey === (currentPane ? connectOwnerKey(currentPane.params) : undefined)
+  // Legacy rows written before ownership tags: offer the actions on the open
+  // session as before instead of hiding them forever after a restart.
+  return true
+}
 function locateHistory(h: TransferHistoryItem): void {
-  if (!h.remoteDir || !props.sessionId) return
+  if (!h.remoteDir || !props.sessionId || !historyInScope(h)) return
   historyMenu.open = false
   load(h.remoteDir)
 }
@@ -1615,7 +1663,7 @@ function locateHistory(h: TransferHistoryItem): void {
 // downloadJob. The recorded item list is used when available so the exact
 // remote paths (and any Save-As rename) survive a retry.
 async function retryHistory(h: TransferHistoryItem): Promise<void> {
-  if (!props.sessionId || !h.localDir || h.direction !== 'down') return
+  if (!props.sessionId || !h.localDir || h.direction !== 'down' || !historyInScope(h)) return
   historyMenu.open = false
   // Same destination the user already picked — skip the overwrite prompt
   // (mirrors resumeDownloads; partials resume inside downloadJob).
@@ -1642,7 +1690,6 @@ async function revealHistory(h: TransferHistoryItem): Promise<void> {
   if (!target) return
   historyMenu.open = false
   const r = await window.api.sftp.revealLocal(target)
-  if (!r.ok) toast(r.error === 'path-invalid' ? tt('sfp.pathInvalid') : (r.error ?? tt('sfp.revealFail')), 'error')
   if (!r.ok) toast(sftpErr(r.error, 'sfp.revealFail'), 'error')
 }
 // Finished downloads reveal their dest; finished uploads reveal their source.
@@ -1717,7 +1764,7 @@ function cancelTransfer(id: string): void {
   window.api.sftp.cancel(id)
 }
 function canRetry(h: TransferHistoryItem): boolean {
-  return canRetryHistory(h) && !!props.sessionId
+  return canRetryHistory(h) && !!props.sessionId && historyInScope(h)
 }
 function fmtSpeed(id: string): string {
   return formatSpeed(store.transferSpeeds[id])
@@ -2088,10 +2135,10 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
           <Icon :name="h.direction === 'up' ? 'upload' : 'download'" :size="13" class="hist-dir" :class="h.status" />
           <span class="hist-name" :title="h.name">{{ h.name }}</span>
           <span class="hist-meta" :class="h.status">
-            {{ h.status === 'done' ? fmtSize(h.bytes) : h.status === 'cancelled' ? tt('sfp.cancelled') : (h.error || tt('sfp.failed')) }}
+            {{ h.status === 'done' ? fmtSize(h.bytes) : h.status === 'cancelled' ? tt('sfp.cancelled') : (h.error ? historyErrorText(h.error) : tt('sfp.failed')) }}
           </span>
           <span class="hist-time">{{ fmtAgo(h.at) }}</span>
-          <button v-if="h.remoteDir && props.sessionId" class="hist-act" :title="tt('sfp.locate')" :aria-label="tt('sfp.locate')" @click.stop="locateHistory(h)"><Icon name="folder" :size="12" /></button>
+          <button v-if="h.remoteDir && props.sessionId && historyInScope(h)" class="hist-act" :title="tt('sfp.locate')" :aria-label="tt('sfp.locate')" @click.stop="locateHistory(h)"><Icon name="folder" :size="12" /></button>
           <button v-if="canReveal(h)" class="hist-act" :title="tt('sfp.reveal')" :aria-label="tt('sfp.reveal')" @click.stop="revealHistory(h)"><Icon name="folder-open" :size="12" /></button>
           <button v-if="canRetry(h)" class="hist-act" :title="tt('sfp.retry')" :aria-label="tt('sfp.retry')" @click.stop="retryHistory(h)"><Icon name="refresh" :size="12" /></button>
           <button class="hist-act del" :title="tt('sfp.delHistory')" :aria-label="tt('sfp.delHistory')" @click.stop="removeHistory(h)"><Icon name="trash" :size="12" /></button>

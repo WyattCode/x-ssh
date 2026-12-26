@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ssh2 from 'ssh2'
@@ -403,6 +403,22 @@ describe('KeyManager.generate — real ssh2 end to end (passphrase + defaults)',
       await rm(dir, { recursive: true, force: true })
     }
   }, 30_000)
+
+  it('refuses dot/sidecar ids so remove cannot delete .labels.json', async () => {
+    const dir = await tempDir()
+    try {
+      const km = new KeyManager(dir)
+      await km.list()
+      const labels = join(dir, 'keys', '.labels.json')
+      await writeFile(labels, '{}')
+      await expect(km.remove('.labels.json')).rejects.toThrow('bad-id')
+      await expect(km.remove('..')).rejects.toThrow('bad-id')
+      await expect(km.publicKey('.labels.json')).rejects.toThrow('bad-id')
+      expect(await readFile(labels, 'utf8')).toBe('{}')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 
   it('ecdsa with no bits (default P-256) generates for real and reports nistp256', async () => {
     const dir = await tempDir()

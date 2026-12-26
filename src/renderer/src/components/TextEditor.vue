@@ -114,10 +114,13 @@ async function save(): Promise<void> {
   if (!frozenSessionId.value || saving.value || !dirty.value) return
   saving.value = true
   saveError.value = ''
+  // Snapshot what is actually sent: edits typed while the write is in flight
+  // must stay dirty (marking the newer buffer as saved silently lost them).
+  const sent = content.value
   try {
-    const r = await window.api.sftp.writeText(frozenSessionId.value, props.path, content.value)
+    const r = await window.api.sftp.writeText(frozenSessionId.value, props.path, sent)
     if (r.ok) {
-      original.value = content.value
+      original.value = sent
       emit('saved')
     } else {
       saveError.value = sftpErrorText(r.error, 'ed.saveFail', t)

@@ -147,6 +147,13 @@ describe('ensureXauthority', () => {
     expect(auth).not.toBe(p)
     expect(parseXauthority(await readFile(auth!))).toBeTruthy()
     expect(await readLocalX11Cookie('0', { XAUTHORITY: auth })).toBeTruthy()
+    // The client looks the cookie up through the user's XAUTHORITY path: the
+    // fallback file must be found from there too, or every X connection is
+    // rejected by the server started with -auth <alt>.
+    expect(await readLocalX11Cookie('0', { XAUTHORITY: p })).toBeTruthy()
+    // A second call must keep using the fallback file, not hand the server the
+    // unparseable primary file just because the client can now see the cookie.
+    expect(await ensureXauthority('0', { XAUTHORITY: p })).toBe(auth)
     await rm(auth!, { force: true })
   })
 })

@@ -20,13 +20,13 @@ it.each(['fresh', 'reuse'])('F1 %s keeps a ready shell alive beyond the handshak
     const client = { shell: (...args: any[]) => args.at(-1)(null, stream) }
     mgr.sessions.set('s', { id: 's', client })
     const disconnect = vi.spyOn(mgr, 'disconnect').mockImplementation(() => undefined)
-    let finish!: (v: number[]) => void
+    let finish!: (v: string[]) => void
     mgr.openForwards = () => new Promise(resolve => { finish = resolve })
     const params = { host: 'h', username: 'u', auth: 'password', password: 'p', readyTimeoutMs: 20, portForwards: [{ localPort: 9000 }] }
     const pending = kind === 'fresh' ? mgr.connect(params) : mgr.openReuseShell('s', client, params)
     await vi.advanceTimersByTimeAsync(21)
     expect(disconnect).not.toHaveBeenCalled()
-    finish([9000])
-    expect(await pending).toMatchObject({ ok: true, code: 'forward:in-use' })
+    finish(['local:9000'])
+    expect(await pending).toMatchObject({ ok: true, code: 'forward:in-use', error: '9000', openedForwards: [] })
   } finally { vi.useRealTimers() }
 })

@@ -471,6 +471,8 @@ function connect(params: ConnectParams, title: string): void {
 function activateHost(h: Host): void {
   // Password auth with no stored secret → prompt inline instead of failing.
   if (h.auth === 'password' && !h.hasSavedPassword) {
+    password.value = ''
+    remember.value = true
     pending.value = {
       params: {
         host: h.host,
@@ -514,6 +516,8 @@ async function openBeside(h: Host): Promise<void> {
 function activate(item: Item): void {
   if (item.kind === 'quick') {
     // Quick connect always prompts for a password.
+    password.value = ''
+    remember.value = true
     pending.value = { params: item.params, title: item.params.host }
     nextTick(() => pwEl.value?.focus())
   } else if (item.kind === 'host') {
@@ -628,6 +632,9 @@ function onKey(e: KeyboardEvent): void {
       void submitPassword()
     } else if (e.key === 'Escape') {
       pending.value = null
+      // Never carry one host's typed password into the next prompt.
+      password.value = ''
+      remember.value = true
       nextTick(() => inputEl.value?.focus())
     }
     return

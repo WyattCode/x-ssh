@@ -15,10 +15,10 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { parseXauthority, readLocalX11Cookie } from './x11'
+import { parseXauthority, readX11CookieFromFile, x11AltAuthPath } from './x11'
 
 export type XServerResult = 'ready' | 'started' | 'missing' | 'failed'
 
@@ -117,13 +117,17 @@ export async function ensureXauthority(
       return path
     }
     const raw = await readFile(path)
-    if (await readLocalX11Cookie(display, env)) return path
+    if (await readX11CookieFromFile(path, display)) return path
     // A file we cannot parse belongs to another tool (or is corrupt): never
     // append to or rewrite it. Give the server its own file instead of starting
     // it without `-auth`, which would fall back to host-based access — often
     // equivalent to `-ac`.
     if (!parseXauthority(raw)) {
-      const alt = join(tmpdir(), `x-ssh-xauth-${process.pid}-${display}`)
+      // Deterministic path beside the primary file so readLocalX11Cookie finds
+      // this same cookie, and reuse an existing one instead of minting a new
+      // random cookie per call (the server was started with the first one).
+      const alt = x11AltAuthPath(display, env)
+      if (await readX11CookieFromFile(alt, display)) return alt
       await writeAtomic(alt, xauthEntry(randomBytes(16), display))
       return alt
     }

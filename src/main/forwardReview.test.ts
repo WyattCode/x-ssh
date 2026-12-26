@@ -93,6 +93,57 @@ it('B16 tears down SOCKS clients even while their handshake is pending', () => {
   mgr.closeForwards(session)
   expect(socket.destroy).toHaveBeenCalled()
 })
+type ForwardTestManager = {
+  forwardOutTimeoutMs: number
+  sessions: Map<string, { id: string; client: unknown }>
+  openRemoteForward(session: { id: string; client: unknown }, rule: { localPort: number }): Promise<boolean>
+  closeForwards(session: { id: string; client: unknown }): void
+}
+it('F4 releases a timed-out remote forward reservation when the callback never arrives', async () => {
+  vi.useFakeTimers()
+  try {
+    const mgr = new SshManager({} as never, {} as never) as unknown as ForwardTestManager
+    mgr.forwardOutTimeoutMs = 10
+    const callbacks: Array<(err: Error | null) => void> = []
+    const client = Object.assign(new EventEmitter(), {
+      forwardIn: vi.fn((_: string, __: number, cb: (err: Error | null) => void) => { callbacks.push(cb) }),
+      unforwardIn: vi.fn()
+    })
+    const session = { id: 's', client }
+    mgr.sessions.set('s', session)
+    const first = mgr.openRemoteForward(session, { localPort: 9000 })
+    await vi.advanceTimersByTimeAsync(11)
+    expect(await first).toBe(false)
+    const second = mgr.openRemoteForward(session, { localPort: 9000 })
+    expect(client.forwardIn).toHaveBeenCalledTimes(2)
+    // The timed-out attempt's late success still owns a server listener; it
+    // must be closed even though a retry is currently pending.
+    callbacks[0](null)
+    expect(client.unforwardIn).toHaveBeenCalledTimes(1)
+    callbacks[1](null)
+    expect(await second).toBe(true)
+  } finally { vi.useRealTimers() }
+})
+it('F4 closeForwards cancels an in-flight remote forward and frees the port for another session', async () => {
+  const mgr = new SshManager({} as never, {} as never) as unknown as ForwardTestManager
+  mgr.forwardOutTimeoutMs = 60_000
+  const callbacks: Array<(err: Error | null) => void> = []
+  const client = Object.assign(new EventEmitter(), {
+    forwardIn: vi.fn((_: string, __: number, cb: (err: Error | null) => void) => { callbacks.push(cb) }),
+    unforwardIn: vi.fn()
+  })
+  const first = { id: 's1', client }
+  mgr.sessions.set('s1', first)
+  const pending = mgr.openRemoteForward(first, { localPort: 9000 })
+  mgr.closeForwards(first)
+  expect(await pending).toBe(false)
+  const second = { id: 's2', client }
+  mgr.sessions.set('s2', second)
+  const retry = mgr.openRemoteForward(second, { localPort: 9000 })
+  expect(client.forwardIn).toHaveBeenCalledTimes(2)
+  callbacks[1](null)
+  expect(await retry).toBe(true)
+})
 it('B17 removing a remote rule does not close a same-numbered local listener', () => {
   const mgr = new SshManager({} as never, {} as never) as any
   const server = { address: () => ({ port: 9000 }), close: vi.fn() }

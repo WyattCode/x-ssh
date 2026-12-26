@@ -363,10 +363,6 @@ const jumpGone = computed(
 const jumpBlocked = computed(() =>
   jumpSelectBlocked(store.hosts, form.id || undefined, form.jumpHostId)
 )
-// One hop only (same rule as Android): a host that itself uses a jump can't be
-// picked, because core ignores the second hop and the connect then looks like a
-// mysterious network failure.
-const jumpCandidates = computed(() => store.hosts.filter((h) => h.id !== form.id && !h.jumpHostId))
 // A selection saved before that filter existed can still point at a nested hop;
 // warn about it (the select stays usable so the user can clear it).
 const jumpNested = computed(
@@ -996,7 +992,6 @@ async function remove(): Promise<void> {
                   <select v-model="form.jumpHostId" :disabled="jumpBlocked" :aria-label="t('host.jump')">
                     <option value="">{{ t('host.jumpNone') }}</option>
                     <option v-for="j in jumpOptions" :key="j.id" :value="j.id">{{ j.label }} · {{ j.username }}@{{ j.host }}</option>
-                    <option v-for="j in jumpCandidates" :key="j.id" :value="j.id">{{ j.label }} · {{ j.username }}@{{ j.host }}</option>
                     <!-- The saved jump host was deleted: keep the stale id visible
                          instead of a blank select while v-model still holds it. -->
                     <option v-if="jumpGone" :value="form.jumpHostId">{{ t('host.jumpDeleted') }}</option>

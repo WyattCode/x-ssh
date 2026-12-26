@@ -2,6 +2,27 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
+## [Unreleased]
+
+### Fixed
+- **「打包下载」永远报 `pack-empty`**:`sftp:packDownload` 选好目录后没把该目录登记进 `LocalAccess`,`downloadJob` 的 `assertLocal` 拒绝每个文件,而 `packAndDownload` 又没上报 `walkError`。现在选目录后 `grantDirectory`,并优先返回 `walkError`。
+- **延迟启动命令在 shell 已退出时写流导致主进程崩溃**:`onConnect` 延迟回调直接对已关闭的 shell 流 `write`(无 `error` 监听),`ERR_STREAM_WRITE_AFTER_END` 成为未捕获异常。两处连接路径都改为校验会话/流存活、`writable`/`writableEnded`,并给 shell 流挂 `error` 监听。
+- **0 字节中断下载永久无法续传**:`localSize=0` 命中续传条件后 `offset=0`,却跳过删除已存在的 `.xssh-part-*`,随后 `flags:'wx'` 永远 `EEXIST`。现在 `offset===0` 一律先删暂存文件。
+- **`execRemote` 超时后通道泄漏 / 输出无上限**:补迟到回调关闭、数据监听 `settled` 守卫和 64 KiB 输出上限(对齐 `remoteExec`)。
+- **X11 回退 cookie 客户端永远读不到**:`~/.Xauthority` 无法解析时 `ensureXauthority` 随机写临时文件并让 X 服务器 `-auth` 它,但 `readLocalX11Cookie` 只读原路径。现在回退文件固定为主 Xauthority 同目录的 `<primary>.xssh-alt-<display>`(已存在则复用,不再落共享 tmpdir),`readLocalX11Cookie` 会回退读取它;`ensureXauthority` 只按主文件本身判断是否已有该 display 的 cookie,二次调用不会再返回损坏的主文件。
+- **`pipeStream` 在背压等待 `drain` 时被取消/出错会永久挂起**:等待同时监听 `close`/`error`,醒来后检查 `settled`。
+- **端口转发/连接边界**:`openRemoteForward` 超时释放预约且用 token 区分每次尝试,迟到回调不会清掉新预约或停掉新监听;`safeForwardOut/In` 回调只应答一次且不吞回调自身异常;会话结束清理 `partialDownloads` 并设 500 条上限;`connect-timeout` 带 `transient: true` 让首连超时也能进入自动重连。
+- **渲染层可让主进程启动任意本地程序**:`externalEditor`/`fileOpeners` 可由渲染层写入且只检查路径存在。现在主进程维护「原生选择器授权」集合(`pickExecutable` 加入,启动时从已存设置播种),`settings:set` 的这两个键、`sftp:editExternal`、`sftp:openWith` 都必须命中授权;脚本宿主、启动器与解释器(`cmd/bash/powershell/open/explorer/python/node/...`)一律拒绝作为编辑器/打开程序;设置页新增 opener 也改为原生选择器选程序;系统默认打开额外拦截可执行/脚本扩展名(含 `.py/.pyw/.scf/.cpl/.msc/.terminal` 等、Windows 尾随点/空格与 ADS 冒号)。
+- **其它主进程加固**:`sftp:download` 的保存对话框 `defaultPath` 只接受单段文件名(渲染层不能预置任意绝对路径);`isAppUrl` 改为精确 origin / 精确 `out/renderer/index.html` 路径并纳入 IPC 发送者校验;`userVerify:status` 补发送者校验;`readBinaryFile` 改为流式按实际字节封顶(不再信任 `stat`);`KeyManager` 拒绝 `.labels.json`/`.`/`..` 等 id 并在导入前限制文件大小;窗口关闭时销毁托盘(下次建窗重建),10 秒异步清理只清自己窗口的全局引用。
+- **渲染层状态**:启动时在首次 `await` 前注册主进程事件监听(避免 `did-finish-load` 的启动目标/恢复连接事件丢失);`runConnect` 捕获 `ssh.connect` IPC 拒绝不再卡在「连接中」;多窗格主机删除转发时按拥有者窗格/全部已连接窗格执行(临时规则也会清理被 split/duplicate/layout 克隆到其他窗格的副本);主进程 `removeForward` 仅在确实移除监听时写审计,`removed:false` 不产生虚假删除记录;关闭标签/窗格、布局预设、重连/断开清理 `latency`/`compare`;`theme` 写入并发时用请求序号与已确认值回滚(写入被拒或 IPC 异常都不再显示未持久化的主题)。
+- **渲染层交互**:SFTP 断点续传/历史重试按主机/会话归属隔离(不再把 A 主机的文件传到 B 主机;快速连接按 `hostKey` 识别,旧版无归属条目仍按原行为允许显式续传/操作);文件编辑器保存期间继续输入不再被标成已保存;命令面板 Esc 清空已输入密码;主机编辑页跳板机下拉不再重复渲染;主锁保存失败只弹一次提示;同步/部署/预览对话框打开即聚焦、Enter 不再误触取消按钮、同步错误与历史错误显示本地化文案;历史「在文件夹中显示」只弹一次错误;`sftpErrorText` 补 `path-invalid`/`file-too-large` 映射;权限对话框与片段变量对话框在按钮上按 Enter 不再误触发提交。
+- **移动端**:Rust SFTP 覆盖上传拒绝目录目标(不再把目录改名成 `.xssh-old-*` 再被文件替换);核心默认禁用 OSC 52 剪贴板写入(iOS 不再被任意远端覆盖剪贴板);Android 加锁主机编辑凭据后重新封存并清明文(不再用旧密文连接/免验证显示明文)、重连保留 `Result` 错误分类并在取消/reattach 失败时释放新 transport、SAF 上传名用 `localSafe` 防 `..`、`devAutoConnect` 仅在可调试包生效;iOS `HostStore.save` 写盘失败回滚 Keychain、`delete` 返回是否成功、终端手势扣除折叠裁剪偏移、退场动画期间禁用命中测试;iOS `Info.plist` 版本改用 `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION`。
+- **公共密钥/密钥库**:`validatePublicKey` 接受制表符/多空格分隔、证书(`*-cert-v01@openssh.com`)与 `ssh-dss`,仍拒绝多行/非法类型/非法 base64,并统一规范化为 `type blob [comment]`(保证 `keysRevoke` 的 `type blob` 前缀匹配有效);导入私钥时伴随 `.pub` 损坏在无口令时派生公钥、加密密钥时明确失败,不再静默留下无法发布/撤销的密钥;`publicKey()` 在 `.pub` 缺失或损坏时回退 `ssh-keygen -y` 派生;密钥列表 mtime 相同时按 id 稳定排序。
+- **主锁**:并发提交同一口令共享一次 scrypt 验证(不再把第二次正确解锁判为错误);派生期间 `lock()`/改口令导致 epoch 变化不再计为失败或触发退避;`unlock`/`forget` 在 epoch 过期时恢复锁定状态,`setPassphrase`/`forget` 串行化并隔离 `settingPassphrase` 期间的 verify,避免内存与落盘锁状态分叉。
+- **端口转发状态**:连接结果返回实际成功打开的规则(`openedForwards`),状态栏/转发页按真实绑定结果标记 running,绑定失败的规则不再显示为运行中;临时规则即使绑定失败也可从列表移除,被 split/duplicate/layout 克隆到其他窗格的临时规则副本会合并为一行并一并清理。
+- **远端转发/超时**:`closeForwards` 取消本会话在途 `forwardIn` 预约并释放端口,超时/取消后的迟到回调不会误清新预约,且仅当存在活跃 handler 时才跳过 `unforwardIn`;新增“回调永不返回可重试”“关闭会话释放端口”“连接超时/迟到 shell”回归测试;移除渲染层已失效的 `connLog.push` 审计写入(审计日志统一由主进程生成)。
+- **文档**:`docs/signing.md` 同步当前 `oneClick=true` / `verifyUpdateCodeSignature=false` 配置与安装包命名;保留 `package.json` 的 `allowScripts`(npm 12+ 的安装脚本白名单,CI 用 npm 10 时忽略),CI 的 Electron/esbuild 校验错误文案改为指向 `package.json allowScripts`。
+
 ## [0.8.11] - 2026-12-26
 
 ### Fixed

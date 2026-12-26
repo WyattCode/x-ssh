@@ -118,7 +118,7 @@ async function apply(): Promise<void> {
 function onKey(e: KeyboardEvent): void {
   e.stopPropagation() // don't let the drawer's global shortcuts fire while the dialog is open
   if (e.key === 'Escape') emit('close', { applied: false })
-  else if (e.key === 'Enter') void apply()
+  else if (e.key === 'Enter' && !(e.target as HTMLElement | null)?.closest('button')) void apply()
 }
 
 onMounted(() => nextTick(() => dialogEl.value?.focus()))

@@ -11,8 +11,8 @@ import Icon from './Icon.vue'
 import OsIcon from './OsIcon.vue'
 
 // All port forwards in one place: the rules saved on each host (opened by main
-// on every connect) plus the temporary ones added to a live session. A saved
-// rule is "running" while its host has a connected session.
+// on every connect) plus the temporary ones added to a live session. A rule is
+// "running" only when a connected pane actually bound it.
 const store = useSessions()
 const { t } = useI18n()
 const { confirm } = useConfirm()
@@ -53,9 +53,17 @@ async function remove(s: ForwardGroup, row: ForwardRow): Promise<void> {
   if (row.saved && !(await confirm(t('fwp.removeConfirm', { rule: ruleText(row.rule) }), { danger: true, confirmText: t('fw.remove') }))) return
   busyKey.value = `${s.id}|${key(row.rule)}`
   try {
-    // Stop it now if it's running.
-    if (row.running && s.pane) {
-      const r = await store.removeForwardFrom(s.pane, row.rule.mode, row.rule.localPort)
+    // A saved rule runs on every connected pane of the host; a temporary rule
+    // may have been cloned into several panes (split/duplicate/layout), so
+    // remove it from every pane that still carries it.
+    const targets = row.saved
+      ? (s.panes ?? (s.pane ? [s.pane] : []))
+      : (row.panes ?? (row.pane ? [row.pane] : []))
+    // Remove even when `running` is false: a failed bind still leaves a
+    // temporary rule in pane.params.portForwards (or a stale failed marker).
+    for (const pane of targets) {
+      if (!pane?.sshSessionId) continue
+      const r = await store.removeForwardFrom(pane, row.rule.mode, row.rule.localPort)
       if (!r.ok) {
         toast(mainErrorOr(r.error, 'fw.removeFail', t), 'error')
         return

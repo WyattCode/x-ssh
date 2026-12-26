@@ -20,6 +20,10 @@ targets:
     info:
       path: XSSH/Info.plist
       properties:
+        # 版本号跟随 project.yml 的 MARKETING_VERSION / CURRENT_PROJECT_VERSION
+        # (Info.plist 里字面量会盖过这两个构建设置)。
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # 只有深色界面:不跟随系统的浅色模式。
         UIUserInterfaceStyle: Dark
         # 系统启动画面:纯黑底 + 居中的 logo(120pt)。开屏页(SplashView)接着画同样的 logo,所以交接时看不出换了一层。

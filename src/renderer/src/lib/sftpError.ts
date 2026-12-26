@@ -11,7 +11,9 @@ const SFTP_ERROR_KEYS: Record<string, string> = {
   'unsafe-filename': 'sfp.unsafeFilename',
   'extract-failed': 'sfp.extractFail',
   'sync-list-failed': 'sfp.syncListFailed',
-  'window-not-ready': 'app.windowNotReady'
+  'window-not-ready': 'app.windowNotReady',
+  'path-invalid': 'sfp.pathInvalid',
+  'file-too-large': 'sfp.fileTooLarge'
 }
 
 /**

@@ -1,5 +1,6 @@
 package dev.xssh.android
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +20,8 @@ import android.util.Log
 import uniffi.xssh_ffi.CursorState
 import uniffi.xssh_ffi.InputModes
 import uniffi.xssh_ffi.ScreenRow
+import uniffi.xssh_ffi.Session
+import uniffi.xssh_ffi.Shell
 
 /**
  * 应用是不是真的在前台。
@@ -260,25 +263,45 @@ class TerminalSession(
             _frame.value = _frame.value.copy(reconnecting = attempt)
             _linkState.value = attempt
             SessionRegistry.awaitRetry(ReconnectPolicy.delayMillis(attempt, lastError))
-            val result = withContext(Dispatchers.IO) {
-                runCatching { openTransport(host, jump, live.cols, live.rows) }
+            // Shutdown may cancel this job while the blocking handshake runs:
+            // withContext then discards the result and throws CancellationException,
+            // so the caller can never close the fresh transport. Keep it in a
+            // local so the cancellation path can release it instead of leaking
+            // its SSH connection and tokio runtime.
+            var opened: Pair<Session, Shell>? = null
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    runCatching { openTransport(host, jump, live.cols, live.rows) }
+                        .onSuccess { opened = it }
+                }
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) {
+                    opened?.let { t ->
+                        runCatching { t.first.disconnect() }
+                        runCatching { t.second.destroy() }
+                        runCatching { t.first.destroy() }
+                    }
+                }
+                throw e
             }
             val transport = result.getOrNull()
-            if (transport != null && !job.isActive) {
-                // Shutdown (user disconnect / disconnect-all) cancelled this
-                // job while the handshake was in flight: the withContext above
-                // throws CancellationException after the block completes, and
-                // without closing it here the fresh transport — its SSH
-                // connection and tokio runtime — would just leak.
-                withContext(NonCancellable) { runCatching { transport.first.close() } }
-                return false
-            }
             if (transport != null) {
                 // 分隔行按当前界面语言写;会话层没有 Activity,用应用的 Context(Android 13 起跟着应用语言走)。
                 val marker = reconnectedMarker(
                     AppLanguages.appContext?.getString(R.string.term_reconnected_marker) ?: "Reconnected",
                 )
-                withContext(Dispatchers.IO) { live.reattach(transport.first, transport.second, marker) }
+                try {
+                    withContext(Dispatchers.IO) { live.reattach(transport.first, transport.second, marker) }
+                } catch (e: Throwable) {
+                    // Cancelled or failed before the fresh transport took over:
+                    // close it here so it cannot outlive this reconnect attempt.
+                    withContext(NonCancellable) {
+                        runCatching { transport.first.disconnect() }
+                        runCatching { transport.second.destroy() }
+                        runCatching { transport.first.destroy() }
+                    }
+                    throw e
+                }
                 files.rebind(live.session)
                 _frame.value = _frame.value.copy(reconnecting = 0)
                 _linkState.value = 0

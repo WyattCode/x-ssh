@@ -153,28 +153,17 @@ function tryParseXauthority(buf: Buffer, le: boolean): XAuthEntry[] | null {
   return entries
 }
 
-/**
- * The local MIT-MAGIC-COOKIE-1 for `display`, from $XAUTHORITY or
- * ~/.Xauthority. Accepts entries an X server would accept from a loopback
- * peer: FamilyWild(65535), FamilyLocal(256) for this host, FamilyInternet(2)
- * for 127.0.0.1; any other Internet entry is a last-resort fallback.
- * Returns undefined when there is no file or no usable entry — the caller
- * then pipes the hello untouched, which is correct for `-ac` servers such as
- * VcXsrv's default XLaunch profile.
- */
-export async function readLocalX11Cookie(
-  display: string,
-  env: NodeJS.ProcessEnv = process.env
-): Promise<Buffer | undefined> {
-  const path = env.XAUTHORITY || join(homedir(), '.Xauthority')
-  let raw: Buffer
-  try {
-    raw = await readFile(path)
-  } catch {
-    return undefined
-  }
-  const entries = parseXauthority(raw)
-  if (!entries) return undefined
+/** Fallback auth file x11Server creates beside the primary Xauthority file
+ *  when that file exists but is unparseable. Living next to it keeps the
+ *  cookie in the user's home (or the test's temp dir) instead of a predictable
+ *  path in a shared /tmp. */
+export function x11AltAuthPath(display: string, env: NodeJS.ProcessEnv = process.env): string {
+  const primary = env.XAUTHORITY || join(homedir(), '.Xauthority')
+  return `${primary}.xssh-alt-${display}`
+}
+
+/** The usable cookie for `display` in one parsed Xauthority file. */
+function pickCookie(entries: XAuthEntry[], display: string): Buffer | undefined {
   const host = hostname().toLowerCase()
   let fallback: Buffer | undefined
   for (const e of entries) {
@@ -187,4 +176,41 @@ export async function readLocalX11Cookie(
     if (e.family === 2 && /^\d{1,3}(\.\d{1,3}){3}$/.test(e.address)) fallback = e.data
   }
   return fallback
+}
+
+/** Cookie for `display` from one specific Xauthority file (no fallback). */
+export async function readX11CookieFromFile(
+  path: string,
+  display: string
+): Promise<Buffer | undefined> {
+  let raw: Buffer
+  try {
+    raw = await readFile(path)
+  } catch {
+    return undefined
+  }
+  const entries = parseXauthority(raw)
+  return entries ? pickCookie(entries, display) : undefined
+}
+
+/**
+ * The local MIT-MAGIC-COOKIE-1 for `display`, from $XAUTHORITY or
+ * ~/.Xauthority. Accepts entries an X server would accept from a loopback
+ * peer: FamilyWild(65535), FamilyLocal(256) for this host, FamilyInternet(2)
+ * for 127.0.0.1; any other Internet entry is a last-resort fallback.
+ * Also checks the private fallback file x11Server may have created.
+ * Returns undefined when there is no file or no usable entry — the caller
+ * then pipes the hello untouched, which is correct for `-ac` servers such as
+ * VcXsrv's default XLaunch profile.
+ */
+export async function readLocalX11Cookie(
+  display: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Buffer | undefined> {
+  const primary = env.XAUTHORITY || join(homedir(), '.Xauthority')
+  const fromPrimary = await readX11CookieFromFile(primary, display)
+  if (fromPrimary) return fromPrimary
+  const alt = x11AltAuthPath(display, env)
+  if (alt === primary) return undefined
+  return readX11CookieFromFile(alt, display)
 }

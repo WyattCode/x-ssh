@@ -145,30 +145,42 @@ final class HostStore {
         var host = host.normalized()
         if host.colorIndex == nil { host.colorIndex = Self.freeColorIndex(among: hosts.filter { $0.id != host.id }) }
         let id = host.id.uuidString
+        // Snapshot the Keychain entries so a failed hosts.json write can put
+        // them back: otherwise the list on disk and the credentials diverge.
+        let prevPassword = Keychain.get(id)
+        let prevKey = Keychain.get(Self.keyAccount(id))
+        let prevPassphrase = Keychain.get(Self.passphraseAccount(id))
+        func restoreKeychain() {
+            if let v = prevPassword { _ = Keychain.set(v, for: id) } else { Keychain.remove(id) }
+            if let v = prevKey { _ = Keychain.set(v, for: Self.keyAccount(id)) } else { Keychain.remove(Self.keyAccount(id)) }
+            if let v = prevPassphrase { _ = Keychain.set(v, for: Self.passphraseAccount(id)) } else { Keychain.remove(Self.passphraseAccount(id)) }
+        }
         switch host.authKind {
         case .password:
             if credentials.password.isEmpty { Keychain.remove(id) }
-            else if !Keychain.set(credentials.password, for: id) { return false }
+            else if !Keychain.set(credentials.password, for: id) { restoreKeychain(); return false }
             Keychain.remove(Self.keyAccount(id)); Keychain.remove(Self.passphraseAccount(id))
         case .key:
-            guard !credentials.privateKey.isEmpty, Keychain.set(credentials.privateKey, for: Self.keyAccount(id)) else { return false }
+            guard !credentials.privateKey.isEmpty, Keychain.set(credentials.privateKey, for: Self.keyAccount(id)) else { restoreKeychain(); return false }
             if credentials.passphrase.isEmpty { Keychain.remove(Self.passphraseAccount(id)) }
-            else if !Keychain.set(credentials.passphrase, for: Self.passphraseAccount(id)) { return false }
+            else if !Keychain.set(credentials.passphrase, for: Self.passphraseAccount(id)) { restoreKeychain(); return false }
             Keychain.remove(id)
         }
         var next = hosts
         if let i = next.firstIndex(where: { $0.id == host.id }) { next[i] = host } else { next.append(host) }
-        guard persist("hosts.json", next) else { return false }
+        guard persist("hosts.json", next) else { restoreKeychain(); return false }
         hosts = next
         return true
     }
 
-    func delete(_ host: Host) {
+    @discardableResult
+    func delete(_ host: Host) -> Bool {
         let next = hosts.filter { $0.id != host.id }
-        guard persist("hosts.json", next) else { return }
+        guard persist("hosts.json", next) else { return false }
         hosts = next
         let id = host.id.uuidString
         Keychain.remove(id); Keychain.remove(Self.keyAccount(id)); Keychain.remove(Self.passphraseAccount(id))
+        return true
     }
 
     func touch(_ host: Host) {

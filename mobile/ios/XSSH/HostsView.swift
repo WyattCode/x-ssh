@@ -278,7 +278,7 @@ struct HostsView: View {
                                                      set: { if !$0 { pendingDelete = nil } }),
                presenting: pendingDelete) { host in
             Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { store.delete(host); onDeleted?(host) }
+            Button("Delete", role: .destructive) { if store.delete(host) { onDeleted?(host) } }
         } message: { host in
             Text("“\(host.displayName)” and its saved password will be removed.")
         }

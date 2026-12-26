@@ -13,7 +13,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
+use alacritty_terminal::term::{Config, Osc52, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
 
 /// 回滚缓冲上限(行)。
@@ -355,6 +355,9 @@ impl Terminal {
         let config = Config {
             scrolling_history: DEFAULT_SCROLLBACK,
             semantic_escape_chars: WORD_DELIMITERS.to_owned(),
+            // OSC 52 clipboard writes are opt-in on desktop; the core must not
+            // let any remote program overwrite the phone's clipboard silently.
+            osc52: Osc52::Disabled,
             ..Config::default()
         };
         let events = EventQueue::default();

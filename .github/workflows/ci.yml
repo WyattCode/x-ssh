@@ -166,14 +166,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # package.json declares postinstall approvals in "allowScripts"
-      # (electron@33.4.11, esbuild@0.21.5, ...). If those pins drift from the
-      # lockfile, the Electron binary is silently never downloaded and the
-      # failure only surfaces much later inside electron-builder, as a confusing
-      # "cannot find Electron" error. Fail here instead, with the real reason.
+      # package.json declares install-script approvals in "allowScripts".
+      # npm 12+ skips dependency postinstall scripts unless the pinned version
+      # is listed; npm 10 (Node 22 here) runs them regardless. If the pins drift
+      # from the lockfile, the Electron/esbuild binaries are silently never
+      # downloaded under npm 12, and the failure only surfaces much later inside
+      # electron-builder as a confusing "cannot find Electron" error. Fail here
+      # instead, with the real reason.
       - name: Verify Electron and esbuild binaries were extracted
         run: |
-          node -e "const fs=require('fs');const p=require('electron');if(!fs.existsSync(p)){console.error('Electron binary missing at '+p+' — check build.allowScripts pins');process.exit(1)};console.log('electron ok:',p)"
+          node -e "const fs=require('fs');const p=require('electron');if(!fs.existsSync(p)){console.error('Electron binary missing at '+p+' — check package.json allowScripts pins');process.exit(1)};console.log('electron ok:',p)"
           node -e "const r=require('esbuild').transformSync('const a=1');if(!r||!r.code)process.exit(1);console.log('esbuild ok')"
 
       - name: Build macOS app (dmg + zip)

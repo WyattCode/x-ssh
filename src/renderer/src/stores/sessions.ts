@@ -31,6 +31,7 @@ import { closeAllNeedsConfirm } from '../lib/tabCloseGuard'
 import { formatTransferName } from '../lib/transferFormat'
 import { toPlain } from '../lib/plain'
 import { connectFailureMessage, sessionEventMessage } from '../lib/connectFailure'
+import { ipcReason } from '../lib/ipcError'
 import {
   buildFlatTree,
   buildGrid,
@@ -107,6 +108,10 @@ export interface ForwardRow {
   rule: HostForward
   saved: boolean
   running: boolean
+  /** Pane that owns a temporary rule (one host can have several live panes). */
+  pane?: Pane
+  /** Every connected pane carrying this temporary rule (cloned panes included). */
+  panes?: Pane[]
 }
 /** One host's (or one unsaved session's) port forwards on the 端口转发 page. */
 export interface ForwardGroup {
@@ -116,6 +121,8 @@ export interface ForwardGroup {
   sub: string
   /** A connected pane of this host, when there is one. */
   pane?: Pane
+  /** Every connected pane of this host (saved rules run on all of them). */
+  panes?: Pane[]
   rows: ForwardRow[]
 }
 
@@ -139,6 +146,29 @@ const trustingPanes = reactive(new Set<string>())
 /** Whether this pane's "trust key" write is currently in flight. */
 export function isTrustingPane(paneId: string): boolean {
   return trustingPanes.has(paneId)
+}
+
+/** Stable owner key for a connection target. Saved hosts use their id; an
+ *  unsaved quick connect has no id, so fall back to the endpoint it dials. */
+export function connectOwnerKey(
+  params: Pick<ConnectParams, 'hostId' | 'host' | 'port' | 'username'>
+): string {
+  return params.hostId
+    ? `id:${params.hostId}`
+    : `addr:${params.username}@${params.host}:${params.port || 22}`
+}
+
+/** Recent session id -> owner mapping. `pane.sshSessionId` is cleared as soon
+ *  as the link drops, but transfer error events arrive around the same time and
+ *  need to know which host/session the failed transfer belonged to. */
+const sessionOwners = new Map<string, { hostId?: string; key: string }>()
+function rememberSessionOwner(sessionId: string, owner: { hostId?: string; key: string }): void {
+  sessionOwners.set(sessionId, owner)
+  while (sessionOwners.size > 256) {
+    const oldest = sessionOwners.keys().next().value
+    if (oldest === undefined) break
+    sessionOwners.delete(oldest)
+  }
 }
 
 // Sessions the store has deliberately closed (a reconnect replacing a dead
@@ -224,6 +254,8 @@ export interface Pane {
   reconnectMinDelayMs?: number
   /** Last directory shown in the SFTP drawer, for path restore on reconnect. */
   lastSftpPath?: string
+  /** Forward keys (`mode:localPort`) actually bound on the last connect. */
+  openedForwards?: string[]
 }
 
 export interface Tab {
@@ -282,6 +314,12 @@ export interface TransferOp {
   remoteDir: string
   localPaths: string[]
   at: number
+  /** The host it ran against; resume only on a session of that host. */
+  hostId?: string
+  /** Unsaved quick-connect endpoint key (session ids change on reconnect). */
+  hostKey?: string
+  /** Session that produced it (legacy fallback when no host identity exists). */
+  sessionId?: string
 }
 
 /** An interrupted download waiting to be resumed (fixed local destination). */
@@ -292,6 +330,8 @@ export interface DownloadQueueOp {
    *  so resume maps through this instead — ops whose session is gone and that
    *  carry no hostId are kept (never dropped) until their host connects. */
   hostId?: string
+  /** Unsaved quick-connect endpoint key (same reconnect remapping). */
+  hostKey?: string
   items: DownloadItem[]
   localDir: string
   at: number
@@ -560,9 +600,9 @@ export const useSessions = defineStore('sessions', {
 
   getters: {
     /** Saved rules per host plus the temporary ones added to any of its live
-     *  sessions, then live sessions that aren't saved hosts. A saved rule is
-     *  "running" while its host has a connected session (main opens saved rules
-     *  on every connect). */
+     *  sessions, then live sessions that aren't saved hosts. A rule is
+     *  "running" only on a connected pane where main actually bound it
+     *  (`pane.openedForwards`). */
     forwardGroups(s): ForwardGroup[] {
       const panesByHost = new Map<string, Pane[]>()
       const loose: { pane: Pane; title: string }[] = []
@@ -578,13 +618,21 @@ export const useSessions = defineStore('sessions', {
       for (const h of s.hosts) {
         const panes = panesByHost.get(h.id) ?? []
         const saved = h.portForwards ?? []
-        const seen = new Set(saved.map(forwardKey))
-        const temp: HostForward[] = []
+        const savedKeys = new Set(saved.map(forwardKey))
+        const tempByKey = new Map<string, { rule: HostForward; panes: Pane[] }>()
+        const temp: { rule: HostForward; panes: Pane[] }[] = []
         for (const p of panes) {
           for (const f of p.params.portForwards ?? []) {
-            if (seen.has(forwardKey(f))) continue
-            seen.add(forwardKey(f))
-            temp.push(f)
+            const k = forwardKey(f)
+            if (savedKeys.has(k)) continue
+            const existing = tempByKey.get(k)
+            if (existing) {
+              existing.panes.push(p)
+              continue
+            }
+            const entry = { rule: f, panes: [p] }
+            tempByKey.set(k, entry)
+            temp.push(entry)
           }
         }
         if (!saved.length && !temp.length) continue
@@ -594,9 +642,20 @@ export const useSessions = defineStore('sessions', {
           title: h.label,
           sub: `${h.username}@${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}`,
           pane: panes[0],
+          panes,
           rows: [
-            ...saved.map((rule) => ({ rule, saved: true, running: panes.length > 0 })),
-            ...temp.map((rule) => ({ rule, saved: false, running: true }))
+            ...saved.map((rule) => ({
+              rule,
+              saved: true,
+              running: panes.some((p) => (p.openedForwards ?? []).includes(forwardKey(rule)))
+            })),
+            ...temp.map(({ rule, panes: tempPanes }) => ({
+              rule,
+              saved: false,
+              running: tempPanes.some((p) => (p.openedForwards ?? []).includes(forwardKey(rule))),
+              pane: tempPanes[0],
+              panes: tempPanes
+            }))
           ]
         })
       }
@@ -608,7 +667,14 @@ export const useSessions = defineStore('sessions', {
           title,
           sub: `${pane.params.username}@${pane.params.host}`,
           pane,
-          rows: temp.map((rule) => ({ rule, saved: false, running: true }))
+          panes: [pane],
+          rows: temp.map((rule) => ({
+            rule,
+            saved: false,
+            running: (pane.openedForwards ?? []).includes(forwardKey(rule)),
+            pane,
+            panes: [pane]
+          }))
         })
       }
       return out
@@ -636,6 +702,12 @@ export const useSessions = defineStore('sessions', {
         if (pane) return pane
       }
       return undefined
+    },
+    /** Owner of a session id, even after the pane cleared its dead id. */
+    sessionOwner(sessionId: string): { hostId?: string; key: string } | undefined {
+      const pane = this.paneBySession(sessionId)
+      if (pane) return { hostId: pane.params.hostId, key: connectOwnerKey(pane.params) }
+      return sessionOwners.get(sessionId)
     },
 
     async loadHosts(): Promise<void> {
@@ -1194,11 +1266,17 @@ export const useSessions = defineStore('sessions', {
       })
     },
     /** Records an interrupted upload so it can be resumed after a reconnect. */
-    async queueUpload(remoteDir: string, localPaths: string[]): Promise<void> {
+    async queueUpload(
+      remoteDir: string,
+      localPaths: string[],
+      hostId?: string,
+      sessionId?: string,
+      hostKey?: string
+    ): Promise<void> {
       if (!localPaths.length) return
       const prev = this.transferQueue
       this.transferQueue = [
-        { id: uid('xfer'), remoteDir, localPaths, at: Date.now() },
+        { id: uid('xfer'), remoteDir, localPaths, at: Date.now(), hostId, hostKey, sessionId },
         ...this.transferQueue
       ].slice(0, 20)
       try {
@@ -1229,11 +1307,17 @@ export const useSessions = defineStore('sessions', {
       await window.api.settings.set('transferQueue', toPlain(this.transferQueue))
     },
     /** Records an interrupted download so it can be resumed into its local dir. */
-    async queueDownload(sessionId: string, items: DownloadItem[], localDir: string, hostId?: string): Promise<void> {
+    async queueDownload(
+      sessionId: string,
+      items: DownloadItem[],
+      localDir: string,
+      hostId?: string,
+      hostKey?: string
+    ): Promise<void> {
       if (!items.length || !localDir) return
       const prev = this.downloadQueue
       this.downloadQueue = [
-        { id: uid('xfer'), sessionId, hostId, items, localDir, at: Date.now() },
+        { id: uid('xfer'), sessionId, hostId, hostKey, items, localDir, at: Date.now() },
         ...this.downloadQueue
       ].slice(0, 20)
       try {
@@ -1337,10 +1421,17 @@ export const useSessions = defineStore('sessions', {
           sftpSpeedMeta.delete(p.id)
         }
         const cancelled = isCancelled(p)
+        const transferOwner = p.sessionId ? this.sessionOwner(p.sessionId) : undefined
         // An upload that errored (usually a dropped session) is queued for
         // resume once the link returns.
         if (p.error && !cancelled && p.direction === 'up' && p.localPaths?.length) {
-          void this.queueUpload(p.remoteDir ?? '', p.localPaths)
+          void this.queueUpload(
+            p.remoteDir ?? '',
+            p.localPaths,
+            transferOwner?.hostId,
+            p.sessionId,
+            transferOwner?.key
+          )
         }
         // A failed download is queued so it can be batch-resumed into the same
         // local destination once the link returns.
@@ -1349,28 +1440,9 @@ export const useSessions = defineStore('sessions', {
             p.sessionId ?? '',
             p.items,
             p.localDir ?? '',
-            this.paneBySession(p.sessionId ?? '')?.params.hostId
+            transferOwner?.hostId,
+            transferOwner?.key
           )
-        }
-        // Audit the transfer for the security log (who moved what, if the pane
-        // maps back to a host). Only terminal events (done/error) are recorded.
-        if (p.done || p.error) {
-          // Main may emit a machine token (a sync job reports `sync`); the audit
-          // log and the notifications show the translated label, while the
-          // history entry below keeps the raw token so it stays stable.
-          const displayName = formatTransferName(p.name, t)
-          const owner = p.sessionId ? this.paneBySession(p.sessionId) : undefined
-          if (owner) {
-            void window.api.connLog.push({
-              at: Date.now(),
-              event: 'transfer',
-              host: owner.params.host,
-              port: owner.params.port || 22,
-              username: owner.params.username,
-              detail: p.error ? `${displayName} · ${formatTransferError(p.error, t)}` : displayName,
-              bytes: p.transferred
-            })
-          }
         }
         if (p.done || p.error) {
           if (!cancelled) {
@@ -1388,6 +1460,8 @@ export const useSessions = defineStore('sessions', {
           void this.pushTransferHistory({
             id: p.id,
             sessionId: p.sessionId,
+            hostId: transferOwner?.hostId,
+            hostKey: transferOwner?.key,
             name: p.name,
             direction: p.direction,
             bytes: p.transferred,
@@ -1839,7 +1913,8 @@ export const useSessions = defineStore('sessions', {
       const r = await window.api.ssh.forwardAdd(sid, rule)
       if (!r.ok) return { ok: false, error: forwardError(r) }
       pane.params.portForwards = [...(pane.params.portForwards ?? []), rule]
-      this.auditForward(pane, rule)
+      const key = forwardKey(rule)
+      pane.openedForwards = [...new Set([...(pane.openedForwards ?? []), key])]
       return { ok: true }
     },
     /** Stops a port forward on the active session and drops it from its pane. */
@@ -1856,34 +1931,16 @@ export const useSessions = defineStore('sessions', {
       const r = await window.api.ssh.forwardRemove(sid, { mode: mode ?? 'local', localPort })
       if (!r.ok) return { ok: false, error: forwardError(r) }
       const mm = mode ?? 'local'
-      if (pane?.params.portForwards) {
+      if (pane.params.portForwards) {
         pane.params.portForwards = pane.params.portForwards.filter(
           (f) => !((f.mode ?? 'local') === mm && f.localPort === localPort)
         )
       }
-      if (pane) {
-        void window.api.connLog.push({
-          at: Date.now(),
-          event: 'forward',
-          host: pane.params.host,
-          port: pane.params.port || 22,
-          username: pane.params.username,
-          detail: `remove ${mm} ${localPort}`
-        })
+      const key = `${mm}:${localPort}`
+      if (pane.openedForwards?.includes(key)) {
+        pane.openedForwards = pane.openedForwards.filter((k) => k !== key)
       }
       return { ok: true }
-    },
-    /** Records an add of a port forward into the security audit log. */
-    auditForward(pane: Pane | undefined, rule: HostForward): void {
-      if (!pane) return
-      void window.api.connLog.push({
-        at: Date.now(),
-        event: 'forward',
-        host: pane.params.host,
-        port: pane.params.port || 22,
-        username: pane.params.username,
-        detail: `add ${rule.mode ?? 'local'} ${rule.localPort}`
-      })
     },
     /** Focuses the tab/pane owning a live session id (history-result jump).
      *  Returns false when the session is already closed (nothing to jump to). */
@@ -2041,7 +2098,8 @@ export const useSessions = defineStore('sessions', {
             return { paneId: p.id, name, commands: labels, outputs: r && r.ok ? r.outputs : labels.map(() => null) }
           })
         )
-        this.compare[tabId] = { metric, service, items, at: Date.now() }
+        // The tab may have closed while the probes ran: don't retain its output.
+        if (this.tabs.some((t) => t.id === tabId)) this.compare[tabId] = { metric, service, items, at: Date.now() }
         return true
       } finally {
         this.comparing = ''
@@ -2094,7 +2152,10 @@ export const useSessions = defineStore('sessions', {
       // Close every pane except the source so the grid is clean.
       for (const pane of victims) {
         this.cancelReconnect(pane)
-        if (pane.sshSessionId) void window.api.ssh.disconnect(pane.sshSessionId)
+        if (pane.sshSessionId) {
+          delete this.latency[pane.sshSessionId]
+          void window.api.ssh.disconnect(pane.sshSessionId)
+        }
       }
       tab.panes = tab.panes.filter((p) => p.id === keep)
       // Open the remaining panes to fill the grid.
@@ -2133,6 +2194,7 @@ export const useSessions = defineStore('sessions', {
       const retiring = found.pane.sshSessionId
       if (retiring) {
         retireSession(retiring)
+        delete this.latency[retiring]
         void window.api.ssh.disconnect(retiring)
         found.pane.sshSessionId = undefined
       }
@@ -2166,6 +2228,11 @@ export const useSessions = defineStore('sessions', {
           readyTimeoutMs: this.connectTimeoutSec * 1000,
           shellIntegration: this.shellIntegration
         })
+      } catch (e) {
+        // A rejected invoke (e.g. hosts.json unreadable -> hosts-load-failed)
+        // used to leave the pane on "connecting" forever with an unhandled
+        // rejection. Treat it like any other failed connect.
+        result = { ok: false, error: ipcReason(e) || t('app.connectFail') }
       } finally {
         inFlight.delete(paneId)
       }
@@ -2178,8 +2245,13 @@ export const useSessions = defineStore('sessions', {
 
       if (result.ok && result.sessionId) {
         live.pane.sshSessionId = result.sessionId
+        rememberSessionOwner(result.sessionId, {
+          hostId: live.pane.params.hostId,
+          key: connectOwnerKey(live.pane.params)
+        })
         live.pane.status = 'connected'
         live.pane.errorCode = undefined
+        live.pane.openedForwards = result.openedForwards ?? []
         // A restore/unlock retry pre-set the attempt counter; leaving it set
         // would make the next real drop skip the 1s backoff tier.
         live.pane.reconnectAttempt = undefined
@@ -2381,6 +2453,7 @@ export const useSessions = defineStore('sessions', {
       // shows — regardless of whether auto-reconnect is enabled. Clearing it
       // also makes any trailing `closed` for this session a no-op.
       pane.sshSessionId = undefined
+      delete this.latency[sessionId]
       pane.status = 'error'
       // A multiplexed bridge that was already closed reports a machine code
       // (older builds sent the Chinese literal); show it in the UI language
@@ -2484,7 +2557,10 @@ export const useSessions = defineStore('sessions', {
         if (live) void window.api.ssh.input(live, 'exit\n')
       }
       this.cancelReconnect(pane)
-      if (pane.sshSessionId) void window.api.ssh.disconnect(pane.sshSessionId)
+      if (pane.sshSessionId) {
+        delete this.latency[pane.sshSessionId]
+        void window.api.ssh.disconnect(pane.sshSessionId)
+      }
       // Nearest pane in visual (layout DFS) order, so closing one focuses its
       // on-screen neighbour rather than an arbitrary insertion-order one.
       const order = collectPaneIds(tab.layout)
@@ -2510,12 +2586,16 @@ export const useSessions = defineStore('sessions', {
       if (tab) {
         for (const pane of tab.panes) {
           this.cancelReconnect(pane)
-          if (pane.sshSessionId) void window.api.ssh.disconnect(pane.sshSessionId)
+          if (pane.sshSessionId) {
+            delete this.latency[pane.sshSessionId]
+            void window.api.ssh.disconnect(pane.sshSessionId)
+          }
         }
       }
       const idx = this.tabs.findIndex((t) => t.id === id)
       if (idx < 0) return
       this.tabs.splice(idx, 1)
+      delete this.compare[id]
       if (this.activeId === id) {
         const next = this.tabs[idx] ?? this.tabs[idx - 1]
         this.activeId = next?.id ?? null

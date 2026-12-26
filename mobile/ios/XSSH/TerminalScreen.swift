@@ -53,7 +53,8 @@ struct TerminalScreen: View {
         Group {
             if embedded {
                 // 内屏关闭会话时整个终端先淡出(`leaving`,动画由 `RootView.close` 编排)。
-                core.opacity(model.leaving ? 0 : 1)
+                // 淡出期间不能再接触摸:零透明度的视图仍可命中,点一下会把键盘又弹出来。
+                core.opacity(model.leaving ? 0 : 1).allowsHitTesting(!model.leaving)
             } else { navChrome(core) }
         }
         // 端口转发面板:内屏的右侧竖条、外屏的系统工具栏、直板机的控制条三处入口都开它。
@@ -90,7 +91,7 @@ struct TerminalScreen: View {
                 .padding(.top, area.minY - full.minY)
                 .contentShape(Rectangle())
                 .onTapGesture { model.wantsKeyboard = true; model.selectClear(); menuAnchor = nil }
-                .gesture(terminalDrag(m))
+                .gesture(terminalDrag(m, inset: CGSize(width: area.minX - full.minX, height: area.minY - full.minY)))
                 .gesture(pinchGesture)
                 .onChange(of: size, initial: true) { _, size in
                     model.measured(
@@ -324,10 +325,12 @@ struct TerminalScreen: View {
     /// 终端上的单指手势,一个拖动手势管两件事(分开挂两个手势会互相抢,滚动就失灵了):
     /// - 按下后 0.4 秒内没有明显移动(<10pt)= 长按 → 开始选择(默认选一个词),手指不抬继续拖就扩展选区,松手弹出「复制 / 粘贴」;
     /// - 0.4 秒内手指动了 → 竖向拖动 = 滚动回滚历史,一格一行。
-    private func terminalDrag(_ m: TermMetrics) -> some Gesture {
+    private func terminalDrag(_ m: TermMetrics, inset: CGSize) -> some Gesture {
         func cell(_ p: CGPoint) -> (row: Int, col: Int, right: Bool) {
-            (max(0, Int(p.y / m.height)), max(0, Int(p.x / m.width)),
-             p.x.truncatingRemainder(dividingBy: m.width) > m.width / 2)
+            let x = max(0, p.x - inset.width)
+            let y = max(0, p.y - inset.height)
+            return (max(0, Int(y / m.height)), max(0, Int(x / m.width)),
+                    x.truncatingRemainder(dividingBy: m.width) > m.width / 2)
         }
         return DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { v in
@@ -370,7 +373,8 @@ struct TerminalScreen: View {
                 dragLast = 0
                 if selecting {
                     selecting = false
-                    menuAnchor = v.location     // 弹出的位置:最后手指落点
+                    // 弹出的位置:最后手指落点(减去 padding,和画布同一坐标系)
+                    menuAnchor = CGPoint(x: v.location.x - inset.width, y: v.location.y - inset.height)
                 }
             }
     }

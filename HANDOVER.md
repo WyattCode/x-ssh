@@ -1,3 +1,50 @@
+# 会话记录:M3.229(2026-12-26,全项目只读审查 + 全面修复;未发版)
+
+## 审查方式
+
+- 8 个并行只读审查代理(桌面主进程 SSH/工具模块、主进程 IPC/安全边界、渲染层状态与 lib、Vue 组件、Rust core+FFI、Android、iOS、构建/发布配置)+ 逐条读源码复核;工作区原有 CRLF 差异未动。
+- 修复清单与逐条说明见 `CHANGELOG.md` `[Unreleased]`。所有确认的问题都按根因修复,并给 X11 回退 cookie、KeyManager 保留名补了回归断言。
+
+## 主要修复
+
+- **主进程/安全**:打包下载目录授权 + `walkError`;延迟 `onConnect` 写已关闭流崩溃;0 字节断点下载 EEXIST;`execRemote` 超时通道泄漏/输出上限;X11 回退 cookie 可被客户端读到;`pipeStream` 背压取消挂起;转发/连接边界(`pendingRemoteForwards` 超时清理、`safeForwardOut/In` 单次回调、`partialDownloads` 清理与上限、`connect-timeout` transient);可执行文件授权集合(editor/openers/openWith)+ 危险扩展名拦截;保存对话框 `defaultPath` 清洗;`isAppUrl` 精确校验 + IPC 发送者 URL 校验;`userVerify:status` 发送者校验;`readBinaryFile` 流式封顶;`KeyManager` id 校验与导入大小上限;托盘/窗口清理生命周期。
+- **渲染层**:启动事件监听提前到首次 await 前;`runConnect` 捕获 IPC 拒绝;多窗格转发删除归属(含克隆临时规则副本),主进程仅在 `removed:true` 时写删除审计;`latency`/`compare` 清理与主题回滚;SFTP 续传/历史按主机隔离;`TextEditor` 保存快照;命令面板密码清空;HostEditor 重复跳板机选项;SettingsDialog 重复 toast;SftpDrawer 对话框聚焦/Enter/错误文案/重复 toast;PermDialog/SnippetVarsDialog 按钮 Enter。
+- **移动端**:Rust 覆盖上传拒绝目录目标、核心禁用 OSC 52;Android 加锁主机编辑后重新封存并清明文、重连保留错误分类并在取消/reattach 失败时释放 transport、SAF 上传名 `localSafe`、dev 入口仅调试包;iOS `HostStore.save` 失败回滚 Keychain、`delete` 返回结果、终端手势扣除折叠偏移、leaving 时禁命中、Info.plist 版本变量。
+- **文档**:`docs/signing.md` 同步当前 NSIS/签名配置;CI 的 Electron/esbuild 校验错误文案指向 `package.json` 的 `allowScripts`(npm 12+ 的安装脚本白名单,已保留)。
+
+## 二次复核(同日)
+
+- 4 个只读复核代理逐段审阅本次 diff(忽略 CRLF),确认并修复:
+  - Android `Sessions.kt` 重连重构丢失 `result` 导致编译失败/错误分类丢失(同时补 `Session`/`Shell` 导入,取消与 reattach 失败均释放新 transport)。
+  - `allowScripts` 是 npm 12+ 的安装脚本白名单,首次复核误删,已原样恢复;CI 错误文案改为 `package.json allowScripts`。
+  - `revealHistory` 的 `path-invalid` 不再本地化:在 `sftpErrorText` 补 `path-invalid`/`file-too-large` 映射。
+  - 并发 `setPref` 回滚竞态:加请求序号与 `confirmedPref`,失败(含 IPC 异常)回到最后一次确认值。
+  - 旧版无归属历史/上传条目操作被隐藏:恢复显式操作;上传/下载/历史补 `hostKey`(快速连接)与 session→owner 缓存,旧条目仍可续传;修正续传成功计数。
+  - `closePane`/`applyLayoutPreset` 补清理 `latency`。
+  - 设置页手工输入 opener 路径流程被授权校验打断:新增 opener 改为原生选择器选程序;危险扩展名补充 `.py/.pyw/.scf/.cpl/.msc` 等与 Windows 尾随点/空格、ADS 冒号;脚本宿主/启动器/解释器拒绝作为 editor/opener。
+  - `openRemoteForward` 超时后迟到回调可能清掉新预约/停掉新监听:预约改为 token Map,仅清理自己且仅当端口未被新规则占用。
+  - X11 回退文件:修复 `readLocalX11Cookie` 回退读取导致 `ensureXauthority` 二次调用返回损坏主文件;回退文件改为主 Xauthority 同目录 sibling(`${primary}.xssh-alt-${display}`),不再用共享 tmpdir 可预测路径。
+
+## 验证
+
+- `tsc`(node)+ `vue-tsc`(web)通过;`lint:i18n`(桌面/手机/main)、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 完整 vitest **115 文件 1053 通过 | 2 skip**(含 KeyManager 保留名/导入坏 `.pub`/加密密钥坏 `.pub`/稳定排序测试、X11 回退 cookie 断言、sftpError 映射、主锁并发/epoch/串行化测试、远端转发超时/取消/迟到回调测试、连接超时/迟到 shell 测试)。
+- Rust: `cargo test --workspace` 71 通过 + 1 通过(live 测试 7 ignored),`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 未验证:本机没有 Android SDK/gradle、iOS `Core/XSSHCore.xcframework` 未构建,所以 Android Kotlin 与 iOS Swift 改动未编译(二次复核时人工核对了 Android 导入/类型);未在 Windows/macOS 真机运行;未发版。
+
+## 全面修复补充(同日)
+
+- 对照 `docs/reviews/REVIEW_DGX2_B.md` 逐条复核旧审查遗留:F7/F10/F11/F13 及 F4 收尾修复:
+  - `validatePublicKey` 放宽空白/证书/`ssh-dss` 并统一规范化为 `type blob [comment]`;导入时合法 `.pub` 格式不再误删私钥,坏 `.pub` 在无口令时派生公钥、加密密钥时明确失败(不再静默留下无法发布/撤销的密钥),`publicKey()` 对损坏 `.pub` 回退派生;密钥列表同 mtime 按 id 稳定排序。
+  - `MasterLock` 并发相同口令共享一次 scrypt;epoch 变化不计失败/退避;`setPassphrase`/`forget` 串行化并隔离 `settingPassphrase` 期间的 verify,避免内存与落盘锁状态分叉。
+  - 连接结果新增 `openedForwards`,状态栏/转发页只统计实际绑定成功的规则;绑定失败的临时规则也可移除;临时规则行会汇总并清理被 split/duplicate/layout 克隆到其他窗格的副本。
+  - `closeForwards` 取消本会话在途远端转发预约,超时/取消后的迟到回调按 token 判定,且仅当存在活跃 handler 时才跳过 `unforwardIn`;补 F4/F12 回归测试(`forwardReview`、`connectTimeout`)。
+  - 移除渲染层已失效的 `connLog.push` 写入(主进程 `SshManager` 审计已覆盖传输/转发;`removeForward` 仅在 `removed:true` 时写删除审计)。
+  - 原生可执行授权集合改为共享初始化 Promise,避免并发首次读取时丢失刚通过选择器加入的授权。
+- 验证:完整 vitest **115 文件 1053 通过 | 2 skip**;typecheck(node/web)、i18n lint、contrast、electron-vite build + ESM 检查通过;Rust `cargo test --workspace` 71 + 1 通过(7 ignored),clippy `-D warnings` 通过。
+
+---
+
 # 会话记录:M3.228(2026-12-26,macOS 安装包 Gatekeeper 报「已损坏」修复;v0.8.11 已发)
 
 ## 根因(用户报告 macOS 安装包损坏)

@@ -649,9 +649,27 @@ suspend fun buildHostForSave(activity: android.app.Activity, draft: HostDraft): 
         fail(UiText(R.string.edit_err_lock_off_failed))
         return null
     }
-    // 开关状态没变(一直锁着,只是改了点别的):密文由 HostStore.save 按 `lockSecrets`
-    // 重新封 —— 窗口刚验开,这一步这次会真的写进去。
-    if (wantsLock == wasLocked) return host
+    // 开关状态没变(一直锁着):没改凭据就原样返回;改了明文则必须重新封好并清掉
+    // 明文,否则返回的 Host 会同时带着新明文和旧密文 —— 连接时 unlockCredentials 优先
+    // 旧密文(用旧密码),编辑器也能不经验证再次显示明文。
+    if (wantsLock == wasLocked) {
+      if (host.password.isEmpty() && host.keyData.isEmpty() && host.keyPassphrase.isEmpty()) return host
+      val sealed = withContext(Dispatchers.IO) {
+        Secrets.enableLock(listOf(host.password, host.keyData, host.keyPassphrase))
+      }
+      if (sealed == null) {
+        fail(UiText(R.string.edit_err_lock_on_failed))
+        return null
+      }
+      return host.copy(
+        password = "",
+        keyData = "",
+        keyPassphrase = "",
+        lockedPassword = carriedLocked(sealed[0], host.lockedPassword, true),
+        lockedKeyData = carriedLocked(sealed[1], host.lockedKeyData, true),
+        lockedKeyPassphrase = carriedLocked(sealed[2], host.lockedKeyPassphrase, true),
+      )
+    }
 
     // 两条路都产出"三条密文",只是用的密钥不同;一律装回 Host 的 `locked*` 字段,
     // 明文字段不落盘(见 HostStore.save)。
