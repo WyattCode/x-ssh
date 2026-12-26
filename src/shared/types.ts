@@ -78,6 +78,10 @@ export interface Host {
   /** Delay in ms before the startup command(s) are sent (lets the login shell
    *  and any slow MOTD finish first). Default no delay when unset. */
   onConnectDelayMs?: number
+  /** Per-host keepalive interval in seconds (unset = global; 0 disables). */
+  keepaliveSec?: number
+  /** Per-host connect timeout in seconds (unset = global). */
+  connectTimeoutSec?: number
   /** Optional last-used timestamp (ms) for sorting the palette. */
   lastUsedAt?: number
   color?: string
@@ -314,7 +318,8 @@ export interface ConnectParams {
   onConnectDelayMs?: number
   /** Reuse a shared connection to the same host (connection multiplexing). */
   multiplex?: boolean
-  /** Connect timeout in ms (default 20000). Kept global in the store. */
+  /** Connect timeout in ms (default 20000). Global default from the store; a
+   *  saved host's `connectTimeoutSec` overrides it in main. */
   readyTimeoutMs?: number
 }
 

@@ -1,3 +1,23 @@
+# 会话记录:M3.234(2026-12-27,新增单主机保活/连接超时覆盖)
+
+## 功能
+
+- 主机编辑器「网络」页新增「保活间隔」与「连接超时」两项：留空跟随全局设置，保活间隔 0 表示关闭该主机保活；保存时按 0–600 / 1–300 秒夹取，非法输入视为跟随全局。
+- `Host` 新增可选 `keepaliveSec` / `connectTimeoutSec`；`shared/hostTiming.ts` 提供 `clampHostTiming`、`resolveKeepaliveMs`、`resolveConnectTimeoutMs`（主进程与编辑器共用）。
+- 主进程在普通 `ssh:connect`、发布/撤销公钥的一次性连接（`withTempHosts`）、后台 OS 探测（`quietParams`）应用主机覆盖；`quietExec` 把 `keepaliveMs` / `readyTimeoutMs` 传给 `baseConfig`，未显式指定总超时时用 `max(20s, readyTimeoutMs + 5s)`，显式 `timeoutMs` 仍优先。
+- OpenSSH 配置导入/导出同步：导出写 `ServerAliveInterval` / `ConnectTimeout`，导入解析同名关键字（0–600 / 1–300，首值优先，支持 `Host *` 默认）并映射到 `Host`。
+
+## 复核
+
+- 审查代理发现并修复：`quietExec` 原来忽略 `quietParams` 附带的 `keepaliveMs` / `readyTimeoutMs`（仍用固定 12s/20s），现已传入并同步总超时；补 `hostTiming`、ssh config 解析/导出测试。
+
+## 验证
+
+- 完整 vitest **121 文件 1090 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 未做真机 GUI 点击验证；未发版。
+
+---
+
 # 会话记录:M3.233(2026-12-27,新增 OpenSSH known_hosts 导入)
 
 ## 功能

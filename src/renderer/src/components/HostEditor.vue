@@ -15,6 +15,11 @@ import Icon from './Icon.vue'
 import OsIcon from './OsIcon.vue'
 import { PRESETS } from '../lib/terminalThemes'
 import { effectiveGroups } from '../../../shared/hostGroups'
+import {
+  clampHostTiming,
+  CONNECT_TIMEOUT_MAX_SEC,
+  KEEPALIVE_MAX_SEC
+} from '../../../shared/hostTiming'
 import type { AuthMethod, ForwardMode, Host, ManagedKey } from '../../../shared/types'
 
 const props = defineProps<{ open: boolean; host: Host | null }>()
@@ -67,6 +72,8 @@ const form = reactive({
   x11Forward: false,
   onConnect: '',
   onConnectDelayMs: 0,
+  keepaliveSec: '' as number | string,
+  connectTimeoutSec: '' as number | string,
   proxyOn: false,
   proxyHost: '',
   proxyPort: 1080,
@@ -134,7 +141,16 @@ const tabLabel = (tb: Tab): string =>
 function tabMarked(tb: Tab): boolean {
   if (tb === tab.value) return false
   if (tb === 'org') return form.tags.length > 0 || !!form.color || groupSelect.value !== ''
-  if (tb === 'net') return !!form.jumpHostId || form.proxyOn || form.forwards.length > 0 || form.agentForward || form.x11Forward
+  if (tb === 'net')
+    return (
+      !!form.jumpHostId ||
+      form.proxyOn ||
+      form.forwards.length > 0 ||
+      form.agentForward ||
+      form.x11Forward ||
+      form.keepaliveSec !== '' ||
+      form.connectTimeoutSec !== ''
+    )
   if (tb === 'term') return !!form.onConnect.trim() || !!form.terminalTheme || !!form.terminalFontFamily.trim()
   return false
 }
@@ -249,6 +265,8 @@ watch(
       x11Forward: !!h?.x11Forward,
       onConnect: h?.onConnect ?? '',
       onConnectDelayMs: h?.onConnectDelayMs ?? 0,
+      keepaliveSec: h?.keepaliveSec ?? '',
+      connectTimeoutSec: h?.connectTimeoutSec ?? '',
       proxyOn: !!h?.proxy,
       proxyHost: h?.proxy?.host ?? '',
       proxyPort: h?.proxy?.port ?? 1080,
@@ -661,6 +679,8 @@ async function save(): Promise<void> {
     x11Forward: form.x11Forward || undefined,
     onConnect: form.onConnect.trim() || undefined,
     onConnectDelayMs: Number(form.onConnectDelayMs) > 0 ? Number(form.onConnectDelayMs) : undefined,
+    keepaliveSec: clampHostTiming(form.keepaliveSec, 0, KEEPALIVE_MAX_SEC),
+    connectTimeoutSec: clampHostTiming(form.connectTimeoutSec, 1, CONNECT_TIMEOUT_MAX_SEC),
     portForwards: forwards.length ? forwards : undefined,
     proxy: form.proxyOn && form.proxyHost.trim()
       ? {
@@ -1094,6 +1114,36 @@ async function remove(): Promise<void> {
                 <input v-model="form.x11Forward" type="checkbox" class="switch" />
               </label>
               <p class="sub-hint jump-hint">{{ t('host.x11ForwardHint') }}</p>
+
+              <div class="row">
+                <label class="r-label" for="he-keepalive">{{ t('set.conn.interval') }}</label>
+                <input
+                  id="he-keepalive"
+                  v-model.number="form.keepaliveSec"
+                  class="box mono port-box"
+                  type="number"
+                  min="0"
+                  :max="KEEPALIVE_MAX_SEC"
+                  :placeholder="t('host.followGlobal')"
+                  :title="t('set.conn.keepaliveDesc')"
+                />
+                <span class="unit">{{ t('set.conn.seconds') }}</span>
+              </div>
+              <div class="row">
+                <label class="r-label" for="he-ctimeout">{{ t('set.conn.timeoutVal') }}</label>
+                <input
+                  id="he-ctimeout"
+                  v-model.number="form.connectTimeoutSec"
+                  class="box mono port-box"
+                  type="number"
+                  min="1"
+                  :max="CONNECT_TIMEOUT_MAX_SEC"
+                  :placeholder="t('host.followGlobal')"
+                  :title="t('set.conn.timeoutDesc')"
+                />
+                <span class="unit">{{ t('set.conn.seconds') }}</span>
+              </div>
+              <p class="sub-hint jump-hint">{{ t('host.timingHint') }}</p>
             </div>
           </section>
 

@@ -14,6 +14,7 @@ import { IPC, PREFS_ARG } from '../shared/ipc'
 import { COMPARE_METRICS, DEFAULT_COMPARE_SERVICE, isValidService, type CompareMetric } from '../shared/compare'
 import { dimHex, mixHex } from '../shared/dim'
 import { hasActiveNetworkInterface } from '../shared/network'
+import { resolveConnectTimeoutMs, resolveKeepaliveMs } from '../shared/hostTiming'
 import type { HostPatch } from '../shared/hostGroups'
 import type { ConnectParams, Host, HostForward, ForwardMode, JumpConfig, KeyErrorCode, LocalEntry, Snippet, ThemePref, UiPrefs, UploadOverwrite } from '../shared/types'
 import { readLaunchTarget, targetFromUrl, PROTOCOL } from '../shared/launchTarget'
@@ -715,6 +716,18 @@ async function pushConnLog(e: ConnLogEntry): Promise<void> {
   await settings.set('connectionLog', [e, ...all].slice(0, 200))
 }
 
+/** Global timing defaults with any per-host override applied. */
+async function hostConnectTiming(h: Host): Promise<{ keepaliveMs: number; readyTimeoutMs: number }> {
+  const ka = await settings.get<number>('keepaliveSec')
+  const ct = await settings.get<number>('connectTimeoutSec')
+  const fallbackKa = typeof ka === 'number' && ka >= 0 ? ka * 1000 : 20_000
+  const fallbackCt = typeof ct === 'number' && ct > 0 ? ct * 1000 : 20_000
+  return {
+    keepaliveMs: resolveKeepaliveMs(h, fallbackKa),
+    readyTimeoutMs: resolveConnectTimeoutMs(h, fallbackCt)
+  }
+}
+
 // ---- One-shot multi-host operations (publish / revoke a key) ----
 // Connects to each saved host with its own credentials, runs `fn` on a
 // one-shot session, tears that session down, and collects per-host results.
@@ -738,7 +751,8 @@ async function withTempHosts(
       keyPath: h.keyPath,
       hostId: h.id,
       agentForward: h.agentForward,
-      x11Forward: h.x11Forward
+      x11Forward: h.x11Forward,
+      ...(await hostConnectTiming(h))
     }
     try {
       if (store.isLocked && !params.password && !params.passphrase) {
@@ -918,6 +932,8 @@ async function importSshConfig(): Promise<{
       group: 'OpenSSH',
       agentForward: c.agentForward || undefined,
       x11Forward: c.x11Forward || undefined,
+      keepaliveSec: c.keepaliveSec,
+      connectTimeoutSec: c.connectTimeoutSec,
       portForwards: c.forwards?.length ? c.forwards : undefined
     }
     await store.save(host)
@@ -1057,7 +1073,15 @@ async function quietJumpConfig(jumpId: string): Promise<JumpConfig | null> {
 /** Connect params for an unattended login with the host's saved credentials;
  *  null when there's nothing to log in with (password auth, none saved). */
 async function quietParams(h: Host): Promise<ConnectParams | null> {
-  const p: ConnectParams = { host: h.host, port: h.port, username: h.username, auth: h.auth, keyPath: h.keyPath, hostId: h.id }
+  const p: ConnectParams = {
+    host: h.host,
+    port: h.port,
+    username: h.username,
+    auth: h.auth,
+    keyPath: h.keyPath,
+    hostId: h.id,
+    ...(await hostConnectTiming(h))
+  }
   if (h.auth === 'password') {
     p.password = await store.getPassword(h.id)
     if (!p.password) return null
@@ -2102,6 +2126,9 @@ function registerIpc(): void {
           params.proxy.password = await store.getProxyPassword(params.hostId)
         }
         if (params.multiplex === undefined) params.multiplex = (await settings.get<boolean>('connectionMultiplex')) === true
+        // Per-host timing overrides win over the global values the renderer sent.
+        if (h.keepaliveSec !== undefined) params.keepaliveMs = resolveKeepaliveMs(h, params.keepaliveMs ?? 20_000)
+        if (h.connectTimeoutSec !== undefined) params.readyTimeoutMs = resolveConnectTimeoutMs(h, params.readyTimeoutMs ?? 20_000)
         const jumpId = params.jumpHostId ?? h.jumpHostId
         if (jumpId) {
           const jh = (await store.list()).find((x) => x.id === jumpId)

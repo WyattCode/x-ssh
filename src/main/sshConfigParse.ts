@@ -27,6 +27,10 @@ export interface SshConfigHost {
   proxyJump?: string
   agentForward?: boolean
   x11Forward?: boolean
+  /** ServerAliveInterval in seconds (0 disables keepalive). */
+  keepaliveSec?: number
+  /** ConnectTimeout in seconds. */
+  connectTimeoutSec?: number
   forwards?: HostForward[]
 }
 
@@ -140,6 +144,16 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
       case 'forwardx11':
         setOnce(target, 'x11Forward', /^yes/i.test(rest))
         break
+      case 'serveraliveinterval': {
+        const n = Number(rest.split(/\s+/)[0])
+        if (Number.isInteger(n) && n >= 0 && n <= 600) setOnce(target, 'keepaliveSec', n)
+        break
+      }
+      case 'connecttimeout': {
+        const n = Number(rest.split(/\s+/)[0])
+        if (Number.isInteger(n) && n >= 1 && n <= 300) setOnce(target, 'connectTimeoutSec', n)
+        break
+      }
       case 'localforward': {
         // "LocalForward [bind:]port host:port"; the bind address is ignored
         // (we always listen on localhost).
@@ -176,6 +190,8 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
     identityFile: h.identityFile ?? defaults.identityFile,
     proxyJump: h.proxyJump !== undefined ? h.proxyJump || undefined : defaults.proxyJump || undefined,
     agentForward: h.agentForward ?? defaults.agentForward,
-    x11Forward: h.x11Forward ?? defaults.x11Forward
+    x11Forward: h.x11Forward ?? defaults.x11Forward,
+    keepaliveSec: h.keepaliveSec ?? defaults.keepaliveSec,
+    connectTimeoutSec: h.connectTimeoutSec ?? defaults.connectTimeoutSec
   }))
 }

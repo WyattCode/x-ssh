@@ -70,6 +70,12 @@ describe('buildSshConfig', () => {
     expect(buildSshConfig([host({ label: '', username: '' })])).toContain('Host 10.0.0.1')
   })
 
+  it('exports per-host keepalive and connect timeout overrides', () => {
+    const cfg = buildSshConfig([host({ keepaliveSec: 0, connectTimeoutSec: 45 })])
+    expect(cfg).toContain('ServerAliveInterval 0')
+    expect(cfg).toContain('ConnectTimeout 45')
+  })
+
   it('writes HostName/Port always, and never a stored password', () => {
     const cfg = buildSshConfig([host({ port: 2222 })])
     expect(cfg).toContain('HostName 10.0.0.1')

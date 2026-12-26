@@ -73,6 +73,24 @@ describe('parseSshConfig', () => {
     expect(hosts).toEqual([])
   })
 
+  it('reads ServerAliveInterval and ConnectTimeout, with Host * defaults', () => {
+    const hosts = parse(
+      [
+        'Host *',
+        '  ServerAliveInterval 30',
+        '  ConnectTimeout 45',
+        'Host pinned',
+        '  ServerAliveInterval 0',
+        '  ConnectTimeout 999'
+      ].join('\n')
+    )
+    expect(hosts[0]).toMatchObject({ host: 'pinned', keepaliveSec: 0, connectTimeoutSec: 45 })
+    const plain = parse(
+      ['Host *', '  ServerAliveInterval 30', '  ConnectTimeout 45', 'Host plain'].join('\n')
+    )
+    expect(plain[0]).toMatchObject({ keepaliveSec: 30, connectTimeoutSec: 45 })
+  })
+
   it('keeps multiple LocalForward lines', () => {
     const [h] = parse(
       ['Host db', '  LocalForward 5432 db.local:5432', '  LocalForward 6379 redis.local:6379'].join('\n')

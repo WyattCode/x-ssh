@@ -89,6 +89,8 @@ export function buildSshConfig(hosts: Host[]): string {
     if (h.auth === 'key' && h.keyPath) add(line('IdentityFile', h.keyPath))
     if (h.agentForward) lines.push('\tForwardAgent yes')
     if (h.x11Forward) lines.push('\tForwardX11 yes')
+    if (h.keepaliveSec !== undefined) add(line('ServerAliveInterval', h.keepaliveSec))
+    if (h.connectTimeoutSec !== undefined) add(line('ConnectTimeout', h.connectTimeoutSec))
     if (h.jumpHostId) {
       const j = byId.get(h.jumpHostId)
       const jAlias = j && alias.get(j.id)

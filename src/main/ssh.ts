@@ -4055,7 +4055,7 @@ export class SshManager {
    *  renderer and no session is registered. Only for a server whose host key is
    *  already on record — an unknown key is never trusted here (that decision
    *  belongs to the user, on a real connect), a changed one aborts. */
-  async quietExec(params: ConnectParams, cmd: string, timeoutMs = 20_000): Promise<string> {
+  async quietExec(params: ConnectParams, cmd: string, timeoutMs?: number): Promise<string> {
     const port = params.port || 22
     await this.knownHosts.load()
     if (!this.knownHosts.get(params.host, port)) throw new Error('host key not on record')
@@ -4064,7 +4064,14 @@ export class SshManager {
     if (params.jump && !this.knownHosts.get(params.jump.host, params.jump.port || 22)) {
       throw new Error('jump host key not on record')
     }
-    const config = SshManager.baseConfig(params.host, port, params.username, undefined, 12_000)
+    const readyTimeoutMs = params.readyTimeoutMs ?? 12_000
+    const config = SshManager.baseConfig(
+      params.host,
+      port,
+      params.username,
+      params.keepaliveMs,
+      readyTimeoutMs
+    )
     config.hostVerifier = (hashedKey: string, cb: (valid: boolean) => void): void => {
       cb(this.knownHosts.accepts(params.host, port, hashedKey))
     }
@@ -4091,7 +4098,12 @@ export class SshManager {
         else resolve(out)
       }
       // Covers the whole thing, including a proxy or hop that never answers.
-      const timer = setTimeout(() => finish(new Error('timeout')), timeoutMs)
+      // With a per-host connect timeout, leave room for the handshake timeout
+      // to win rather than cutting the probe off at the old fixed 20s.
+      const timer = setTimeout(
+        () => finish(new Error('timeout')),
+        timeoutMs ?? Math.max(20_000, readyTimeoutMs + 5_000)
+      )
       const run = async (): Promise<void> => {
         if (params.jump) {
           const hop = await this.connectJump(params.jump, params.host, port)
