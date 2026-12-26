@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
+## [0.8.14] - 2026-12-27
+
+### Fixed
+- **离线检测二次复核修复**:当 Chromium 持续报告 `navigator.onLine === false` 但主进程确认网卡在线时继续轮询,后续真实断网(`false → false` 无 `offline` 事件)仍能触发离线状态;`hasActiveNetworkInterface` 排除完整 IPv6 链路本地范围 `fe80::/10`(`fe80–febf`),不再把 `fe90::` 等误判为在线。
+- **离线顶栏标签与对比度**:为标签栏的离线标签预留弹性空间(多标签/窄窗口不再被挤成 0 宽而消失,放不下时省略号并保留 `title`);离线状态下将 `--text-dim`/`--text-faint` 向 `--text` 混合、生产标记改用 `--text`,在 25%/35% 警告色底上保持 WCAG AA 4.5:1 对比度。
+
 ## [0.8.13] - 2026-12-27
 
 ### Fixed
