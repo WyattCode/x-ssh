@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
+## [0.8.13] - 2026-12-27
+
+### Fixed
+- **离线提示误报**:`navigator.onLine` 跟随 Windows NLA 的「Internet 连接」判定,在有外网(代理/VPN/NCSI 受限)时也会返回 `false`,导致顶栏一直显示「网络已断开，离线中」。现在 `navigator.onLine` 为 `false` 时由主进程检查本机网络接口(`hasActiveNetworkInterface`,忽略 loopback/APIPA/link-local),任一来源在线就不显示离线;离线期间每 5 秒复核一次,即使 Chromium 不再派发 `online` 事件也能恢复;唤醒时同样复核。
+- **离线提示改为整个顶栏着色**:移除标签栏上方单独的黄色横条;离线时左侧主机栏顶栏、标签栏、当前标签页与 Windows 标题栏按钮区域统一使用 `--warn` 25% 混色,离线文案内嵌在标签栏的拖拽区,不再把标签栏向下挤。
+
 ## [0.8.12] - 2026-12-27
 
 ### Fixed
