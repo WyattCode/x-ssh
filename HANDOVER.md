@@ -1,3 +1,44 @@
+# 会话记录:M3.231(2026-12-27,离线提示误报修复 + 整个顶栏着色;v0.8.14 已发)
+
+## 用户报告
+
+- 截图显示顶栏出现「网络已断开，离线中」,但实际有外网、SSH 会话正常(45 ms / 52s);用户要求离线时整个顶栏都应着黄色,而不是单独一条横幅。
+- 原因:离线状态直接取 Chromium 的 `navigator.onLine`,它跟随 Windows NLA 的「Internet 连接」判定,代理/VPN/NCSI 受限时会误报 `false`;旧实现只在标签栏上方插入一条独立 `.offline-banner`。
+
+## 修复
+
+- 新增 `src/shared/network.ts` 的 `hasActiveNetworkInterface`:主进程通过 `os.networkInterfaces()` 检查是否存在非 loopback、非 APIPA(`169.254/16`)、非 IPv6 link-local(`fe80::/10`)的接口;`navigator.onLine === false` 时用 IPC `app:networkStatus` 复核,任一来源在线即不显示离线。
+- 离线期间(或 Chromium 持续报告离线时)每 5 秒复核一次,即使没有 `online`/`offline` 事件也能从误报或后续真实断网中恢复;`powerMonitor` 唤醒时同样复核;离线 toast 去重。
+- 移除 `.offline-banner`;离线时 `HostRail` 顶栏、`TabBar`、当前活动标签页、Windows 标题栏按钮区域统一使用 `--warn` 25%/35% 混色;离线文案内嵌到标签栏拖拽区,预留弹性空间并在窄窗口省略(带 `title`),不再被多标签挤成 0 宽。
+- 离线顶栏将 `--text-dim`/`--text-faint` 向 `--text` 混合、生产标记使用 `--text`,25%/35% 黄底上最小对比度 5.11:1(满足 AA 4.5:1);Windows 标题栏按钮颜色由主进程 `offlineBarColor` 使用同一混色公式(`mixHex`)同步。
+- 提交:`5027867`(初版)、`bf1b506`(二次复核修复)、`e6ca344`(`chore: release 0.8.14`);tag `v0.8.13` 已删除,`v0.8.14` 已推。
+
+## 二次复核
+
+- 两个只读审查代理复核 `5027867`:确认并修复了离线标签被多标签挤成 0 宽、离线顶栏次级文字对比度不足(最低 2.77:1)两个问题;同时自查修复 Chromium 持续报离线时轮询被提前停止、IPv6 link-local 仅排除 `fe80:` 未覆盖 `fe90::`–`febf::` 两个问题。
+- 修复后重新计算对比度:暗色/亮色离线栏与活动标签上最小 5.11:1;`check-contrast` 通过。
+
+## 验证
+
+- `tsc`(node)+ `vue-tsc`(web)、`lint:i18n`(桌面/手机/main)、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 完整 vitest **116 文件 1058 通过 | 2 skip**(新增 `network.test.ts`、`dim.test.ts` `mixHex` 用例)。
+- 本机实跑 `hasActiveNetworkInterface(os.networkInterfaces())` 返回 `true`。
+- 未验证:Windows 真机离线/在线切换、Windows 标题栏按钮实际观感;macOS 带 quarantine 双击;Android/iOS 未编译。
+
+## 发版(v0.8.14,2026-12-27)
+
+- tag CI run `52006960213`:`test-build`、`rust-core`、`release`(Windows)成功;`release-mac` 因 GitHub `macos-26` runner 排队被取消两次(每次约 15 分钟,非代码问题)。
+- 改为本机 macOS arm64(Xcode 27.3、Node 22.24.0)执行 `npm rebuild ssh2 cpu-features` 后本地构建 dmg/zip;校验:zip 内 app `codesign --verify --deep --strict` 通过(`Signature=adhoc`、`Sealed Resources ... files=129`、含 `sshcrypto.node`/`cpufeatures.node`),`verify-release-manifest.mjs` 通过,`hdiutil verify` 通过,sha256 写入 `SHA256SUMS-macos.txt`。
+- 手动上传 6 个 macOS 资产到 Release `v0.8.14`;Release 非 draft/prerelease,已标为 **Latest**,9 个资产齐全:
+  - `X-SSH-Setup-0.8.14.exe` 81,794,933 B
+  - `X-SSH-0.8.14-arm64.dmg` 101,629,802 B
+  - `X-SSH-0.8.14-arm64-mac.zip` 98,157,439 B
+  - 两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`
+- 校验:`releases/latest/download/latest.yml` 与 `latest-mac.yml` 均 302 → `v0.8.14`;`latest.yml`/`latest-mac.yml` 中 size 与 sha512 和本地产物一致;`SHA256SUMS-macos.txt` 两行 sha256 与本地一致。
+- 未验:Windows 真机 `0.8.12 → 0.8.14` 自动更新;打包后的 macOS app 在带 quarantine 的浏览器下载场景实机双击。
+
+---
+
 # 会话记录:M3.230(2026-12-27,全面修复提交、v0.8.12 发布与校验)
 
 ## 提交与发布
