@@ -94,6 +94,7 @@ const DESC_KEY: Record<RebindableAction, string> = {
   newTab: 'newTab',
   closeTab: 'closeTab',
   reopenTab: 'reopenTab',
+  reconnect: 'reconnect',
   nextTab: 'nextTab',
   prevTab: 'prevTab',
   split: 'split',

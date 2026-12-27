@@ -315,6 +315,9 @@ function onGlobalKey(e: KeyboardEvent): void {
     reopenTab: () => {
       if (onTerm) store.reopenClosedTab()
     },
+    reconnect: () => {
+      if (onTerm && store.activePane) void store.reconnect(store.activePane.id)
+    },
     nextTab: () => {
       store.nextTab(1)
       if (store.tabs.length) store.setPage('terminal')

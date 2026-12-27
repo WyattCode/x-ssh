@@ -245,6 +245,17 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
       }
     })
   }
+  if (store.activePane && matchesAction('重连 重新连接 当前 面板 会话 reconnect current pane')) {
+    actions.push({
+      kind: 'action',
+      title: t('pal.reconnectPane'),
+      sub: t('pal.reconnectPaneDesc'),
+      icon: 'refresh',
+      run: () => {
+        if (store.activePane) void store.reconnect(store.activePane.id)
+      }
+    })
+  }
   if (matchesAction('重新打开 关闭 标签页 reopen closed tab')) {
     actions.push({
       kind: 'action',

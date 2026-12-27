@@ -1,3 +1,16 @@
+# 会话记录:M3.241(2026-12-27,重连当前面板快捷键)
+
+## 改动
+
+- 新增可改键快捷键 `Mod+Shift+R`（设置 → 快捷键 → 连接与标签）与命令面板「重新连接当前面板」，调用 `store.reconnect(activePane.id)` 断开并重建当前焦点窗格会话。
+- 同步 `SettingsDialog` 动作描述映射与三语 i18n，README 快捷键表补充。
+
+## 验证
+
+- 完整 vitest **124 文件 1114 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.240(2026-12-27,OpenSSH 端口转发导入/导出补全)
 
 ## 改动

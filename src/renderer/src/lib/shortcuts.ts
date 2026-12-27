@@ -28,6 +28,7 @@ export type RebindableAction =
   | 'newTab'
   | 'closeTab'
   | 'reopenTab'
+  | 'reconnect'
   | 'nextTab'
   | 'prevTab'
   | 'split'
@@ -50,6 +51,7 @@ const BASE_BINDINGS: Record<RebindableAction, string> = {
   newTab: 'Mod+T',
   closeTab: 'Mod+W',
   reopenTab: 'Mod+Shift+T',
+  reconnect: 'Mod+Shift+R',
   nextTab: 'Ctrl+Tab',
   prevTab: 'Ctrl+Shift+Tab',
   split: 'Mod+Shift+D',
@@ -128,6 +130,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: D.newTab, key: 'newTab' },
       { keys: D.closeTab, key: 'closeTab' },
       { keys: D.reopenTab, key: 'reopenTab' },
+      { keys: D.reconnect, key: 'reconnect' },
       { keys: D.nextTab, key: 'nextTab' },
       { keys: D.prevTab, key: 'prevTab' },
       { keys: 'Mod+1 … Mod+8', key: 'jumpN' },

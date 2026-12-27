@@ -45,6 +45,7 @@ describe('chordMatches', () => {
     expect(DEFAULT_BINDINGS.palette).toBe('Mod+K')
     expect(DEFAULT_BINDINGS.broadcast).toBe('Mod+Shift+B')
     expect(DEFAULT_BINDINGS.reopenTab).toBe('Mod+Shift+T')
+    expect(DEFAULT_BINDINGS.reconnect).toBe('Mod+Shift+R')
   })
 })
 

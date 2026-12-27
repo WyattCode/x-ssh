@@ -184,6 +184,7 @@ macOS 版在 GitHub Actions 的 Apple Silicon 机器上构建,**没有 Apple Dev
 | `Ctrl/Cmd+T` | 新建连接 |
 | `Ctrl/Cmd+W` | 关闭当前标签 |
 | `Ctrl/Cmd+Shift+T` | 重新打开最近关闭的标签页 |
+| `Ctrl/Cmd+Shift+R` | 重新连接当前面板 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下/上一个标签 |
 | `Ctrl+1`…`Ctrl+8` / `Ctrl+9` | 跳到第 N 个标签 / 最后一个标签 |
 | `Ctrl+Shift+D` / `Ctrl+Shift+\` | 左右分屏 / 上下分屏(按当前面板,可成 2×2) |
