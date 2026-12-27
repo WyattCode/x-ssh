@@ -1,3 +1,18 @@
+# 会话记录:M3.249(2026-12-27,发布 v0.8.15)
+
+## 改动
+
+- 将 0.8.14 之后累积的功能发布为 `v0.8.15`：版本号、CHANGELOG 定版（`[0.8.15] - 2026-12-27`）。
+- 发布提交 `507ba05 chore: release 0.8.15`，annotated tag `v0.8.15` 已推送。
+
+## 验证
+
+- tag CI `52101797132` 四个 job 全绿：`test-build`、`rust-core`、`release`、`release-mac`（含整包 ad-hoc 签名校验、`latest-mac.yml` 校验）。
+- Release `v0.8.15` 非 draft / prerelease，已标记为 **Latest**，9 个资产齐全。
+- 重新下载校验：三件套大小与清单一致，`shasum -a 256 -c SHA256SUMS-macos.txt` 两行 OK；sha512(base64) 与 `latest.yml` / `latest-mac.yml` 一致；`releases/latest/download/latest.yml` 302 → `v0.8.15`；zip 内 `X-SSH.app` `codesign --verify --deep --strict` 通过（`Signature=adhoc`、`Sealed Resources ... files=127`、版本 `0.8.15`）；`hdiutil verify` 通过。
+
+---
+
 # 会话记录:M3.248(2026-12-27,命令面板标签操作)
 
 ## 改动
