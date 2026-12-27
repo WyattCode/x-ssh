@@ -1,3 +1,19 @@
+# 会话记录:M3.256(2026-12-28,标签移动快捷键)
+
+## 改动
+
+- 新增可改键动作 `moveTabLeft` / `moveTabRight`：Windows/Linux 默认 `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown`（Chrome/Firefox 移动标签惯例），macOS 默认 `⌘⇧←` / `⌘⇧→`（iTerm2 惯例;箭头键在 mac 上无 compose 风险,与 `⌥⌘→` 切换标签并存）。
+- store 新增 `moveTabOffset(dir)`：活动标签移一格,端点循环;复用 `moveTab`（持久化 `persistTabs`),移动后 `setActive` 保持该标签活动。
+- App.vue 挂 handlers（`onTerm` 守卫,与 close/reopen 同类）；`SettingsDialog` `DESC_KEY` 补两项；三语 `sck.moveTabLeft/Right`。
+- README 快捷键表、CHANGELOG `[Unreleased]` Added 同步。
+
+## 验证
+
+- 新增 `stores/moveTab.test.ts`(3 项:右移保持活动、末位循环、单标签 no-op);`shortcuts.test.ts` 的「无重复绑定」断言覆盖新动作(PageUp/PageDown 与 mac 箭头都不与现有冲突),19 项通过。
+- 完整 vitest **128 文件 1137 通过 | 2 skip**;`tsc`(node)+`vue-tsc`(web)、`lint:i18n`(桌面/手机/main)、`check:contrast`、`electron-vite build`+`check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.255(2026-12-28,端口转发规范化)
 
 ## 改动

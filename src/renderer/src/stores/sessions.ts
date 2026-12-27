@@ -2875,6 +2875,19 @@ export const useSessions = defineStore('sessions', {
       const idx = this.tabs.findIndex((t) => t.id === this.activeId)
       const next = (idx + dir + this.tabs.length) % this.tabs.length
       this.setActive(this.tabs[next].id)
+    },
+
+    /** Moves the active tab one slot left/right, wrapping at the ends. */
+    moveTabOffset(dir: 1 | -1): void {
+      if (this.tabs.length < 2) return
+      const idx = this.tabs.findIndex((t) => t.id === this.activeId)
+      if (idx < 0) return
+      const tab = this.tabs[idx]!
+      const to = (idx + dir + this.tabs.length) % this.tabs.length
+      this.moveTab(tab.id, this.tabs[to]!.id)
+      // moveTab keeps the active tab when it moves under the pointer; the
+      // shortcut should feel like the tab itself slides, so re-assert focus.
+      this.setActive(tab.id)
     }
   }
 })

@@ -31,6 +31,8 @@ export type RebindableAction =
   | 'reconnect'
   | 'nextTab'
   | 'prevTab'
+  | 'moveTabLeft'
+  | 'moveTabRight'
   | 'split'
   | 'splitCol'
   | 'focus'
@@ -54,6 +56,8 @@ const BASE_BINDINGS: Record<RebindableAction, string> = {
   reconnect: 'Mod+Shift+R',
   nextTab: 'Ctrl+Tab',
   prevTab: 'Ctrl+Shift+Tab',
+  moveTabLeft: 'Mod+Shift+PageUp',
+  moveTabRight: 'Mod+Shift+PageDown',
   split: 'Mod+Shift+D',
   splitCol: 'Mod+Shift+\\',
   focus: 'Mod+Shift+O',
@@ -85,7 +89,11 @@ const MAC_BINDINGS: Partial<Record<RebindableAction, string>> = {
   splitCol: 'Mod+Shift+D',
   focus: 'Mod+]',
   nextTab: 'Mod+Alt+ArrowRight',
-  prevTab: 'Mod+Alt+ArrowLeft'
+  prevTab: 'Mod+Alt+ArrowLeft',
+  // iTerm2's tab-move chords. Arrows are safe here where a shifted `]` is
+  // not: ⌥⇧← reports e.key "ArrowLeft" with no dead-key surprises.
+  moveTabLeft: 'Mod+Shift+ArrowLeft',
+  moveTabRight: 'Mod+Shift+ArrowRight'
 }
 
 export const DEFAULT_BINDINGS: Record<RebindableAction, string> = isMac
@@ -133,6 +141,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: D.reconnect, key: 'reconnect' },
       { keys: D.nextTab, key: 'nextTab' },
       { keys: D.prevTab, key: 'prevTab' },
+      { keys: D.moveTabLeft, key: 'moveTabLeft' },
+      { keys: D.moveTabRight, key: 'moveTabRight' },
       { keys: 'Mod+1 … Mod+8', key: 'jumpN' },
       { keys: 'Mod+9', key: 'jumpLast' }
     ]

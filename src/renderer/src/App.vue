@@ -332,6 +332,12 @@ function onGlobalKey(e: KeyboardEvent): void {
       store.nextTab(-1)
       if (store.tabs.length) store.setPage('terminal')
     },
+    moveTabLeft: () => {
+      if (onTerm) store.moveTabOffset(-1)
+    },
+    moveTabRight: () => {
+      if (onTerm) store.moveTabOffset(1)
+    },
     split: () => {
       if (onTerm && store.active && store.activePane?.status === 'connected') void store.splitPane(store.active.id, 'row')
     },
