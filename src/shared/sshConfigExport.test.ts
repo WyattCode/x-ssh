@@ -37,6 +37,15 @@ describe('buildSshConfig', () => {
     expect(cfg).toContain('ProxyJump web-2')
   })
 
+  it('round-trips quoted usernames and key paths through the parser', () => {
+    const cfg = buildSshConfig([
+      host({ username: 'John Smith', auth: 'key', keyPath: 'C:\\Users\\John Smith\\.ssh\\id_rsa' })
+    ])
+    const [h] = parseSshConfig(cfg)
+    expect(h.user).toBe('John Smith')
+    expect(h.identityFile).toBe('C:\\Users\\John Smith\\.ssh\\id_rsa')
+  })
+
   it('quotes values that contain spaces', () => {
     const cfg = buildSshConfig([
       host({ username: 'John Smith', keyPath: 'C:\\Users\\John Smith\\.ssh\\id_rsa', auth: 'key' })
@@ -111,7 +120,7 @@ describe('buildSshConfig', () => {
     expect(cfg).not.toContain('LocalForward 8082')
   })
 
-  it('quotes forward endpoints containing quotes or backslashes', () => {
+  it('quotes forward endpoints containing quotes and skips backslashes', () => {
     const cfg = buildSshConfig([
       host({
         portForwards: [
@@ -121,23 +130,17 @@ describe('buildSshConfig', () => {
       })
     ])
     expect(cfg).toContain('\tLocalForward 8080 "foo\\"bar:80"')
-    expect(cfg).toContain('\tLocalForward 8081 "foo\\bar:80"')
+    expect(cfg).not.toContain('LocalForward 8081')
   })
 
   it('round-trips quoted forward endpoints through the parser', () => {
     const cfg = buildSshConfig([
       host({
-        portForwards: [
-          { mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 },
-          { mode: 'local', localPort: 8081, remoteHost: 'foo\\bar', remotePort: 80 }
-        ]
+        portForwards: [{ mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 }]
       })
     ])
     const [h] = parseSshConfig(cfg)
-    expect(h.forwards).toEqual([
-      { mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 },
-      { mode: 'local', localPort: 8081, remoteHost: 'foo\\bar', remotePort: 80 }
-    ])
+    expect(h.forwards).toEqual([{ mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 }])
   })
 
   it('round-trips all forward modes through the OpenSSH parser', () => {

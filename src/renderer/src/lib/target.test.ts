@@ -46,6 +46,13 @@ describe('parseTarget', () => {
     expect(parseTarget('h:-1')).toBeNull()
   })
 
+  it('accepts only decimal port spellings', () => {
+    expect(parseTarget('h:1e2')).toBeNull()
+    expect(parseTarget('h:0x16')).toBeNull()
+    expect(parseTarget('h:22.')).toBeNull()
+    expect(parseTarget('h:0222')).toEqual({ host: 'h', port: 222 })
+  })
+
   it('rejects hosts containing illegal characters', () => {
     expect(parseTarget('exa mple.com')).toBeNull()
     expect(parseTarget('exa$mple.com')).toBeNull()

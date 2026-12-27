@@ -79,6 +79,10 @@ function parseListenPort(spec: string): number | null {
 /** `host:port` or `[ipv6]:port` → host (unbracketed) and port. */
 function parseForwardEndpoint(spec: string): { host: string; port: number } | null {
   const s = unquoteConfigValue(spec)
+  // Backslashes in a hostname are invalid, and OpenSSH's config tokenizer
+  // unescapes them differently from this parser. Skipping the rule avoids
+  // importing an endpoint OpenSSH would resolve to a different host.
+  if (s.includes('\\')) return null
   let host: string
   let rawPort: string
   const bracketed = /^\[([^\]]+)\]:(\d+)$/.exec(s)
@@ -160,23 +164,24 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
 
     switch (key) {
       case 'hostname':
-        setOnce(target, 'hostname', rest)
+        setOnce(target, 'hostname', unquoteConfigValue(rest))
         break
       case 'user':
-        setOnce(target, 'user', rest)
+        setOnce(target, 'user', unquoteConfigValue(rest))
         break
       case 'port': {
-        const n = Number(rest.split(/\s+/)[0])
+        const v = unquoteConfigValue(rest)
+        const n = Number(v.split(/\s+/)[0])
         if (n > 0 && n < 65536) setOnce(target, 'port', n)
         break
       }
       case 'identityfile':
-        setOnce(target, 'identityFile', expandTilde(rest, home))
+        setOnce(target, 'identityFile', expandTilde(unquoteConfigValue(rest), home))
         break
       case 'proxyjump': {
         // "none" means "no jump at all". Recorded as '' so it can override a
         // `Host *` default instead of being mistaken for "unset".
-        const first = rest.split(',')[0].trim()
+        const first = unquoteConfigValue(rest).split(',')[0].trim()
         if (target.proxyJump === undefined) {
           target.proxyJump = /^none$/i.test(first) ? '' : first
         }
@@ -184,18 +189,20 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
       }
       case 'forwardagent':
         // `no`, `none` and a host list all disable it.
-        setOnce(target, 'agentForward', /^yes/i.test(rest))
+        setOnce(target, 'agentForward', /^yes/i.test(unquoteConfigValue(rest)))
         break
       case 'forwardx11':
-        setOnce(target, 'x11Forward', /^yes/i.test(rest))
+        setOnce(target, 'x11Forward', /^yes/i.test(unquoteConfigValue(rest)))
         break
       case 'serveraliveinterval': {
-        const n = rest ? Number(rest.split(/\s+/)[0]) : Number.NaN
+        const v = unquoteConfigValue(rest)
+        const n = v ? Number(v.split(/\s+/)[0]) : Number.NaN
         if (Number.isInteger(n) && n >= 0 && n <= 600) setOnce(target, 'keepaliveSec', n)
         break
       }
       case 'connecttimeout': {
-        const n = rest ? Number(rest.split(/\s+/)[0]) : Number.NaN
+        const v = unquoteConfigValue(rest)
+        const n = v ? Number(v.split(/\s+/)[0]) : Number.NaN
         if (Number.isInteger(n) && n >= 1 && n <= 300) setOnce(target, 'connectTimeoutSec', n)
         break
       }

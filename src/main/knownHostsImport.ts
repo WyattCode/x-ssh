@@ -62,7 +62,9 @@ function matchesHashedHost(hostField: string, saved: KnownHostsSavedHost): boole
   const want = decodeB64(parts[3])
   if (!salt || !want || want.length !== 20) return false
   const port = saved.port || 22
-  const host = saved.host.startsWith('[') && saved.host.endsWith(']') ? saved.host.slice(1, -1) : saved.host
+  const rawHost = saved.host.startsWith('[') && saved.host.endsWith(']') ? saved.host.slice(1, -1) : saved.host
+  // OpenSSH hashes the lowercased hostname (`ssh-keygen -H` lowercases it).
+  const host = rawHost.toLowerCase()
   // Port 22 can appear as either "host" or "[host]:22"; non-default ports are
   // always bracketed. Never match a bare hostname for a non-22 port: that
   // would attach a port-22 key to a different saved endpoint.
@@ -72,6 +74,35 @@ function matchesHashedHost(hostField: string, saved: KnownHostsSavedHost): boole
     if (got.length === want.length && timingSafeEqual(got, want)) return true
   }
   return false
+}
+
+/** OpenSSH host patterns in known_hosts: `*`, `?`, and `!` negation. */
+function globMatch(pattern: string, value: string): boolean {
+  const re = new RegExp(
+    '^' +
+      pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') +
+      '$'
+  )
+  return re.test(value)
+}
+
+/** True when a `@revoked` host field covers this host:port. */
+function revokedHostMatches(hostField: string, host: string, port: number): boolean {
+  if (hostField.startsWith('|')) return matchesHashedHost(hostField, { host, port })
+  const names = [host.toLowerCase(), `[${host.toLowerCase()}]:${port}`]
+  let positive = false
+  for (const raw of hostField.split(',')) {
+    const token = raw.trim()
+    if (!token) continue
+    const negated = token.startsWith('!')
+    const pattern = (negated ? token.slice(1) : token).toLowerCase()
+    if (!pattern) continue
+    if (names.some((name) => globMatch(pattern, name))) {
+      if (negated) return false
+      positive = true
+    }
+  }
+  return positive
 }
 
 export function parseKnownHosts(
@@ -88,6 +119,29 @@ export function parseKnownHosts(
     skippedPatterns: 0,
     skippedInvalid: 0
   }
+
+  // A key marked @revoked must never be imported for the hosts its pattern
+  // covers, even if the same blob also appears on a plain line (or the revoked
+  // line comes after it). Revocations are scoped by host pattern as OpenSSH
+  // does: `@revoked bad.example.com` does not revoke the same blob for another
+  // host, while `@revoked *` does.
+  const revoked = new Map<string, string[]>()
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const fields = line.split(/\s+/)
+    if (fields[0] !== '@revoked' || fields.length < 4) continue
+    const [, hostField, keyType, keyB64] = fields
+    if (!KEY_TYPE_RE.test(keyType)) continue
+    const blob = decodeB64(keyB64)
+    if (!blob) continue
+    const fp = createHash('sha256').update(blob).digest('hex')
+    const patterns = revoked.get(fp)
+    if (patterns) patterns.push(hostField)
+    else revoked.set(fp, [hostField])
+  }
+  const isRevoked = (host: string, port: number, fp: string): boolean =>
+    (revoked.get(fp) ?? []).some((field) => revokedHostMatches(field, host, port))
 
   const add = (host: string, port: number, fingerprint: string): void => {
     const key = `${host}:${port}`
@@ -135,12 +189,18 @@ export function parseKnownHosts(
         continue
       }
       let matched = false
+      let revokedSkip = false
       for (const saved of savedHosts) {
         if (matchesHashedHost(hostField, saved)) {
-          add(saved.host, saved.port || 22, fingerprint)
           matched = true
+          if (isRevoked(saved.host, saved.port || 22, fingerprint)) {
+            revokedSkip = true
+            continue
+          }
+          add(saved.host, saved.port || 22, fingerprint)
         }
       }
+      if (revokedSkip) out.skippedMarkers++
       if (!matched) out.skippedHashed++
       continue
     }
@@ -155,6 +215,7 @@ export function parseKnownHosts(
     }
     let hadPattern = false
     let added = false
+    let revokedSkip = false
     for (const token of tokens) {
       if (token.includes('*') || token.includes('?')) {
         hadPattern = true
@@ -162,13 +223,18 @@ export function parseKnownHosts(
       }
       const parsed = parseHostToken(token)
       if (!parsed) continue
+      if (isRevoked(parsed.host, parsed.port, fingerprint)) {
+        revokedSkip = true
+        continue
+      }
       add(parsed.host, parsed.port, fingerprint)
       added = true
     }
+    if (revokedSkip) out.skippedMarkers++
     if (hadPattern) out.skippedPatterns++
     // One malformed host field is one skipped line, however many bad tokens it
     // contains (or whether the parser rejected one token or all of them).
-    if (!added && !hadPattern) out.skippedInvalid++
+    if (!added && !hadPattern && !revokedSkip) out.skippedInvalid++
   }
 
   out.hosts = out.entries.length

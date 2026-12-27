@@ -1,4 +1,3 @@
-import { formatTarget, parseTarget } from '../lib/target'
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useSessions } from '../stores/sessions'
@@ -379,9 +378,3 @@ h2 {
   align-items: center;
 }
 </style>
-
-    const text = formatTarget({
-      username: target.username ?? 'root',
-      host: target.host,
-      port: target.port
-    })

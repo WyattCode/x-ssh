@@ -83,6 +83,29 @@ describe('parseKnownHosts', () => {
     expect(r.skippedInvalid).toBe(4)
   })
 
+  it('matches hashed entries for saved hosts with uppercase letters', () => {
+    const r = parseKnownHosts(`${hashed('box.lan')} ssh-ed25519 ${b64}`, [
+      { host: 'Box.LAN', port: 22 }
+    ])
+    expect(r.entries).toEqual([{ host: 'Box.LAN', port: 22, fingerprints: [fp] }])
+  })
+
+  it('never imports a key blob that also appears on a @revoked line', () => {
+    const revokedBlob = Buffer.from('revoked-key-blob', 'utf8')
+    const revokedB64 = revokedBlob.toString('base64')
+    const revokedFp = createHash('sha256').update(revokedBlob).digest('hex')
+    const r = parseKnownHosts(
+      [
+        `@revoked * ssh-ed25519 ${revokedB64}`,
+        `host.example.com ssh-ed25519 ${revokedB64}`,
+        `good.example.com ssh-ed25519 ${b64}`
+      ].join('\n')
+    )
+    expect(r.entries).toEqual([{ host: 'good.example.com', port: 22, fingerprints: [fp] }])
+    expect(r.entries[0].fingerprints).not.toContain(revokedFp)
+    expect(r.skippedMarkers).toBe(2)
+  })
+
   it('skips the whole line when any host token is negated', () => {
     const r = parseKnownHosts(
       [

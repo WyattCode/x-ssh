@@ -73,7 +73,10 @@ function line(key: string, value: string | number | undefined): string | null {
 /** OpenSSH endpoint `host:port`; IPv6 literals are bracketed, empty host = 127.0.0.1. */
 function forwardEndpoint(host: string, port: number): string | null {
   const clean = (host || '127.0.0.1').replace(/[\u0000-\u001f\u007f]+/g, '').trim()
-  if (!clean || /[\s]/.test(clean)) return null
+  // Backslashes in a hostname are invalid and OpenSSH's config tokenizer
+  // strips/escapes them differently from our parser, so skip the rule rather
+  // than silently exporting a different endpoint.
+  if (!clean || /[\s\\]/.test(clean)) return null
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
   const bracketed = clean.includes(':') && !clean.startsWith('[') ? `[${clean}]` : clean
   // Quote like every other directive value: an unbalanced quote or a bare

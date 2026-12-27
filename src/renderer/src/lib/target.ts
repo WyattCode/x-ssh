@@ -5,6 +5,9 @@ export interface ParsedTarget {
 }
 
 function parsePort(value: string): number | null {
+  // Ports are decimal in SSH targets; Number() would also accept 1e2, 0x16
+  // and trailing dots, which hasExplicitPort does not recognise as a port.
+  if (!/^\d+$/.test(value)) return null
   const p = Number(value)
   return Number.isInteger(p) && p > 0 && p <= 65535 ? p : null
 }

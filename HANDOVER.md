@@ -1,3 +1,21 @@
+# 会话记录:M3.253(2026-12-27,v0.8.17 二次复核)
+
+## 改动
+
+- 2 个只读审查代理加人工复核 `v0.8.15..v0.8.17` 改动，修复确认问题：
+  - `known_hosts` 导入按主机模式应用 `@revoked`（`@revoked bad.example.com` 不再误伤其他主机，`@revoked *` 或匹配主机时跳过同一 blob 的普通条目）；哈希主机匹配按 OpenSSH 规则小写化。
+  - `ssh_config` 导入还原带引号的 `HostName` / `User` / `IdentityFile` / `ProxyJump` 及超时值；带反斜杠的转发端点不再导出/导入，避免与 OpenSSH 解析结果不一致。
+  - `quietExec` 总超时计入跳板通道打开（30s）与代理握手（15s），跳板缺少 `readyTimeoutMs` 时按 `baseConfig` 默认 20s 计。
+  - 快速连接端口改为严格十进制（拒绝 `1e2` / `0x16` / `22.`）。
+  - 修复 `c39a796` 在 `StartScreen.vue` 的 `<script>` / `<style>` 外残留文本与 CRLF 行尾；去掉重复的跳板口令读取。
+- 新增/更新回归测试：`knownHostsImport.test.ts`（哈希大小写、`@revoked` 作用域）、`sshConfigParse.test.ts`（引号值、反斜杠转发）、`sshConfigExport.test.ts`（引号值往返、反斜杠转发跳过）、`target.test.ts`（严格十进制端口）。
+
+## 验证
+
+- 完整 vitest **126 文件 1129 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.252(2026-12-27,发布 v0.8.17)
 
 ## 改动

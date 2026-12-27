@@ -576,7 +576,7 @@ export class SshManager {
       let settled = false
       // A proxy that accepts the connection but never answers the handshake
       // must not hang the connect forever.
-      const handshakeTimer = setTimeout(() => fail('proxy-handshake-timeout'), 15_000)
+      const handshakeTimer = setTimeout(() => fail('proxy-handshake-timeout'), this.proxyHandshakeTimeoutMs)
       const fail = (msg: string): void => {
         if (settled) return
         settled = true
@@ -2103,6 +2103,9 @@ export class SshManager {
    *  target. ssh2 imposes no limit, and a firewall dropping the target on the
    *  hop's side leaves connect() unsettled for good. */
   jumpForwardTimeoutMs = 30_000
+
+  /** How long a proxy may take to finish its SOCKS5/HTTP handshake. */
+  proxyHandshakeTimeoutMs = 15_000
 
   /** How long a local/SOCKS forwardOut may take before the local socket is dropped.
    *  ssh2 has no timeout; a remote that silently drops the target leaves the
@@ -4104,12 +4107,16 @@ export class SshManager {
         else resolve(out)
       }
       // Covers the whole thing, including a proxy or hop that never answers.
-      // With a per-host connect timeout, leave room for the handshake timeout
-      // to win rather than cutting the probe off at the old fixed 20s.
-      const hopTimeoutMs = params.jump?.readyTimeoutMs ?? 0
+      // Each stage has its own timeout (jump handshake, jump channel open,
+      // proxy handshake, target handshake); the outer timer must leave room
+      // for all of them to finish rather than cutting the probe off early.
+      const jumpHandshakeMs = params.jump ? (params.jump.readyTimeoutMs ?? 20_000) : 0
+      const jumpForwardMs = params.jump ? this.jumpForwardTimeoutMs : 0
+      const proxyMs = !params.jump && params.proxy ? this.proxyHandshakeTimeoutMs : 0
       const timer = setTimeout(
         () => finish(new Error('timeout')),
-        timeoutMs ?? Math.max(20_000, readyTimeoutMs + hopTimeoutMs + 5_000)
+        timeoutMs ??
+          Math.max(20_000, readyTimeoutMs + jumpHandshakeMs + jumpForwardMs + proxyMs + 5_000)
       )
       const run = async (): Promise<void> => {
         if (params.jump) {

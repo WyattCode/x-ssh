@@ -73,6 +73,28 @@ describe('parseSshConfig', () => {
     expect(hosts).toEqual([])
   })
 
+  it('unquotes values that ssh_config accepts in double quotes', () => {
+    const [h] = parse(
+      [
+        'Host db',
+        '  HostName "10.0.0.5"',
+        '  User "John Smith"',
+        '  IdentityFile "C:\\Users\\John Smith\\.ssh\\id_rsa"',
+        '  ProxyJump "bastion"',
+        '  ServerAliveInterval "30"',
+        '  ConnectTimeout "45"'
+      ].join('\n')
+    )
+    expect(h).toMatchObject({
+      hostname: '10.0.0.5',
+      user: 'John Smith',
+      identityFile: 'C:\\Users\\John Smith\\.ssh\\id_rsa',
+      proxyJump: 'bastion',
+      keepaliveSec: 30,
+      connectTimeoutSec: 45
+    })
+  })
+
   it('reads ServerAliveInterval and ConnectTimeout, with Host * defaults', () => {
     const hosts = parse(
       [
@@ -117,6 +139,13 @@ describe('parseSshConfig', () => {
       { mode: 'local', localPort: 8080, remoteHost: '2001:db8::1', remotePort: 80 },
       { mode: 'local', localPort: 9000, remoteHost: '', remotePort: 80 }
     ])
+  })
+
+  it('skips forward endpoints containing backslashes', () => {
+    const [h] = parse(
+      ['Host db', '  LocalForward 8080 "foo\\\\bar:80"', '  LocalForward 8081 "foo\\"bar:80"'].join('\n')
+    )
+    expect(h.forwards).toEqual([{ mode: 'local', localPort: 8081, remoteHost: 'foo"bar', remotePort: 80 }])
   })
 
   it('does not inherit RemoteForward or DynamicForward from Host *', () => {

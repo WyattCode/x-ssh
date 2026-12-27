@@ -1066,7 +1066,6 @@ async function quietJumpConfig(jumpId: string): Promise<JumpConfig | null> {
     // 「未选择私钥文件」 deep in the handshake and mark the address failed.
     if (!jh.keyPath) return null
     jump.passphrase = await store.getPassphrase(jh.id)
-    jump.passphrase = await store.getPassphrase(jh.id)
     if (!jump.passphrase && jh.keyPath) {
       try {
         const buf = await readFile(jh.keyPath)
