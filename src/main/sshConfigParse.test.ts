@@ -98,4 +98,31 @@ describe('parseSshConfig', () => {
     expect(h.forwards).toHaveLength(2)
     expect(h.forwards?.[0]).toMatchObject({ localPort: 5432, remoteHost: 'db.local', remotePort: 5432 })
   })
+
+  it('reads RemoteForward and DynamicForward, including IPv6 and bind addresses', () => {
+    const [h] = parse(
+      [
+        'Host app',
+        '  RemoteForward 7000 127.0.0.1:22',
+        '  DynamicForward 1080',
+        '  DynamicForward 127.0.0.1:1081',
+        '  LocalForward [::1]:8080 [2001:db8::1]:80',
+        '  LocalForward 9000 :80'
+      ].join('\n')
+    )
+    expect(h.forwards).toEqual([
+      { mode: 'remote', localPort: 7000, remoteHost: '127.0.0.1', remotePort: 22 },
+      { mode: 'dynamic', localPort: 1080, remoteHost: '', remotePort: 0 },
+      { mode: 'dynamic', localPort: 1081, remoteHost: '', remotePort: 0 },
+      { mode: 'local', localPort: 8080, remoteHost: '2001:db8::1', remotePort: 80 },
+      { mode: 'local', localPort: 9000, remoteHost: '', remotePort: 80 }
+    ])
+  })
+
+  it('does not inherit RemoteForward or DynamicForward from Host *', () => {
+    const hosts = parse(
+      ['Host *', '  RemoteForward 7000 127.0.0.1:22', '  DynamicForward 1080', 'Host db'].join('\n')
+    )
+    expect(hosts[0].forwards).toBeUndefined()
+  })
 })

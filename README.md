@@ -118,7 +118,7 @@ macOS 版在 GitHub Actions 的 Apple Silicon 机器上构建,**没有 Apple Dev
 - **本地端口转发**:连接后在本机监听端口并转发到远端(可配置多条)
 - **单主机连接参数**:每台主机可单独覆盖保活间隔(0 关闭)与连接超时,留空跟随全局
 - **主机分组**:保存主机时可选分组,欢迎页与命令面板按组展示;主机右键菜单可复制 `user@host[:port]`
-- **OpenSSH 配置导入**:从 `~/.ssh/config` 批量导入主机(含 ProxyJump/IdentityFile/ServerAliveInterval/ConnectTimeout)
+- **OpenSSH 配置导入/导出**:从 `~/.ssh/config` 批量导入主机(含 ProxyJump/IdentityFile/ServerAliveInterval/ConnectTimeout);导入/导出均支持 `LocalForward` / `RemoteForward` / `DynamicForward`(IPv6 端点自动加方括号)
 
 **终端**
 - GPU 终端(xterm.js + WebGL),自适应尺寸

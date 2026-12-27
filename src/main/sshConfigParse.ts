@@ -51,6 +51,41 @@ function expandTilde(value: string, home: string): string {
 
 type Draft = Omit<SshConfigHost, 'host'>
 
+/** `[bind:]port` → port (OpenSSH accepts a bracketed IPv6 bind address too). */
+function parseListenPort(spec: string): number | null {
+  const s = spec.trim()
+  let raw: string
+  if (s.startsWith('[')) {
+    const m = /^\[[^\]]*\]:(\d+)$/.exec(s)
+    if (!m) return null
+    raw = m[1]
+  } else {
+    raw = s.slice(s.lastIndexOf(':') + 1)
+  }
+  const n = Number(raw)
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : null
+}
+
+/** `host:port` or `[ipv6]:port` → host (unbracketed) and port. */
+function parseForwardEndpoint(spec: string): { host: string; port: number } | null {
+  const s = spec.trim()
+  let host: string
+  let rawPort: string
+  const bracketed = /^\[([^\]]+)\]:(\d+)$/.exec(s)
+  if (bracketed) {
+    host = bracketed[1]
+    rawPort = bracketed[2]
+  } else {
+    const i = s.lastIndexOf(':')
+    if (i < 0) return null
+    host = s.slice(0, i)
+    rawPort = s.slice(i + 1)
+  }
+  const port = Number(rawPort)
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null
+  return { host: host.replace(/^\[|\]$/g, ''), port }
+}
+
 /** First-wins: OpenSSH keeps the value it saw first for each keyword. */
 function setOnce<K extends keyof Draft>(target: Draft, key: K, value: Draft[K]): void {
   if (target[key] === undefined) target[key] = value
@@ -154,25 +189,29 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
         if (Number.isInteger(n) && n >= 1 && n <= 300) setOnce(target, 'connectTimeoutSec', n)
         break
       }
-      case 'localforward': {
-        // "LocalForward [bind:]port host:port"; the bind address is ignored
-        // (we always listen on localhost).
-        const parts = rest.split(/\s+/)
-        const target0 = parts[1]
-        if (!target0) break
-        const lp = Number(parts[0].split(':').pop()) || 0
-        const tm = /^(.*?):(\d+)$/.exec(target0)
-        if (!lp || !tm) break
+      case 'localforward':
+      case 'remoteforward':
+      case 'dynamicforward': {
         // Forwards accumulate rather than first-wins: several are normal.
         // They are intentionally NOT inherited from `Host *` (adding the same
         // forward to every host would collide on the listen port).
         if (mode !== 'host') break
+        const parts = rest.split(/\s+/)
+        const lp = parseListenPort(parts[0] ?? '')
+        if (lp === null) break
+        if (key === 'dynamicforward') {
+          target.forwards = target.forwards ?? []
+          target.forwards.push({ mode: 'dynamic', localPort: lp, remoteHost: '', remotePort: 0 })
+          break
+        }
+        const ep = parseForwardEndpoint(parts[1] ?? '')
+        if (!ep) break
         target.forwards = target.forwards ?? []
         target.forwards.push({
-          mode: 'local',
+          mode: key === 'remoteforward' ? 'remote' : 'local',
           localPort: lp,
-          remoteHost: tm[1] || '',
-          remotePort: Number(tm[2])
+          remoteHost: ep.host,
+          remotePort: ep.port
         })
         break
       }

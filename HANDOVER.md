@@ -1,3 +1,18 @@
+# 会话记录:M3.240(2026-12-27,OpenSSH 端口转发导入/导出补全)
+
+## 改动
+
+- `buildSshConfig` 导出 `portForwards`：`LocalForward` / `RemoteForward` / `DynamicForward`；空远端主机写 `127.0.0.1`，IPv6 端点自动加方括号，跳过非法端口/空白主机。
+- `parseSshConfig` 新增 `RemoteForward`、`DynamicForward` 解析，支持 `[bind:]port` 监听地址与 `[IPv6]:port` 端点（解析后去方括号），`Host *` 默认块仍不继承转发规则。
+- 补充导出/解析/往返测试（`sshConfigExport.test.ts` 16 项、`sshConfigParse.test.ts` 14 项）。
+
+## 验证
+
+- 完整 vitest **124 文件 1114 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过；`ssh -G -F` 实测导出配置可被 OpenSSH 解析。
+- 独立审查代理复核，修复转发端点中引号/反斜杠未转义导致整份配置被 ssh 拒绝的问题（现经 `quoteConfigValue` 转义）。
+
+---
+
 # 会话记录:M3.239(2026-12-27,终端输出复制与保存)
 
 ## 新增

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildSshConfig, quoteConfigValue } from './sshConfigExport'
+import { parseSshConfig } from '../main/sshConfigParse'
 import type { Host } from './types'
 
 function host(over: Partial<Host>): Host {
@@ -74,6 +75,71 @@ describe('buildSshConfig', () => {
     const cfg = buildSshConfig([host({ keepaliveSec: 0, connectTimeoutSec: 45 })])
     expect(cfg).toContain('ServerAliveInterval 0')
     expect(cfg).toContain('ConnectTimeout 45')
+  })
+
+  it('exports local, remote and dynamic forwards', () => {
+    const cfg = buildSshConfig([
+      host({
+        portForwards: [
+          { mode: 'local', localPort: 8080, remoteHost: 'db.local', remotePort: 5432 },
+          { mode: 'local', localPort: 9000, remoteHost: '', remotePort: 80 },
+          { mode: 'remote', localPort: 7000, remoteHost: '127.0.0.1', remotePort: 22 },
+          { mode: 'dynamic', localPort: 1080, remoteHost: '', remotePort: 0 }
+        ]
+      })
+    ])
+    expect(cfg).toContain('\tLocalForward 8080 db.local:5432')
+    expect(cfg).toContain('\tLocalForward 9000 127.0.0.1:80')
+    expect(cfg).toContain('\tRemoteForward 7000 127.0.0.1:22')
+    expect(cfg).toContain('\tDynamicForward 1080')
+  })
+
+  it('brackets IPv6 forward endpoints and skips invalid rules', () => {
+    const cfg = buildSshConfig([
+      host({
+        portForwards: [
+          { mode: 'local', localPort: 8080, remoteHost: '2001:db8::1', remotePort: 80 },
+          { mode: 'local', localPort: 0, remoteHost: 'x', remotePort: 80 },
+          { mode: 'local', localPort: 8081, remoteHost: 'bad host', remotePort: 80 },
+          { mode: 'local', localPort: 8082, remoteHost: 'ok', remotePort: 70000 }
+        ]
+      })
+    ])
+    expect(cfg).toContain('\tLocalForward 8080 [2001:db8::1]:80')
+    expect(cfg).not.toContain('LocalForward 0 ')
+    expect(cfg).not.toContain('bad host')
+    expect(cfg).not.toContain('LocalForward 8082')
+  })
+
+  it('quotes forward endpoints containing quotes or backslashes', () => {
+    const cfg = buildSshConfig([
+      host({
+        portForwards: [
+          { mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 },
+          { mode: 'local', localPort: 8081, remoteHost: 'foo\\bar', remotePort: 80 }
+        ]
+      })
+    ])
+    expect(cfg).toContain('\tLocalForward 8080 "foo\\"bar:80"')
+    expect(cfg).toContain('\tLocalForward 8081 "foo\\bar:80"')
+  })
+
+  it('round-trips all forward modes through the OpenSSH parser', () => {
+    const cfg = buildSshConfig([
+      host({
+        portForwards: [
+          { mode: 'local', localPort: 8080, remoteHost: 'db.local', remotePort: 5432 },
+          { mode: 'remote', localPort: 7000, remoteHost: '10.0.0.9', remotePort: 22 },
+          { mode: 'dynamic', localPort: 1080, remoteHost: '', remotePort: 0 }
+        ]
+      })
+    ])
+    const [h] = parseSshConfig(cfg)
+    expect(h.forwards).toEqual([
+      { mode: 'local', localPort: 8080, remoteHost: 'db.local', remotePort: 5432 },
+      { mode: 'remote', localPort: 7000, remoteHost: '10.0.0.9', remotePort: 22 },
+      { mode: 'dynamic', localPort: 1080, remoteHost: '', remotePort: 0 }
+    ])
   })
 
   it('writes HostName/Port always, and never a stored password', () => {

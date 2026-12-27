@@ -70,6 +70,17 @@ function line(key: string, value: string | number | undefined): string | null {
   return `\t${key} ${quoted}`
 }
 
+/** OpenSSH endpoint `host:port`; IPv6 literals are bracketed, empty host = 127.0.0.1. */
+function forwardEndpoint(host: string, port: number): string | null {
+  const clean = (host || '127.0.0.1').replace(/[\u0000-\u001f\u007f]+/g, '').trim()
+  if (!clean || /[\s]/.test(clean)) return null
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  const bracketed = clean.includes(':') && !clean.startsWith('[') ? `[${clean}]` : clean
+  // Quote like every other directive value: an unbalanced quote or a bare
+  // backslash in a host name would make ssh reject the whole config file.
+  return quoteConfigValue(`${bracketed}:${port}`)
+}
+
 /** Builds the full config text. Secrets are never exported. */
 export function buildSshConfig(hosts: Host[]): string {
   const used = new Set<string>()
@@ -91,6 +102,18 @@ export function buildSshConfig(hosts: Host[]): string {
     if (h.x11Forward) lines.push('\tForwardX11 yes')
     if (h.keepaliveSec !== undefined) add(line('ServerAliveInterval', h.keepaliveSec))
     if (h.connectTimeoutSec !== undefined) add(line('ConnectTimeout', h.connectTimeoutSec))
+    for (const f of h.portForwards ?? []) {
+      const lp = f.localPort
+      if (!Number.isInteger(lp) || lp < 1 || lp > 65535) continue
+      const mode = f.mode ?? 'local'
+      if (mode === 'dynamic') {
+        lines.push(`\tDynamicForward ${lp}`)
+        continue
+      }
+      const ep = forwardEndpoint(f.remoteHost, f.remotePort)
+      if (!ep) continue
+      lines.push(`\t${mode === 'remote' ? 'RemoteForward' : 'LocalForward'} ${lp} ${ep}`)
+    }
     if (h.jumpHostId) {
       const j = byId.get(h.jumpHostId)
       const jAlias = j && alias.get(j.id)
