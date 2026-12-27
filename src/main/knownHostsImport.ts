@@ -145,11 +145,18 @@ export function parseKnownHosts(
       continue
     }
 
+    const tokens = hostField.split(',').filter(Boolean)
+    // OpenSSH evaluates a comma list as OR of positives minus negations. If a
+    // `!pattern` vetoes one name on the line, importing the other names would
+    // trust a key OpenSSH itself refuses for them, so skip the whole line.
+    if (tokens.some((token) => token.startsWith('!'))) {
+      out.skippedPatterns++
+      continue
+    }
     let hadPattern = false
     let added = false
-    for (const token of hostField.split(',')) {
-      if (!token) continue
-      if (token.includes('*') || token.includes('?') || token.startsWith('!')) {
+    for (const token of tokens) {
+      if (token.includes('*') || token.includes('?')) {
         hadPattern = true
         continue
       }

@@ -124,6 +124,22 @@ describe('buildSshConfig', () => {
     expect(cfg).toContain('\tLocalForward 8081 "foo\\bar:80"')
   })
 
+  it('round-trips quoted forward endpoints through the parser', () => {
+    const cfg = buildSshConfig([
+      host({
+        portForwards: [
+          { mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 },
+          { mode: 'local', localPort: 8081, remoteHost: 'foo\\bar', remotePort: 80 }
+        ]
+      })
+    ])
+    const [h] = parseSshConfig(cfg)
+    expect(h.forwards).toEqual([
+      { mode: 'local', localPort: 8080, remoteHost: 'foo"bar', remotePort: 80 },
+      { mode: 'local', localPort: 8081, remoteHost: 'foo\\bar', remotePort: 80 }
+    ])
+  })
+
   it('round-trips all forward modes through the OpenSSH parser', () => {
     const cfg = buildSshConfig([
       host({

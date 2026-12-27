@@ -460,7 +460,13 @@ export class SshManager {
   ): Promise<{ sock: Duplex; client: Client }> {
     return new Promise((res, rej) => {
       const client = new Client()
-      const config = SshManager.baseConfig(jump.host, jump.port, jump.username, undefined)
+      const config = SshManager.baseConfig(
+        jump.host,
+        jump.port,
+        jump.username,
+        jump.keepaliveMs,
+        jump.readyTimeoutMs
+      )
       let keyRejected = false
       let keyUnknown = false
       let lastKey = ''
@@ -4100,9 +4106,10 @@ export class SshManager {
       // Covers the whole thing, including a proxy or hop that never answers.
       // With a per-host connect timeout, leave room for the handshake timeout
       // to win rather than cutting the probe off at the old fixed 20s.
+      const hopTimeoutMs = params.jump?.readyTimeoutMs ?? 0
       const timer = setTimeout(
         () => finish(new Error('timeout')),
-        timeoutMs ?? Math.max(20_000, readyTimeoutMs + 5_000)
+        timeoutMs ?? Math.max(20_000, readyTimeoutMs + hopTimeoutMs + 5_000)
       )
       const run = async (): Promise<void> => {
         if (params.jump) {

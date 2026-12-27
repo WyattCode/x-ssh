@@ -3,6 +3,11 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
+## [Unreleased]
+
+### Fixed
+- **二次复核修复**:`known_hosts` 导入遇到含 `!` 否定模式的行时跳过整行(避免导入 OpenSSH 实际拒绝的密钥);跳板机的单主机保活/连接超时覆盖现在会应用到跳板连接本身(含一次性任务与后台探测,探测总超时同时计入跳板超时);导出的带引号转发端点可被导入解析还原;主机栏折叠分组时清掉被隐藏主机的选择;全部折叠不再误显示「没有匹配的主机」;裸 IPv6 不再被误判为显式端口,已保存的 IPv6 主机在快速连接与起始页建议中正确匹配/去重(地址显示与复制均加方括号);分组折叠设置写入串行化,较早失败的写入不会回滚较新的切换;SSH 配置中空值的 `ServerAliveInterval` / `ConnectTimeout` 被忽略。
+
 ## [0.8.15] - 2026-12-27
 
 ### Added

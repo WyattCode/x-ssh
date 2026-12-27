@@ -183,6 +183,24 @@ function rememberSessionOwner(sessionId: string, owner: { hostId?: string; key: 
 const retiredSessions = new Set<string>()
 const RETIRED_KEEP = 64
 
+/** Per-store write queue for collapsed host groups: rapid folds/unfolds must
+ *  not let an older failed write roll back a newer toggle, and a retry after a
+ *  failed write has to persist the full latest list. */
+interface CollapsePersist {
+  saved: string[]
+  rev: number
+  chain: Promise<void>
+}
+const collapsePersist = new WeakMap<object, CollapsePersist>()
+function collapseState(store: object, initial: string[]): CollapsePersist {
+  let st = collapsePersist.get(store)
+  if (!st) {
+    st = { saved: [...initial], rev: 0, chain: Promise.resolve() }
+    collapsePersist.set(store, st)
+  }
+  return st
+}
+
 function retireSession(sessionId: string): void {
   retiredSessions.add(sessionId)
   while (retiredSessions.size > RETIRED_KEEP) {
@@ -902,7 +920,9 @@ export const useSessions = defineStore('sessions', {
       const go = await window.api.settings.get<unknown>('groupOrder')
       this.groupOrder = Array.isArray(go) ? go.filter((x): x is string => typeof x === 'string') : []
       const cg = await window.api.settings.get<unknown>('collapsedGroups')
-      this.collapsedGroups = Array.isArray(cg) ? cg.filter((x): x is string => typeof x === 'string') : []
+      const loadedGroups = Array.isArray(cg) ? cg.filter((x): x is string => typeof x === 'string') : []
+      this.collapsedGroups = loadedGroups
+      collapseState(this, loadedGroups).saved = loadedGroups
       this.transferRateKbps =
         (await window.api.settings.get<number>('transferRateKbps')) ?? 0
       this.minimizeToTray = (await window.api.settings.get<boolean>('minimizeToTray')) === true
@@ -1734,16 +1754,21 @@ export const useSessions = defineStore('sessions', {
     setGroupCollapsed(name: string, collapsed: boolean): void {
       const prev = this.collapsedGroups
       if (prev.includes(name) === collapsed) return
+      const st = collapseState(this, prev)
       const next = collapsed ? [...prev, name] : prev.filter((x) => x !== name)
       this.collapsedGroups = next
-      void window.api.settings.set('collapsedGroups', next).then((r) => {
-        if (r && r.ok === false) {
-          this.collapsedGroups = prev
-          toast(t('set.gen.writeFail'), 'error')
+      const rev = ++st.rev
+      st.chain = st.chain.then(async () => {
+        try {
+          const r = await window.api.settings.set('collapsedGroups', next)
+          if (r && r.ok === false) throw new Error('refused')
+          st.saved = next
+        } catch {
+          if (rev === st.rev) {
+            this.collapsedGroups = st.saved
+            toast(t('set.gen.writeFail'), 'error')
+          }
         }
-      }).catch(() => {
-        this.collapsedGroups = prev
-        toast(t('set.gen.writeFail'), 'error')
       })
     },
     setHostsSort(v: HostsSort): void {

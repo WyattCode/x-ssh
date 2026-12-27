@@ -83,6 +83,18 @@ describe('parseKnownHosts', () => {
     expect(r.skippedInvalid).toBe(4)
   })
 
+  it('skips the whole line when any host token is negated', () => {
+    const r = parseKnownHosts(
+      [
+        `good.example.com,!*.example.com ssh-ed25519 ${b64}`,
+        `*.example.com,!bad.example.com ssh-ed25519 ${b64}`,
+        `plain.example.com ssh-ed25519 ${b64}`
+      ].join('\n')
+    )
+    expect(r.entries).toEqual([{ host: 'plain.example.com', port: 22, fingerprints: [fp] }])
+    expect(r.skippedPatterns).toBe(2)
+  })
+
   it('merges multiple keys for the same host without duplicate fingerprints', () => {
     const blob2 = Buffer.from('second-key', 'utf8')
     const b642 = blob2.toString('base64')

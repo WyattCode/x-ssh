@@ -49,8 +49,23 @@ describe('sessions: collapsed host groups', () => {
 
     s.setGroupCollapsed('prod', false)
     expect(s.collapsedGroups).toEqual([])
+    await vi.waitFor(() =>
+      expect(settingsSet).toHaveBeenLastCalledWith('collapsedGroups', [])
+    )
+  })
+
+  it('does not let an earlier failed write roll back a newer toggle', async () => {
+    const s = useSessions()
+    s.restoreTabs = false
+    s.collapsedGroups = []
+    settingsSet.mockResolvedValueOnce({ ok: false })
+    s.setGroupCollapsed('prod', true)
+    s.setGroupCollapsed('db', true)
+    expect(s.collapsedGroups).toEqual(['prod', 'db'])
+    await vi.waitFor(() => expect(settingsSet).toHaveBeenCalledTimes(2))
     await Promise.resolve()
-    expect(settingsSet).toHaveBeenLastCalledWith('collapsedGroups', [])
+    expect(s.collapsedGroups).toEqual(['prod', 'db'])
+    expect(settingsSet).toHaveBeenLastCalledWith('collapsedGroups', ['prod', 'db'])
   })
 
   it('rolls back when the settings write is refused', async () => {
@@ -60,9 +75,7 @@ describe('sessions: collapsed host groups', () => {
     settingsSet.mockResolvedValueOnce({ ok: false })
     s.setGroupCollapsed('prod', true)
     expect(s.collapsedGroups).toEqual(['prod'])
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(s.collapsedGroups).toEqual([])
+    await vi.waitFor(() => expect(s.collapsedGroups).toEqual([]))
   })
 
   it('stores the ungrouped group under the stable empty key', async () => {

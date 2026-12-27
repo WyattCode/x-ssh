@@ -783,7 +783,8 @@ async function withTempHosts(
           port: jh.port,
           username: jh.username,
           auth: jh.auth,
-          keyPath: jh.keyPath
+          keyPath: jh.keyPath,
+          ...(await hostConnectTiming(jh))
         }
         if (jh.auth === 'password') jump.password = store.isLocked ? undefined : await store.getPassword(jh.id)
         if (jh.auth === 'key') jump.passphrase = store.isLocked ? undefined : await store.getPassphrase(jh.id)
@@ -1048,7 +1049,14 @@ function keyLikelyEncrypted(buf: Buffer): boolean {
 async function quietJumpConfig(jumpId: string): Promise<JumpConfig | null> {
   const jh = (await store.list()).find((x) => x.id === jumpId)
   if (!jh) return null
-  const jump: JumpConfig = { host: jh.host, port: jh.port, username: jh.username, auth: jh.auth, keyPath: jh.keyPath }
+  const jump: JumpConfig = {
+    host: jh.host,
+    port: jh.port,
+    username: jh.username,
+    auth: jh.auth,
+    keyPath: jh.keyPath,
+    ...(await hostConnectTiming(jh))
+  }
   if (jh.auth === 'password') {
     jump.password = await store.getPassword(jh.id)
     if (!jump.password) return null
@@ -2151,7 +2159,8 @@ function registerIpc(): void {
             port: jh.port,
             username: jh.username,
             auth: jh.auth,
-            keyPath: jh.keyPath
+            keyPath: jh.keyPath,
+            ...(await hostConnectTiming(jh))
           }
           if (jh.auth === 'password') jump.password = store.isLocked ? undefined : await store.getPassword(jh.id)
           if (jh.auth === 'key') jump.passphrase = store.isLocked ? undefined : await store.getPassphrase(jh.id)

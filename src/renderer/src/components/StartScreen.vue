@@ -1,3 +1,4 @@
+import { formatTarget, parseTarget } from '../lib/target'
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useSessions } from '../stores/sessions'
@@ -25,7 +26,10 @@ const recent = computed(() =>
     .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
     .slice(0, 4)
 )
-const address = (h: Host): string => `${h.username}@${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}`
+const address = (h: Host): string =>
+  formatTarget({ username: h.username, host: h.host, port: h.port || 22 })
+const bareAddress = (h: Host): string =>
+  `${h.username}@${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}`
 
 const typed = ref('')
 const busy = ref('')
@@ -54,10 +58,11 @@ const suggestions = computed<Suggestion[]>(() => {
   const rank = (h: Host): number => {
     const label = h.label.toLowerCase()
     const addr = address(h).toLowerCase()
-    if (label === lq || addr === lq || h.host.toLowerCase() === lq) return 0
+    const bare = bareAddress(h).toLowerCase()
+    if (label === lq || addr === lq || bare === lq || h.host.toLowerCase() === lq) return 0
     if (label.startsWith(lq)) return 1
     if (label.includes(lq)) return 2
-    if (addr.includes(lq)) return 3
+    if (addr.includes(lq) || bare.includes(lq)) return 3
     return -1
   }
   const hosts = store.hosts
@@ -374,3 +379,9 @@ h2 {
   align-items: center;
 }
 </style>
+
+    const text = formatTarget({
+      username: target.username ?? 'root',
+      host: target.host,
+      port: target.port
+    })

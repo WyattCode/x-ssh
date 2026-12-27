@@ -283,6 +283,9 @@ export interface JumpConfig {
   keyPath?: string
   password?: string
   passphrase?: string
+  /** Per-hop keepalive / connect timeout (same units as ConnectParams). */
+  keepaliveMs?: number
+  readyTimeoutMs?: number
 }
 
 /** Parameters used to open a live SSH session. */

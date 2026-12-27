@@ -25,6 +25,14 @@ function isIpv6(host: string): boolean {
   }
 }
 
+/** True when the typed target spelled a port explicitly. A bare IPv6 literal
+ *  ends in `:digits` too, but those colons belong to the address. */
+export function hasExplicitPort(input: string): boolean {
+  const rest = input.includes('@') ? input.slice(input.lastIndexOf('@') + 1) : input
+  if (rest.startsWith('[')) return /^\[[^\]]+\]:\d+$/.test(rest)
+  return /^[^:]+:\d+$/.test(rest)
+}
+
 /** Formats a parsed target (or a Host's address fields) for quick connect;
  *  IPv6 hosts are bracketed so their colons cannot be read as a port. */
 export function formatTarget(target: ParsedTarget): string {

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useSessions, type HostsSort } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
 import { hostMatches } from '../lib/hostMatch'
-import { formatTarget, parseTarget } from '../lib/target'
+import { formatTarget, hasExplicitPort, parseTarget } from '../lib/target'
 import { isImeKey } from '../lib/ime'
 import { useToast } from '../composables/toast'
 import { useConfirm } from '../composables/confirm'
@@ -60,7 +60,15 @@ const isCollapsed = (name: string): boolean =>
 function toggleGroup(name: string): void {
   if (query.value.trim()) return
   const key = realGroup(name)
-  store.setGroupCollapsed(key, !store.collapsedGroups.includes(key))
+  const collapsing = !store.collapsedGroups.includes(key)
+  if (collapsing && selected.value.size) {
+    // Folding hides these rows; leaving them selected would keep the selection
+    // bar counting invisible hosts and turn the next plain click into a toggle.
+    const hidden = new Set((allGroups.value.find((g) => g.name === name)?.hosts ?? []).map((h) => h.id))
+    const keep = [...selected.value].filter((id) => !hidden.has(id))
+    if (keep.length !== selected.value.size) selected.value = new Set(keep)
+  }
+  store.setGroupCollapsed(key, collapsing)
 }
 function onGroupKey(e: KeyboardEvent, name: string): void {
   if (isImeKey(e)) return
@@ -286,7 +294,8 @@ function stateOf(h: Host): string {
   return reach === 'online' || reach === 'offline' ? reach : ''
 }
 const currentHostId = computed(() => store.activePane?.params.hostId)
-const address = (h: Host): string => `${h.username}@${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}`
+const address = (h: Host): string =>
+  formatTarget({ username: h.username, host: h.host, port: h.port || 22 })
 
 /** The row's tooltip, decided when the pointer arrives (it has to exist before the tooltip layer
  *  reads it, which is why this is a pointer handler and not a template binding): normally the
@@ -308,7 +317,7 @@ const quickTarget = computed(() => {
   const target = parseTarget(q)
   if (!target) return null
   const explicitUser = !!target.username
-  const explicitPort = /:\d+$/.test(q)
+  const explicitPort = hasExplicitPort(q)
   // An IPv6 literal is unmistakably an address even without @ or :port.
   const explicitHost = target.host.includes(':')
   const host = target.host.toLowerCase()
@@ -579,7 +588,8 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
         </div>
         </template>
       </template>
-      <div v-if="!visibleOrder.length && !suggest" class="rail-none">{{ store.hosts.length ? t('rail.none') : t('start.empty') }}</div>
+      <div v-if="!store.hosts.length" class="rail-none">{{ t('start.empty') }}</div>
+      <div v-else-if="!visibleOrder.length && !suggest && query.trim()" class="rail-none">{{ t('rail.none') }}</div>
     </div>
 
     <!-- A selection: what is picked, and the way to put it in a group. -->

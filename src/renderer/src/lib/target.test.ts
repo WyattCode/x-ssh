@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatTarget, parseTarget } from './target'
+import { formatTarget, hasExplicitPort, parseTarget } from './target'
 
 describe('parseTarget', () => {
   it('parses user@host', () => {
@@ -86,5 +86,16 @@ describe('parseTarget', () => {
     expect(formatTarget(target)).toBe('alice@[2001:db8::1]:2222')
     expect(parseTarget(formatTarget(target))).toEqual(target)
     expect(formatTarget({ host: '::1', port: 22 })).toBe('[::1]')
+  })
+
+  it('distinguishes an explicit port from an IPv6 literal tail', () => {
+    expect(hasExplicitPort('host:2222')).toBe(true)
+    expect(hasExplicitPort('alice@host:2222')).toBe(true)
+    expect(hasExplicitPort('[2001:db8::1]:2222')).toBe(true)
+    expect(hasExplicitPort('alice@[2001:db8::1]:2222')).toBe(true)
+    expect(hasExplicitPort('2001:db8::1')).toBe(false)
+    expect(hasExplicitPort('alice@::1')).toBe(false)
+    expect(hasExplicitPort('[2001:db8::1]')).toBe(false)
+    expect(hasExplicitPort('example.com')).toBe(false)
   })
 })

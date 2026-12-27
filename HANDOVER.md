@@ -1,3 +1,23 @@
+# 会话记录:M3.250(2026-12-27,v0.8.15 二次复核)
+
+## 改动
+
+- 3 个只读审查代理加人工复核 `v0.8.14..v0.8.15` 改动，修复 8 个确认问题：
+  - `known_hosts` 导入遇到 `!` 否定模式时跳过整行，不再导入 OpenSSH 实际拒绝的密钥。
+  - 跳板机的保活/连接超时覆盖现在应用到 `connectJump`（一次性任务、后台探测、交互连接），探测总超时计入跳板超时。
+  - 导出的带引号转发端点（含 `"` 或 `\`）在导入时正确去引号还原。
+  - 主机栏折叠分组时移除该组已选主机；全部折叠时不再误显示「没有匹配的主机」。
+  - 裸 IPv6 不再被 `:\d+$` 误判为显式端口，已保存 IPv6 主机在快速连接/起始页正确匹配与去重；地址显示与复制统一加方括号。
+  - 分组折叠设置写入串行化并保留已确认值，较早失败的写入不会回滚较新的切换。
+  - SSH 配置中空值的 `ServerAliveInterval` / `ConnectTimeout` 被忽略。
+- 新增/更新回归测试：`knownHostsImport.test.ts`（否定模式）、`target.test.ts`（`hasExplicitPort`）、`sshConfigExport.test.ts`（引号端点往返）、`groupCollapse.test.ts`（并发失败回滚）。
+
+## 验证
+
+- 完整 vitest **126 文件 1123 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.249(2026-12-27,发布 v0.8.15)
 
 ## 改动

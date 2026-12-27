@@ -51,9 +51,19 @@ function expandTilde(value: string, home: string): string {
 
 type Draft = Omit<SshConfigHost, 'host'>
 
+/** Removes the double quotes ssh_config accepts around a value and the two
+ *  escapes it honors inside them (exported forward endpoints may be quoted). */
+function unquoteConfigValue(value: string): string {
+  const s = value.trim()
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\(["\\])/g, '$1')
+  }
+  return s
+}
+
 /** `[bind:]port` → port (OpenSSH accepts a bracketed IPv6 bind address too). */
 function parseListenPort(spec: string): number | null {
-  const s = spec.trim()
+  const s = unquoteConfigValue(spec)
   let raw: string
   if (s.startsWith('[')) {
     const m = /^\[[^\]]*\]:(\d+)$/.exec(s)
@@ -68,7 +78,7 @@ function parseListenPort(spec: string): number | null {
 
 /** `host:port` or `[ipv6]:port` → host (unbracketed) and port. */
 function parseForwardEndpoint(spec: string): { host: string; port: number } | null {
-  const s = spec.trim()
+  const s = unquoteConfigValue(spec)
   let host: string
   let rawPort: string
   const bracketed = /^\[([^\]]+)\]:(\d+)$/.exec(s)
@@ -180,12 +190,12 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
         setOnce(target, 'x11Forward', /^yes/i.test(rest))
         break
       case 'serveraliveinterval': {
-        const n = Number(rest.split(/\s+/)[0])
+        const n = rest ? Number(rest.split(/\s+/)[0]) : Number.NaN
         if (Number.isInteger(n) && n >= 0 && n <= 600) setOnce(target, 'keepaliveSec', n)
         break
       }
       case 'connecttimeout': {
-        const n = Number(rest.split(/\s+/)[0])
+        const n = rest ? Number(rest.split(/\s+/)[0]) : Number.NaN
         if (Number.isInteger(n) && n >= 1 && n <= 300) setOnce(target, 'connectTimeoutSec', n)
         break
       }
