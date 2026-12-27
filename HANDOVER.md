@@ -1,3 +1,19 @@
+# 会话记录:M3.252(2026-12-27,发布 v0.8.17)
+
+## 改动
+
+- 发布 `v0.8.17`:版本号、CHANGELOG 定版(`[0.8.17] - 2026-12-27`),包含移除连接时左上角悬停提示气泡的修复。
+- 发布提交 `0162a23 chore: release 0.8.17`,annotated tag `v0.8.17` 已推送。
+- 发现 `v0.8.16` 已提前发布但缺少 macOS 资产,且未包含本次气泡修复;已取消其排队中的 CI、删除该 Release 与 tag,改发 `v0.8.17`。
+
+## 验证
+
+- tag CI `52114009763` 的 `test-build`、`rust-core`、`release`(Windows)均成功;`release-mac` 排队未启动,已取消并改在本机 macOS arm64 构建上传。
+- Release `v0.8.17` 非 draft / prerelease,为 **Latest**,9 个资产齐全:Windows exe + blockmap、macOS dmg/zip + 两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。
+- 本机 macOS 产物校验:`verify-release-manifest.mjs` 通过;zip 内 `X-SSH.app` 版本 `0.8.17`、`codesign --verify --deep --strict` 通过(`Signature=adhoc`、`Sealed Resources ... files=129`),含 `sshcrypto.node`/`cpufeatures.node`;`hdiutil verify` 通过;sha256 写入 `SHA256SUMS-macos.txt`;`releases/latest/download/latest.yml` 与 `latest-mac.yml` 均指向 `0.8.17`。
+
+---
+
 # 会话记录:M3.251(2026-12-27,移除连接时左上角提示气泡)
 
 ## 改动
