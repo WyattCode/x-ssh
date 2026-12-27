@@ -9,6 +9,7 @@ import type { Readable, Writable } from 'node:stream'
 import type { WriteStream } from 'node:fs'
 import type { WebContents } from 'electron'
 import { IPC } from '../shared/ipc'
+import { isValidForwardPort, isValidForwardRule } from '../shared/forwards'
 import type {
   ConnectParams,
   ConnectResult,
@@ -819,17 +820,42 @@ export class SshManager {
   private async openForwards(session: Session, rules: HostForward[]): Promise<string[]> {
     const failed: string[] = []
     const servers: Server[] = []
+    const opened = new Set<string>()
     for (const rule of rules) {
       if (this.sessions.get(session.id) !== session) break
       if (!rule.localPort) continue
       const mode = rule.mode ?? 'local'
       const key = `${mode}:${rule.localPort}`
-      if (mode === 'remote') {
-        if (!(await this.openRemoteForward(session, rule))) failed.push(key)
-        else this.audit(session.id, 'forward', `open remote:${rule.localPort}`)
+      // A rule persisted by an older version can carry a port listen() would
+      // reject synchronously (RangeError → unhandled rejection, forward
+      // silently gone). Only the listen port matters here: report it like any
+      // other bind failure instead of crashing the connect IIFE.
+      if (!isValidForwardPort(rule.localPort)) {
+        failed.push(key)
         continue
       }
-      const created = this.openRule(session, rule)
+      // Duplicate rules for the same listen port: the first one opens, later
+      // ones would just lose the bind race and show a spurious failure.
+      if (opened.has(key)) continue
+      if (mode === 'remote') {
+        if (!(await this.openRemoteForward(session, rule))) failed.push(key)
+        else {
+          opened.add(key)
+          this.audit(session.id, 'forward', `open remote:${rule.localPort}`)
+        }
+        continue
+      }
+      opened.add(key)
+      let created: Server[] = []
+      try {
+        created = this.openRule(session, rule)
+      } catch {
+        // listen() can still throw synchronously (e.g. an invalid host form);
+        // treat it as a failed bind rather than escaping the async IIFE.
+        failed.push(key)
+        opened.delete(key)
+        continue
+      }
       if (!created.length) continue
       const bound = await Promise.all(created.map((s) => this.waitForListen(s)))
       if (this.sessions.get(session.id) !== session || bound.some((b) => !b)) {
@@ -859,6 +885,9 @@ export class SshManager {
     if (!rule.localPort) return { ok: false, code: 'bad-port', error: 'missing local port' }
     const mode = rule.mode ?? 'local'
     if (mode !== 'dynamic' && !rule.remotePort) return { ok: false, code: 'bad-port', error: 'missing remote port' }
+    // The dialog validates ports, but this is an IPC boundary: reject anything
+    // listen() would throw on instead of escaping a synchronous RangeError.
+    if (!isValidForwardRule(rule)) return { ok: false, code: 'bad-port', error: 'invalid port' }
     const key = `${mode}:${rule.localPort}`
     if (session.runtimeRules?.has(key) || (mode === 'remote' && this.remoteForwardTable(session.client).has(rule.localPort))) return { ok: false, code: 'already', error: 'already forwarding' }
     // Remote (-R) forwards have no local listener: openRule returns [] for them,
@@ -880,7 +909,12 @@ export class SshManager {
       this.audit(sessionId, 'forward', `add ${key}`)
       return { ok: true }
     }
-    const servers = this.openRule(session, rule)
+    let servers: Server[] = []
+    try {
+      servers = this.openRule(session, rule)
+    } catch {
+      return { ok: false, code: 'in-use', error: `local port ${rule.localPort} in use` }
+    }
     if (servers.length) {
       // A failed bind surfaces as an async 'error' after listen(); wait for all
       // servers to actually start listening (or roll back the ones that didn't).

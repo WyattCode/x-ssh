@@ -6,6 +6,7 @@ import { ipcReason } from '../lib/ipcError'
 import { mainErrorOr } from '../lib/mainError'
 import { useConfirm } from '../composables/confirm'
 import { useToast } from '../composables/toast'
+import { normalizeForwards } from '../../../shared/forwards'
 import type { ForwardMode, Host, HostForward } from '../../../shared/types'
 import Icon from './Icon.vue'
 import OsIcon from './OsIcon.vue'
@@ -168,7 +169,10 @@ async function add(): Promise<void> {
     }
     if (save && host) {
       try {
-        await store.saveHost({ ...host, portForwards: [...(host.portForwards ?? []), rule] })
+        // Same normalization the editor applies: a rule an older version or a
+        // hand-edited profile left behind must not keep accumulating copies.
+        const { rules: portForwards } = normalizeForwards([...(host.portForwards ?? []), rule])
+        await store.saveHost({ ...host, portForwards })
       } catch {
         // Live forward (if any) already started — leave it; tell the user the
         // host profile was not updated so next connect will not reopen this rule.

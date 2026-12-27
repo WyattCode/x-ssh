@@ -15,6 +15,7 @@ import Icon from './Icon.vue'
 import OsIcon from './OsIcon.vue'
 import { PRESETS } from '../lib/terminalThemes'
 import { effectiveGroups } from '../../../shared/hostGroups'
+import { normalizeForwards } from '../../../shared/forwards'
 import {
   clampHostTiming,
   CONNECT_TIMEOUT_MAX_SEC,
@@ -655,9 +656,21 @@ async function save(): Promise<void> {
     return
   }
   commitTag()
-  const forwards = form.forwards
-    .filter((f) => f.mode === 'dynamic' ? f.localPort > 0 : f.localPort > 0 && f.remotePort > 0)
-    .map((f) => ({ localPort: f.localPort, remoteHost: f.host.trim(), remotePort: f.remotePort, mode: f.mode }))
+  // The number inputs only constrain the spinner, not typed text: an
+  // out-of-range or fractional port (or a duplicate listen port) must not be
+  // persisted — at connect time listen() would throw synchronously and the
+  // forward would vanish without any user feedback.
+  const normalized = normalizeForwards(
+    form.forwards.map((f) => ({
+      localPort: f.localPort,
+      remoteHost: f.host.trim(),
+      remotePort: f.remotePort,
+      mode: f.mode
+    }))
+  )
+  const forwards = normalized.rules
+  const dropped = normalized.invalid + normalized.duplicate
+  if (dropped) toast(t('host.fwDropped', { n: dropped }), 'error')
   const host: Host = {
     id: form.id,
     label: form.label.trim() || `${form.username}@${form.host}`,

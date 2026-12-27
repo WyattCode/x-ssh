@@ -1,3 +1,20 @@
+# 会话记录:M3.255(2026-12-28,端口转发规范化)
+
+## 改动
+
+- 新增 `src/shared/forwards.ts`:`isValidForwardPort` / `isValidForwardRule` / `forwardKey` / `normalizeForwards`(过滤非法端口与重复 `mode:localPort`,首个生效,invalid/duplicate 分开计数)。
+- 修复链:主机编辑器允许键入超范围/小数端口(min/max 只约束步进器),旧版可持久化此类规则 → 连接时 `openRule` 里 `server.listen()` 同步抛 `ERR_SOCKET_BAD_PORT` → 连接 IIFE 未处理异常,转发静默失效且无任何提示。
+- `HostEditor.save()` 与 `ForwardsPage` 保存分支都走 `normalizeForwards`,丢弃规则时 toast `host.fwDropped`(三语)。
+- `ssh.ts` `openForwards`:监听端口非法的规则按绑定失败上报(不再逃逸);同 key 重复规则只开第一个;`openRule` 包 try/catch。`addForward`(IPC 边界)全量校验规则,`openRule` 同步抛错按 `in-use` 返回。
+- 新增 `forwards.test.ts`(5 项);既有的 `forwardReview`/`round2Audit` 存根测试对无 `remotePort` 规则保持兼容(`openForwards` 只校验监听端口——只有它能让 `listen()` 抛错)。
+
+## 验证
+
+- 完整 vitest **127 文件 1134 通过 | 2 skip**;`tsc`(node) + `vue-tsc`(web)、`lint:i18n`、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 审查代理复核:确认 normalized 形状与旧过滤等价、toast 只发一次、`opened` Set 与 `waitForListen` 会话移除无冲突、真实 `portForwards` 生产方均带 `remotePort`;发现 ForwardsPage 保存分支漏规范化已补,`addForward` 的 `in-use` 归类精度问题记为 P3 可接受。
+
+---
+
 # 会话记录:M3.254(2026-12-28,v0.8.18 二次复核)
 
 ## 改动
