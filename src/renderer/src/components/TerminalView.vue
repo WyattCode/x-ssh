@@ -220,6 +220,12 @@ function clearTerm(): void {
   term?.clear()
 }
 
+const paneConnected = computed(() => store.paneBySession(props.sessionId)?.status === 'connected')
+function disconnectFromMenu(): void {
+  const pane = store.paneBySession(props.sessionId)
+  if (pane) store.disconnectPane(pane.id)
+}
+
 /** Full scrollback + viewport as plain text (logical lines, soft wraps joined). */
 function currentOutput(): string {
   return term ? terminalBufferText(term.buffer.active) : ''
@@ -1168,6 +1174,9 @@ onBeforeUnmount(() => {
         <button @click="runMenu(toggleLog)">
           <span>{{ logOn ? t('term.logStop') : t('term.logStart') }}</span>
           <span class="k" :class="logOn ? 'on' : ''">{{ logOn ? t('term.on') : t('term.off') }}</span>
+        </button>
+        <button :disabled="!paneConnected" @click="runMenu(disconnectFromMenu)">
+          <span>{{ t('term.disconnect') }}</span>
         </button>
       </div>
     </div>

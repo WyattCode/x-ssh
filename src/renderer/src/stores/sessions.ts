@@ -2259,6 +2259,26 @@ export const useSessions = defineStore('sessions', {
       await this.runConnect(paneId)
     },
 
+    /** Drops the SSH session while keeping the pane (and its terminal output)
+     *  on screen as a clean `closed` pane that can be reconnected later. */
+    disconnectPane(paneId: string): void {
+      const found = this.findPane(paneId)
+      if (!found) return
+      const pane = found.pane
+      if (pane.status !== 'connected' || !pane.sshSessionId) return
+      this.cancelReconnect(pane)
+      const sid = pane.sshSessionId
+      retireSession(sid)
+      delete this.latency[sid]
+      void window.api.ssh.disconnect(sid)
+      pane.status = 'closed'
+      pane.message = undefined
+      pane.errorCode = undefined
+      pane.openedForwards = []
+      normalizeBroadcast(found.tab)
+      this.persistTabs()
+    },
+
     /** Shared connect routine: sets connecting → connected/error on the pane. */
     /** Connects (or reconnects) one pane. `quiet` suppresses the toast for a
      *  background attempt (tab restore on launch) while still letting a

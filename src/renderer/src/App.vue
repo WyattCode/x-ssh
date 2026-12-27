@@ -137,20 +137,26 @@ const bannerShown = computed(
 const bannerBtn = ref<HTMLButtonElement>()
 watch(bannerShown, (shown) => {
   if (!shown) return
-  // Never pull focus out of a modal: the palette, host editor and confirm
-  // dialog all bind Esc/Enter on their own element, so taking focus away
-  // silently disables those keys while the dialog is still up. The host
-  // editor's root is `.layer`, everything else uses `.overlay`.
-  if (document.querySelector('.overlay, .layer, .modal-layer')) return
-  // Nor from someone mid-word in any other field (a rename box, the SFTP
-  // filter…). The dead terminal is exactly what we do want to take it from,
-  // and focus sits in its hidden textarea — hence the .xterm exception.
-  const el = document.activeElement as HTMLElement | null
-  const typing =
-    !el?.closest?.('.xterm') &&
-    (el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.isContentEditable === true)
-  if (typing) return
-  nextTick(() => bannerBtn.value?.focus())
+  // Check after Vue flushes: a palette action (Disconnect) closes the palette
+  // and flips this flag in the same tick, so the pre-flush DOM still contains
+  // the palette overlay. Checking later lets the banner take focus once that
+  // overlay is gone, while a genuinely open modal still blocks it.
+  nextTick(() => {
+    // Never pull focus out of a modal: the palette, host editor and confirm
+    // dialog all bind Esc/Enter on their own element, so taking focus away
+    // silently disables those keys while the dialog is still up. The host
+    // editor's root is `.layer`, everything else uses `.overlay`.
+    if (document.querySelector('.overlay, .layer, .modal-layer')) return
+    // Nor from someone mid-word in any other field (a rename box, the SFTP
+    // filter…). The dead terminal is exactly what we do want to take it from,
+    // and focus sits in its hidden textarea — hence the .xterm exception.
+    const el = document.activeElement as HTMLElement | null
+    const typing =
+      !el?.closest?.('.xterm') &&
+      (el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.isContentEditable === true)
+    if (typing) return
+    bannerBtn.value?.focus()
+  })
 })
 
 function openNewHost(): void {

@@ -245,6 +245,20 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
       }
     })
   }
+  if (
+    store.activePane?.status === 'connected' &&
+    matchesAction('断开 断开连接 当前 面板 会话 disconnect current pane')
+  ) {
+    actions.push({
+      kind: 'action',
+      title: t('pal.disconnectPane'),
+      sub: t('pal.disconnectPaneDesc'),
+      icon: 'close',
+      run: () => {
+        if (store.activePane) store.disconnectPane(store.activePane.id)
+      }
+    })
+  }
   if (store.activePane && matchesAction('重连 重新连接 当前 面板 会话 reconnect current pane')) {
     actions.push({
       kind: 'action',

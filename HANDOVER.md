@@ -1,3 +1,19 @@
+# 会话记录:M3.242(2026-12-27,主动断开当前面板)
+
+## 改动
+
+- `sessions.disconnectPane(paneId)`：仅对已连接窗格生效，取消自动重连定时器、`retireSession`、清延迟/转发标记、调用主进程 `ssh.disconnect`，保留 `sshSessionId` 与终端输出并把状态置为 `closed`（显示会话已关闭横幅），必要时关闭广播并持久化标签。
+- 终端右键菜单新增「断开连接」（非 connected 禁用），命令面板新增「断开当前面板」（仅 connected 显示），三语 i18n。
+- 修复命令面板执行断开后横幅未获焦点：`bannerShown` watcher 改为 `nextTick` 后再检查 overlay 并聚焦，避免同 tick 的 palette overlay 阻止聚焦。
+
+## 验证
+
+- 新增 `disconnectPane.test.ts`（2 项：保留 id/清转发与延迟/重复调用无操作；取消定时器并关闭广播）。
+- 完整 vitest **125 文件 1116 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 独立审查代理复核，修复 P3 焦点时序问题。
+
+---
+
 # 会话记录:M3.241(2026-12-27,重连当前面板快捷键)
 
 ## 改动
