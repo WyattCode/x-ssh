@@ -1,3 +1,20 @@
+# 会话记录:M3.237(2026-12-27,主机地址复制与 IPv6 快速连接、known_hosts 默认路径)
+
+## 功能/完善
+
+- 主机栏右键菜单新增「复制地址」，复制 `user@host[:port]` 并 toast 结果；IPv6 主机自动加方括号（`user@[2001:db8::1]:2222`）。
+- 快速连接解析器 `parseTarget` 支持 `[IPv6]`、`[IPv6]:port`、`user@[IPv6]:port` 与裸 IPv6；用 `URL` 校验真实 IPv6 语法（支持 IPv4 尾段与 `%zone`，拒绝 `[1:2:3]`、`[::::]`、`12:30:45`）；新增 `formatTarget` 供 HostRail/StartScreen 生成快速连接种子与复制地址，避免 IPv6 方括号丢失导致端口误判。
+- known_hosts 导入对话框在 `~/.ssh/known_hosts` 存在时默认定位到该文件。
+- 复核发现并修复：复制地址最初未给 IPv6 加括号；快速连接种子格式化会剥掉方括号导致非 22 端口 IPv6 被误解析；IPv6 字符正则过宽/过窄（接受非法字面量、拒绝 IPv4 尾段与 zone）。
+
+## 验证
+
+- `target.test.ts` 扩到 14 项（IPv6 括号/裸地址/IPv4 尾段/zone/非法语法/formatTarget 往返）；新增复制地址与默认路径文案。
+- 完整 vitest **123 文件 1101 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 未做真机 GUI 点击验证；未发版。
+
+---
+
 # 会话记录:M3.236(2026-12-27,新增批量重连失败面板)
 
 ## 功能

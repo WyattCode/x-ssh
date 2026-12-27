@@ -1756,8 +1756,10 @@ function registerIpc(): void {
     }
   })
   handle(IPC.knownHostsImport, async () => {
+    const defaultFile = join(homedir(), '.ssh', 'known_hosts')
     const res = await dialog.showOpenDialog({
       title: await dl('importKnownHosts'),
+      ...(existsSync(defaultFile) ? { defaultPath: defaultFile } : {}),
       properties: ['openFile']
     })
     if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }

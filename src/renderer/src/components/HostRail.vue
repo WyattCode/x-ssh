@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useSessions, type HostsSort } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
 import { hostMatches } from '../lib/hostMatch'
-import { parseTarget } from '../lib/target'
+import { formatTarget, parseTarget } from '../lib/target'
 import { isImeKey } from '../lib/ime'
 import { useToast } from '../composables/toast'
 import { useConfirm } from '../composables/confirm'
@@ -292,7 +292,7 @@ function quickGo(): void {
     void open(tg.saved, false)
     return
   }
-  store.paletteSeed = `${tg.user}@${tg.host}${tg.port !== 22 ? ':' + tg.port : ''}`
+  store.paletteSeed = formatTarget({ username: tg.user, host: tg.host, port: tg.port })
   store.paletteQuick = true
   store.togglePalette(true)
 }
@@ -404,6 +404,15 @@ function run(fn: (h: Host) => unknown): void {
   const h = menu.host
   menu.open = false
   if (h) void fn(h)
+}
+async function copyAddress(h: Host): Promise<void> {
+  const addr = formatTarget({ username: h.username, host: h.host, port: h.port || 22 })
+  try {
+    await window.api.clipboard.writeText(addr)
+    toast(t('hosts.copyAddressDone', { addr }), 'success')
+  } catch {
+    toast(t('hosts.copyAddressFail'), 'error')
+  }
 }
 const canSide = computed(() => store.activePane?.status === 'connected' && (store.active?.panes.length ?? 0) < 8)
 </script>
@@ -550,6 +559,7 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
         <div class="sep" />
         <button @click="run(openMoveFromMenu)"><Icon name="folder" :size="14" />{{ t('rail.moveTo') }}</button>
         <button v-if="menu.host && groupOf.get(menu.host.id)" @click="run((h) => store.moveHostsToGroup([h.id], ''))"><Icon name="close" :size="14" />{{ t('rail.removeFrom', { name: groupOf.get(menu.host.id) ?? '' }) }}</button>
+        <button @click="run(copyAddress)"><Icon name="copy" :size="14" />{{ t('hosts.copyAddress') }}</button>
         <button @click="run((h) => emit('edit-host', h))"><Icon name="edit" :size="14" />{{ t('hosts.edit') }}</button>
         <button @click="run((h) => store.duplicateHost(h))"><Icon name="copy" :size="14" />{{ t('hosts.duplicate') }}</button>
         <div class="sep" />

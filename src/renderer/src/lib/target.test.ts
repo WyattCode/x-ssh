@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseTarget } from './target'
+import { formatTarget, parseTarget } from './target'
 
 describe('parseTarget', () => {
   it('parses user@host', () => {
@@ -49,5 +49,42 @@ describe('parseTarget', () => {
   it('rejects hosts containing illegal characters', () => {
     expect(parseTarget('exa mple.com')).toBeNull()
     expect(parseTarget('exa$mple.com')).toBeNull()
+  })
+
+  it('parses bracketed IPv6 addresses with an optional port', () => {
+    expect(parseTarget('[::1]')).toEqual({ host: '::1', port: 22 })
+    expect(parseTarget('[2001:db8::1]:2222')).toEqual({ host: '2001:db8::1', port: 2222 })
+    expect(parseTarget('alice@[2001:db8::1]:2200')).toEqual({
+      username: 'alice',
+      host: '2001:db8::1',
+      port: 2200
+    })
+  })
+
+  it('parses bare IPv6 addresses (no port separator)', () => {
+    expect(parseTarget('2001:db8::1')).toEqual({ host: '2001:db8::1', port: 22 })
+    expect(parseTarget('root@::1')).toEqual({ username: 'root', host: '::1', port: 22 })
+  })
+
+  it('rejects malformed bracketed IPv6 addresses', () => {
+    expect(parseTarget('[::1')).toBeNull()
+    expect(parseTarget('[::1]x')).toBeNull()
+    expect(parseTarget('[example.com]')).toBeNull()
+    expect(parseTarget('[::1]:0')).toBeNull()
+  })
+
+  it('validates real IPv6 syntax, including IPv4 tails and zone ids', () => {
+    expect(parseTarget('[::ffff:192.0.2.1]')).toEqual({ host: '::ffff:192.0.2.1', port: 22 })
+    expect(parseTarget('[fe80::1%eth0]:2222')).toEqual({ host: 'fe80::1%eth0', port: 2222 })
+    expect(parseTarget('[1:2:3]')).toBeNull()
+    expect(parseTarget('[::::]')).toBeNull()
+    expect(parseTarget('12:30:45')).toBeNull()
+  })
+
+  it('formats IPv6 targets with brackets so quick connect can parse them back', () => {
+    const target = { username: 'alice', host: '2001:db8::1', port: 2222 }
+    expect(formatTarget(target)).toBe('alice@[2001:db8::1]:2222')
+    expect(parseTarget(formatTarget(target))).toEqual(target)
+    expect(formatTarget({ host: '::1', port: 22 })).toBe('[::1]')
   })
 })

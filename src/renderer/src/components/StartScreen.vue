@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useSessions } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
-import { parseTarget } from '../lib/target'
+import { formatTarget, parseTarget } from '../lib/target'
 import { isImeKey } from '../lib/ime'
 import { formatAgo } from '../lib/transferFormat'
 import { isMac } from '../composables/platform'
@@ -70,7 +70,11 @@ const suggestions = computed<Suggestion[]>(() => {
   // as an address too — last in the list — so a new host called "prod" can still be reached.
   const target = parseTarget(q) ?? (/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(q) ? { username: undefined, host: q, port: 22 } : null)
   if (target) {
-    const text = `${target.username ?? 'root'}@${target.host}${target.port !== 22 ? ':' + target.port : ''}`
+    const text = formatTarget({
+      username: target.username ?? 'root',
+      host: target.host,
+      port: target.port
+    })
     // Not when it is exactly a saved host's own address: that host is already in the list.
     if (!store.hosts.some((h) => address(h).toLowerCase() === text.toLowerCase())) out.push({ kind: 'new', text })
   }
