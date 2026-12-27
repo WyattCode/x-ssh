@@ -103,7 +103,7 @@ describe('parseKnownHosts', () => {
     )
     expect(r.entries).toEqual([{ host: 'good.example.com', port: 22, fingerprints: [fp] }])
     expect(r.entries[0].fingerprints).not.toContain(revokedFp)
-    expect(r.skippedMarkers).toBe(2)
+    expect(r.skippedMarkers).toBe(1)
   })
 
   it('skips the whole line when any host token is negated', () => {

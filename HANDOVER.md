@@ -1,3 +1,21 @@
+# 会话记录:M3.254(2026-12-28,v0.8.18 二次复核)
+
+## 改动
+
+- 2 个只读审查代理复核 `v0.8.17..v0.8.18`（`2a6eed5` 修复 + `a773c9b` 气泡移除），确认无 P0/P1;修复 3 个 P2/P3:
+  - `knownHostsImport.ts` `revokedHostMatches`:裸主机名的 `@revoked` 仅匹配端口 22（镜像 `matchesHashedHost` 约定,非默认端口按 OpenSSH 需 `[host]:port`）。
+  - `knownHostsImport.ts`:因撤销跳过的普通行不再重复计入 `skippedMarkers`（撤销行本身已计一次）。
+  - 移除 `a773c9b` 后遗留的 `rail.hint` 三语文案（唯一消费者已删）。
+- `CHANGELOG.md` 增加 `[Unreleased]` 段记录跟进项;测试断言同步（撤销行计数 2→1）。
+
+## 验证
+
+- 完整 vitest **126 文件 1129 通过 | 2 skip**;`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 发布资产校验（v0.8.18）:Release 非 draft/prerelease、标记 Latest,9 资产齐全;重新下载三件套 sha512 与 `latest.yml`/`latest-mac.yml` 一致、`SHA256SUMS-macos.txt` sha256 一致;zip 内 app 版本 `0.8.18`、`codesign --verify --deep --strict` 通过（adhoc）、`hdiutil verify` 通过、含 `sshcrypto.node`/`cpufeatures.node`;`releases/latest/download/latest.yml` 302 → v0.8.18。
+- 审查代理附带确认:`StartScreen.vue` 重写除删除残留死文本外逐字节一致;HostRail 截断检测/定时器/可访问性无回归。
+
+---
+
 # 会话记录:M3.253(2026-12-27,v0.8.17 二次复核)
 
 ## 改动

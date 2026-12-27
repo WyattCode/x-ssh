@@ -89,7 +89,10 @@ function globMatch(pattern: string, value: string): boolean {
 /** True when a `@revoked` host field covers this host:port. */
 function revokedHostMatches(hostField: string, host: string, port: number): boolean {
   if (hostField.startsWith('|')) return matchesHashedHost(hostField, { host, port })
-  const names = [host.toLowerCase(), `[${host.toLowerCase()}]:${port}`]
+  // Mirror matchesHashedHost: a bare hostname field only covers port-22
+  // lookups; non-default ports are always bracketed.
+  const lower = host.toLowerCase()
+  const names = port !== 22 ? [`[${lower}]:${port}`] : [lower, `[${lower}]:22`]
   let positive = false
   for (const raw of hostField.split(',')) {
     const token = raw.trim()
@@ -200,7 +203,6 @@ export function parseKnownHosts(
           add(saved.host, saved.port || 22, fingerprint)
         }
       }
-      if (revokedSkip) out.skippedMarkers++
       if (!matched) out.skippedHashed++
       continue
     }
@@ -230,7 +232,6 @@ export function parseKnownHosts(
       add(parsed.host, parsed.port, fingerprint)
       added = true
     }
-    if (revokedSkip) out.skippedMarkers++
     if (hadPattern) out.skippedPatterns++
     // One malformed host field is one skipped line, however many bad tokens it
     // contains (or whether the parser rejected one token or all of them).

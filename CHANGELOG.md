@@ -3,9 +3,10 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
-## [0.8.18] - 2026-12-27
+## [Unreleased]
 
 ### Fixed
+- **二次复核跟进**:`@revoked` 裸主机名仅匹配端口 22（与 OpenSSH 一致，非默认端口需 `[host]:port` 形式）；`skippedMarkers` 不再把因撤销而跳过的普通行重复计入；移除悬停气泡改动后遗留的 `rail.hint` 三语文案。
 - **二次复核修复**:`known_hosts` 导入按主机模式过滤 `@revoked` 密钥（不再把同一 blob 的普通行当作可信），哈希主机匹配按 OpenSSH 规则小写化；`ssh_config` 导入还原带引号的 `HostName`/`User`/`IdentityFile`/`ProxyJump` 与超时值；含反斜杠的转发端点不再导出/导入（OpenSSH 的反斜杠解析与应用不同）；`quietExec` 总超时计入跳板通道打开与代理握手，并正确使用跳板默认 20s 握手超时；快速连接端口只接受十进制；修复 `StartScreen.vue` 提交中落在 `<script>`/`<style>` 之外的残留文本并恢复 LF 行尾；去掉重复的跳板口令读取。
 
 ## [0.8.17] - 2026-12-27
