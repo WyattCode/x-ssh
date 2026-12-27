@@ -268,6 +268,8 @@ const quickTarget = computed(() => {
   if (!target) return null
   const explicitUser = !!target.username
   const explicitPort = /:\d+$/.test(q)
+  // An IPv6 literal is unmistakably an address even without @ or :port.
+  const explicitHost = target.host.includes(':')
   const host = target.host.toLowerCase()
   const saved = store.hosts.find(
     (h) =>
@@ -275,14 +277,14 @@ const quickTarget = computed(() => {
       (!explicitPort || (h.port || 22) === target.port) &&
       (!explicitUser || h.username === target.username)
   )
-  return { user: target.username ?? 'root', host: target.host, port: target.port, explicitUser, explicitPort, saved }
+  return { user: target.username ?? 'root', host: target.host, port: target.port, explicitUser, explicitPort, explicitHost, saved }
 })
 /** Offered when it is clearly an address (user@ or :port typed, or a saved host's
  *  exact address) or when the filter found nothing — "22.04" stays a search. */
 const suggest = computed(() => {
   const tg = quickTarget.value
   if (!tg) return null
-  return tg.saved || tg.explicitUser || tg.explicitPort || !visibleOrder.value.length ? tg : null
+  return tg.saved || tg.explicitUser || tg.explicitPort || tg.explicitHost || !visibleOrder.value.length ? tg : null
 })
 function quickGo(): void {
   const tg = suggest.value

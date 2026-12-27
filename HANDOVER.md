@@ -3,7 +3,7 @@
 ## 功能/完善
 
 - 主机栏右键菜单新增「复制地址」，复制 `user@host[:port]` 并 toast 结果；IPv6 主机自动加方括号（`user@[2001:db8::1]:2222`）。
-- 快速连接解析器 `parseTarget` 支持 `[IPv6]`、`[IPv6]:port`、`user@[IPv6]:port` 与裸 IPv6；用 `URL` 校验真实 IPv6 语法（支持 IPv4 尾段与 `%zone`，拒绝 `[1:2:3]`、`[::::]`、`12:30:45`）；新增 `formatTarget` 供 HostRail/StartScreen 生成快速连接种子与复制地址，避免 IPv6 方括号丢失导致端口误判。
+- 快速连接解析器 `parseTarget` 支持 `[IPv6]`、`[IPv6]:port`、`user@[IPv6]:port` 与裸 IPv6；用 `URL` 校验真实 IPv6 语法（支持 IPv4 尾段与 `%zone`，拒绝 `[1:2:3]`、`[::::]`、`12:30:45`）；新增 `formatTarget` 供 HostRail/StartScreen 生成快速连接种子与复制地址，避免 IPv6 方括号丢失导致端口误判；HostRail 对裸 IPv6 也视为明确地址给出快速连接建议。
 - known_hosts 导入对话框在 `~/.ssh/known_hosts` 存在时默认定位到该文件。
 - 复核发现并修复：复制地址最初未给 IPv6 加括号；快速连接种子格式化会剥掉方括号导致非 22 端口 IPv6 被误解析；IPv6 字符正则过宽/过窄（接受非法字面量、拒绝 IPv4 尾段与 zone）。
 
