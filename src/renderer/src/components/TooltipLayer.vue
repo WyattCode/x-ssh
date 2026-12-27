@@ -49,6 +49,14 @@ function clearShowTimer(): void {
   }
 }
 
+/** Hide the tip after a click without restoring the title yet: the pointer is
+ *  still on the element, so restoring it would let the OS native tooltip pop
+ *  up. `release()` puts it back when the pointer leaves. */
+function dismiss(): void {
+  clearShowTimer()
+  state.visible = false
+}
+
 /** Restores the previous element's title and clears tooltip state. */
 function release(): void {
   clearShowTimer()
@@ -136,14 +144,15 @@ function onVisibility(): void {
   if (shouldDismissTooltip(document.visibilityState, false)) release()
 }
 
-// A key press or scroll dismisses the tip, as native tooltips do. It also
-// covers the hovered element disappearing under the pointer (a shortcut
+// A key press, scroll or click dismisses the tip, as native tooltips do. It
+// also covers the hovered element disappearing under the pointer (a shortcut
 // switching pages hides it) — no mouseout ever arrives for that.
 onMounted(() => {
   document.addEventListener('mouseover', onOver, true)
   document.addEventListener('mouseout', onOut, true)
   window.addEventListener('resize', release)
   window.addEventListener('keydown', release, true)
+  window.addEventListener('pointerdown', dismiss, true)
   window.addEventListener('wheel', release, { capture: true, passive: true })
   window.addEventListener('blur', onInactive)
   document.addEventListener('visibilitychange', onVisibility)
@@ -153,6 +162,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('mouseout', onOut, true)
   window.removeEventListener('resize', release)
   window.removeEventListener('keydown', release, true)
+  window.removeEventListener('pointerdown', dismiss, true)
   window.removeEventListener('wheel', release, { capture: true } as EventListenerOptions)
   window.removeEventListener('blur', onInactive)
   document.removeEventListener('visibilitychange', onVisibility)

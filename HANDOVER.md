@@ -1,3 +1,16 @@
+# 会话记录:M3.251(2026-12-27,移除连接时左上角提示气泡)
+
+## 改动
+
+- `HostRail.vue`:主机行 `setRowTip` 不再为正常宽度的行设置通用「并排打开 (Shift+点击)」`title`,仅当地址或名称被截断时才显示完整文本;状态圆点移除原始 `stateOf` 英文 `title`。
+- `TooltipLayer.vue`:新增 `dismiss()`,在 `pointerdown` 时立即收起提示并取消待显示定时器,但保留被悬停元素的 `title` 抑制状态(避免点击后原生提示接着弹出);`mouseout`/`blur` 仍由 `release()` 恢复。
+
+## 验证
+
+- 完整 vitest **126 文件 1123 通过 | 2 skip**;`tsc`(node) + `vue-tsc`(web)、`lint:i18n`(桌面/手机/main)、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.250(2026-12-27,v0.8.15 二次复核)
 
 ## 改动

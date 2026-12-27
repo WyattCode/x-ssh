@@ -3,6 +3,11 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
+## [Unreleased]
+
+### Fixed
+- **连接时左上角的悬停提示气泡**:主机行不再显示通用「并排打开 (Shift+点击)」悬停提示,只在地址或名称被截断时才显示完整文本;连接过程中不再冒出随后消失的提示气泡。状态圆点去掉原始状态英文 `title`,点击时立即收起当前提示(但不恢复标题,避免系统原生提示接着弹出)。
+
 ## [0.8.16] - 2026-12-27
 
 ### Fixed

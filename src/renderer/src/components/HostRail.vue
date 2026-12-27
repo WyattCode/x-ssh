@@ -297,10 +297,9 @@ const currentHostId = computed(() => store.activePane?.params.hostId)
 const address = (h: Host): string =>
   formatTarget({ username: h.username, host: h.host, port: h.port || 22 })
 
-/** The row's tooltip, decided when the pointer arrives (it has to exist before the tooltip layer
- *  reads it, which is why this is a pointer handler and not a template binding): normally the
- *  side-by-side hint; when the address (or else the name) is cut off by the row, that text in
- *  full, since the row cannot show it. */
+/** Only truncated host text gets a tooltip: the generic "side by side" hint popped up
+ *  after every click-to-connect and read as a stray bubble at the top-left of the
+ *  terminal. A row that fits its text needs no bubble at all. */
 function setRowTip(e: PointerEvent, h: Host): void {
   const row = e.currentTarget as HTMLElement | null
   if (!row) return
@@ -308,7 +307,9 @@ function setRowTip(e: PointerEvent, h: Host): void {
     const el = row.querySelector<HTMLElement>(sel)
     return !!el && el.scrollWidth > el.clientWidth
   }
-  row.title = cut('.rail-name small') ? address(h) : cut('.rail-label') ? h.label : t('rail.hint')
+  const text = cut('.rail-name small') ? address(h) : cut('.rail-label') ? h.label : ''
+  if (text) row.title = text
+  else row.removeAttribute('title')
 }
 
 // ---- Quick connect: an address typed in the filter ----
@@ -575,7 +576,7 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
             <span v-else-if="showGrips" class="grip" aria-hidden="true">⋮⋮</span>
             <span class="rail-os">
               <OsIcon :os="h.os" :color="h.color" :size="28" :class="{ quiet: quietGroups.has(g.name) }" />
-              <span class="dot" :class="stateOf(h)" :title="stateOf(h)" />
+              <span class="dot" :class="stateOf(h)" />
             </span>
             <span class="rail-name">
               <span class="rail-label">{{ h.label }}</span>
