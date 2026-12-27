@@ -1,3 +1,16 @@
+# 会话记录:M3.245(2026-12-27,批量连接所选主机)
+
+## 改动
+
+- 主机栏多选操作条新增「连接所选」：筛选未保存密码的密码主机并提示跳过数量，其余主机并行 `open(h, false)` 各开一个标签页；操作条 `flex-wrap: wrap` 适配窄宽度。
+- 三语 i18n 新增 `rail.connectSelected` / `rail.bulkNeedsPassword`，README/CHANGELOG 更新。
+
+## 验证
+
+- 完整 vitest **126 文件 1119 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.244(2026-12-27,终端搜索正则表达式)
 
 ## 改动

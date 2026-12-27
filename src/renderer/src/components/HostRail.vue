@@ -132,6 +132,17 @@ function openMoveFromBar(e: MouseEvent): void {
   const b = (e.currentTarget as HTMLElement).getBoundingClientRect()
   openMoveFor([...selected.value], `left:${Math.max(8, b.left - 140)}px;bottom:${window.innerHeight - b.top + 6}px`)
 }
+/** Opens one tab per selected host. Password hosts without a saved password are
+ *  skipped (their inline prompt can only serve one host at a time). */
+function connectSelected(): void {
+  const ids = selected.value
+  const hosts = store.hosts.filter((h) => ids.has(h.id))
+  const ready = hosts.filter((h) => !(h.auth === 'password' && !h.hasSavedPassword))
+  const skipped = hosts.length - ready.length
+  clearSel()
+  for (const h of ready) void open(h, false)
+  if (skipped) toast(t('rail.bulkNeedsPassword', { n: skipped }), 'info')
+}
 function openMoveFromMenu(h: Host): void {
   const ids = selected.value.has(h.id) ? [...selected.value] : [h.id]
   openMoveFor(ids, `left:${menu.x}px;top:${menu.y}px`)
@@ -575,7 +586,8 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
     <div v-if="selecting" class="rail-bar">
       <b>{{ t('rail.selected', { n: selected.size }) }}</b>
       <span class="grow" />
-      <button type="button" class="rail-bar-btn primary" @click="openMoveFromBar">{{ t('rail.moveTo') }} ▾</button>
+      <button type="button" class="rail-bar-btn primary" @click="connectSelected">{{ t('rail.connectSelected') }}</button>
+      <button type="button" class="rail-bar-btn" @click="openMoveFromBar">{{ t('rail.moveTo') }} ▾</button>
       <button type="button" class="rail-bar-btn" @click="clearSel">{{ t('rail.cancel') }}</button>
     </div>
 
@@ -1067,6 +1079,7 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
 .rail-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex: none;
   padding: 8px 10px;
