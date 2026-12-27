@@ -1,3 +1,18 @@
+# 会话记录:M3.244(2026-12-27,终端搜索正则表达式)
+
+## 改动
+
+- 终端搜索栏新增 `.*` 正则开关（`aria-pressed`），使用 xterm SearchAddon 的 `regex` 选项；正则模式固定区分大小写并禁用 `Aa`，避免 SearchAddon 在大小写不敏感路径 lower-case 整个模式把 `\D`/`\S`/`\W`/`\B` 语义反转。
+- 非法正则时输入框/计数标红并清除装饰、选区与计数，不调用搜索插件；空查询清空时同样清除选区。
+- 三语 i18n 补充 `term.regexTip` / `term.regexInvalid` / `term.regexCaseTip`，README/CHANGELOG 更新。
+
+## 验证
+
+- 完整 vitest **126 文件 1119 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 独立审查代理复核，修复大小写不敏感正则转义损坏、非法正则残留选区、缺少 `aria-pressed` 3 个问题，以及正则开关关闭后错误保留区分大小写状态的问题（有效大小写仅在正则开启时强制为 true，不覆盖用户的字面搜索 `Aa` 偏好）。
+
+---
+
 # 会话记录:M3.243(2026-12-27,主机分组折叠)
 
 ## 改动

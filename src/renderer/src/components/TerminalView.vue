@@ -399,7 +399,7 @@ function runMenu(action: () => void): void {
 }
 
 // ---- In-terminal search ----
-const searchBar = reactive({ open: false, query: '', caseSensitive: false })
+const searchBar = reactive({ open: false, query: '', caseSensitive: false, regex: false, invalid: false })
 const searchEl = ref<HTMLInputElement>()
 /** Match position reported by the addon: 1 of N, or 0 of 0 when nothing matches. */
 const searchHits = reactive({ index: 0, count: 0 })
@@ -417,13 +417,36 @@ const SEARCH_DECORATIONS = {
 
 function runSearch(forward: boolean): void {
   if (!search || !searchBar.query) {
-    // Clearing the box must also clear the highlights and the count.
+    // Clearing the box must also clear the highlights, the selection left by
+    // the last match, and the count.
     search?.clearDecorations?.()
+    term?.clearSelection()
     searchHits.index = 0
     searchHits.count = 0
+    searchBar.invalid = false
     return
   }
-  const opts = { caseSensitive: searchBar.caseSensitive, decorations: SEARCH_DECORATIONS }
+  if (searchBar.regex) {
+    try {
+      new RegExp(searchBar.query)
+    } catch {
+      searchBar.invalid = true
+      search?.clearDecorations?.()
+      term?.clearSelection()
+      searchHits.index = 0
+      searchHits.count = 0
+      return
+    }
+  }
+  searchBar.invalid = false
+  const opts = {
+    // SearchAddon lowercases both the pattern and the line when caseSensitive
+    // is false, which turns regex escapes like \D into \d. Regex mode is
+    // therefore always case-sensitive (the Aa button is disabled while on).
+    caseSensitive: searchBar.caseSensitive || searchBar.regex,
+    regex: searchBar.regex,
+    decorations: SEARCH_DECORATIONS
+  }
   if (forward) search.findNext(searchBar.query, opts)
   else search.findPrevious(searchBar.query, opts)
 }
@@ -446,6 +469,7 @@ function openSearch(): void {
 }
 function closeSearch(): void {
   searchBar.open = false
+  searchBar.invalid = false
   search?.clearDecorations?.()
   searchHits.index = 0
   searchHits.count = 0
@@ -459,7 +483,15 @@ function closeSearch(): void {
   term?.focus()
 }
 function toggleCase(): void {
+  if (searchBar.regex) return
   searchBar.caseSensitive = !searchBar.caseSensitive
+  runSearch(true)
+}
+function toggleRegex(): void {
+  searchBar.regex = !searchBar.regex
+  // SearchAddon corrupts uppercase regex escapes when case-insensitive; the
+  // effective case flag is forced true while regex is on (without clobbering
+  // the user's literal-search Aa preference, restored when regex turns off).
   runSearch(true)
 }
 
@@ -1118,7 +1150,8 @@ onBeforeUnmount(() => {
         ref="searchEl"
         v-model="searchBar.query"
         class="sb-input"
-        :class="{ 'no-match': searchBar.query && searchHits.count === 0 }"
+        :class="{ 'no-match': searchBar.query && (searchHits.count === 0 || searchBar.invalid) }"
+        :title="searchBar.invalid ? t('term.regexInvalid') : ''"
         :placeholder="t('term.searchPlaceholder')"
         spellcheck="false"
         @keydown.enter.exact="onSearchEnter($event, true)"
@@ -1137,7 +1170,8 @@ onBeforeUnmount(() => {
             : '0/0'
         }}
       </span>
-      <button class="sb-btn case" :class="{ on: searchBar.caseSensitive }" :title="t('term.caseTip')" @click="toggleCase">Aa</button>
+      <button class="sb-btn case" :class="{ on: searchBar.caseSensitive || searchBar.regex }" :disabled="searchBar.regex" :title="searchBar.regex ? t('term.regexCaseTip') : t('term.caseTip')" @click="toggleCase">Aa</button>
+      <button class="sb-btn regex" :class="{ on: searchBar.regex, bad: searchBar.invalid }" :title="t('term.regexTip')" :aria-label="t('term.regexTip')" :aria-pressed="searchBar.regex" @click="toggleRegex">.*</button>
       <button class="sb-btn" :title="t('term.prevTip')" :aria-label="t('term.prevTip')" @click="runSearch(false)"><Icon name="chevron-up" :size="15" /></button>
       <button class="sb-btn" :title="t('term.nextTip')" :aria-label="t('term.nextTip')" @click="runSearch(true)"><Icon name="chevron-down" :size="15" /></button>
       <button class="sb-btn" :title="t('term.closeTip')" :aria-label="t('term.closeTip')" @click="closeSearch"><Icon name="close" :size="15" /></button>
@@ -1267,6 +1301,13 @@ onBeforeUnmount(() => {
 .sb-btn.on {
   background: var(--accent-soft);
   color: var(--accent);
+}
+.sb-btn.bad {
+  color: var(--danger);
+}
+.sb-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .ctx-overlay {
   position: fixed;
