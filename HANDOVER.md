@@ -1,3 +1,17 @@
+# 会话记录:M3.248(2026-12-27,命令面板标签操作)
+
+## 改动
+
+- 命令面板新增「复制当前标签页」（`store.duplicate`）与「关闭当前标签页」（`store.closeTabSafe`，遵循关闭确认）。
+- 三语 i18n、README/CHANGELOG 更新。
+
+## 验证
+
+- 完整 vitest **126 文件 1119 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 独立审查代理复核，修复「复制当前标签页」关键词缺少「当前」导致按显示标题无法搜索的问题。
+
+---
+
 # 会话记录:M3.246(2026-12-27,终端右键菜单重连)
 
 ## 改动

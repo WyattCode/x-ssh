@@ -281,6 +281,28 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
       }
     })
   }
+  if (store.active && matchesAction('复制 当前 会话 标签页 duplicate current tab')) {
+    actions.push({
+      kind: 'action',
+      title: t('pal.duplicateTab'),
+      sub: t('pal.duplicateTabDesc'),
+      icon: 'copy',
+      run: () => {
+        if (store.active) store.duplicate(store.active.id)
+      }
+    })
+  }
+  if (store.active && matchesAction('关闭 当前 标签页 close current tab')) {
+    actions.push({
+      kind: 'action',
+      title: t('pal.closeTab'),
+      sub: t('pal.closeTabDesc'),
+      icon: 'close',
+      run: () => {
+        if (store.active) void store.closeTabSafe(store.active.id)
+      }
+    })
+  }
   if (matchesAction('新建主机 new saved host')) {
     actions.push({
       kind: 'action',
