@@ -401,6 +401,8 @@ interface State {
   sortLocked: boolean
   /** The hand-made order of the groups (names), used by the sort 自定义. */
   groupOrder: string[]
+  /** Group headings the user folded in the host rail (names, persisted). */
+  collapsedGroups: string[]
   termFocusTick: number
   /** Round-trip time per live ssh session id, in ms (null = not measurable). */
   latency: Record<string, number | null>
@@ -547,6 +549,7 @@ export const useSessions = defineStore('sessions', {
     autoGroup: true,
     sortLocked: true,
     groupOrder: [],
+    collapsedGroups: [],
     reach: {},
     sftpConnecting: '',
     paletteOpen: false,
@@ -898,6 +901,8 @@ export const useSessions = defineStore('sessions', {
       this.sortLocked = (await window.api.settings.get<boolean>('sortLocked')) !== false
       const go = await window.api.settings.get<unknown>('groupOrder')
       this.groupOrder = Array.isArray(go) ? go.filter((x): x is string => typeof x === 'string') : []
+      const cg = await window.api.settings.get<unknown>('collapsedGroups')
+      this.collapsedGroups = Array.isArray(cg) ? cg.filter((x): x is string => typeof x === 'string') : []
       this.transferRateKbps =
         (await window.api.settings.get<number>('transferRateKbps')) ?? 0
       this.minimizeToTray = (await window.api.settings.get<boolean>('minimizeToTray')) === true
@@ -1722,6 +1727,22 @@ export const useSessions = defineStore('sessions', {
         }
       }).catch(() => {
         this.sortLocked = prev
+        toast(t('set.gen.writeFail'), 'error')
+      })
+    },
+    /** Folds/unfolds a host-rail group heading; persisted so it survives restarts. */
+    setGroupCollapsed(name: string, collapsed: boolean): void {
+      const prev = this.collapsedGroups
+      if (prev.includes(name) === collapsed) return
+      const next = collapsed ? [...prev, name] : prev.filter((x) => x !== name)
+      this.collapsedGroups = next
+      void window.api.settings.set('collapsedGroups', next).then((r) => {
+        if (r && r.ok === false) {
+          this.collapsedGroups = prev
+          toast(t('set.gen.writeFail'), 'error')
+        }
+      }).catch(() => {
+        this.collapsedGroups = prev
         toast(t('set.gen.writeFail'), 'error')
       })
     },

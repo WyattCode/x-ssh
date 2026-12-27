@@ -1,3 +1,19 @@
+# 会话记录:M3.243(2026-12-27,主机分组折叠)
+
+## 改动
+
+- `sessions` 新增 `collapsedGroups: string[]`，初始化从设置读取，`setGroupCollapsed(name, collapsed)` 写入并失败回滚；`collapsedGroups` 加入 `RENDERER_SETTABLE_KEYS`。
+- HostRail 分组标题可点击或键盘 Enter/Space 折叠/展开（`onGroupKey` 带 `isImeKey` 守卫，避免中文输入法提交 Enter 误触）；折叠时隐藏组内主机，搜索时强制展开；拖拽/移动到折叠分组（含未分组）会自动展开目标分组；补充 caret 图标、focus-visible 与折叠样式。
+- 未分组分组使用稳定键 `''`（不随界面语言变化）；`isCollapsed` 遵守 `showHeads`（只剩未分组时不隐藏主机）；`visibleOrder` 排除折叠分组，空过滤框 Enter 不会打开隐藏主机；行菜单「移出分组」也自动展开未分组。
+- 新增 `groupCollapse.test.ts`（3 项：折叠/展开持久化、写入失败回滚、未分组稳定键）。
+
+## 验证
+
+- 完整 vitest **126 文件 1119 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 修复全量测试暴露的 settings 白名单与 Enter IME 守卫两条约束；独立审查代理复核发现 4 个折叠边界问题（隐藏主机可被 Enter 打开、未分组本地化键、无标题时全部隐藏、移入折叠未分组不展开）并已全部修复。
+
+---
+
 # 会话记录:M3.242(2026-12-27,主动断开当前面板)
 
 ## 改动

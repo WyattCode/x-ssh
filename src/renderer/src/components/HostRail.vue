@@ -53,7 +53,24 @@ const quietGroups = computed(() => {
 const realGroup = (name: string): string => (name === ungroupedLabel.value ? '' : name)
 /** A heading only helps when there is more than one group to tell apart. */
 const showHeads = computed(() => groups.value.length > 1 || (groups.value[0] && groups.value[0].name !== ungroupedLabel.value))
-const visibleOrder = computed(() => groups.value.flatMap((g) => g.hosts))
+/** A folded group hides its rows — unless the filter is active, which always expands.
+ *  The ungrouped heading is keyed by '' (its display label is localized and changes). */
+const isCollapsed = (name: string): boolean =>
+  showHeads.value && !query.value.trim() && store.collapsedGroups.includes(realGroup(name))
+function toggleGroup(name: string): void {
+  if (query.value.trim()) return
+  const key = realGroup(name)
+  store.setGroupCollapsed(key, !store.collapsedGroups.includes(key))
+}
+function onGroupKey(e: KeyboardEvent, name: string): void {
+  if (isImeKey(e)) return
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault()
+    toggleGroup(name)
+  }
+}
+/** Only rows actually on screen: Enter in the filter must not open a hidden host. */
+const visibleOrder = computed(() => groups.value.flatMap((g) => (isCollapsed(g.name) ? [] : g.hosts)))
 /** Which group each host shows under now ('' = none), for the menu's "move out of …". */
 const groupOf = computed(() => {
   const m = new Map<string, string>()
@@ -122,7 +139,16 @@ function openMoveFromMenu(h: Host): void {
 async function doMove(group: string): Promise<void> {
   const ids = move.ids
   move.open = false
-  if (await store.moveHostsToGroup(ids, group)) clearSel()
+  if (await store.moveHostsToGroup(ids, group)) {
+    if (store.collapsedGroups.includes(group)) store.setGroupCollapsed(group, false)
+    clearSel()
+  }
+}
+async function removeFromGroup(h: Host): Promise<void> {
+  if (await store.moveHostsToGroup([h.id], '')) {
+    if (store.collapsedGroups.includes('')) store.setGroupCollapsed('', false)
+    clearSel()
+  }
 }
 function submitNewGroup(e: KeyboardEvent): void {
   if (isImeKey(e)) return
@@ -200,7 +226,11 @@ async function onHeaderDrop(e: DragEvent, gName: string): Promise<void> {
   const moving = dragGroup.value
   onDragEnd()
   if (moving) store.reorderGroup(moving, gName === ungroupedLabel.value ? null : gName)
-  else if (ids.length && (await store.dropHosts(ids, realGroup(gName), null))) clearSel()
+  else if (ids.length && (await store.dropHosts(ids, realGroup(gName), null))) {
+    const key = realGroup(gName)
+    if (store.collapsedGroups.includes(key)) store.setGroupCollapsed(key, false)
+    clearSel()
+  }
 }
 
 // ---- Status: a live session beats the probe ----
@@ -484,8 +514,13 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
         <div
           v-if="showHeads"
           class="rail-group"
-          :class="{ 'drop-hd': drop.header && drop.group === realGroup(g.name) && !dragGroup, 'drop-group': drop.header && dragGroup && drop.group === g.name }"
+          :class="{ collapsed: isCollapsed(g.name), 'drop-hd': drop.header && drop.group === realGroup(g.name) && !dragGroup, 'drop-group': drop.header && dragGroup && drop.group === g.name }"
           :draggable="canDrag && g.name !== ungroupedLabel"
+          role="button"
+          tabindex="0"
+          :aria-expanded="!isCollapsed(g.name)"
+          @click="toggleGroup(g.name)"
+          @keydown="onGroupKey($event, g.name)"
           @dragstart="onGroupDragStart($event, g.name)"
           @dragend="onDragEnd"
           @dragover="onHeaderDragOver($event, g.name)"
@@ -493,9 +528,11 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
           @drop="onHeaderDrop($event, g.name)"
         >
           <span v-if="showGrips && g.name !== ungroupedLabel" class="grip" aria-hidden="true">⋮⋮</span>
+          <Icon :name="isCollapsed(g.name) ? 'chevron-right' : 'chevron-down'" :size="12" class="grp-caret" />
           {{ g.name }}<small>{{ g.hosts.length }}</small>
           <span v-if="g.auto" class="auto-tag" :title="t('rail.autoTip')">{{ t('rail.auto') }}</span>
         </div>
+        <template v-if="!isCollapsed(g.name)">
         <div
           v-for="(h, i) in g.hosts"
           :key="h.id"
@@ -529,6 +566,7 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
             <Icon name="more-horizontal" :size="16" />
           </button>
         </div>
+        </template>
       </template>
       <div v-if="!visibleOrder.length && !suggest" class="rail-none">{{ store.hosts.length ? t('rail.none') : t('start.empty') }}</div>
     </div>
@@ -560,7 +598,7 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
         <button :disabled="!!store.sftpConnecting" @click="run((h) => store.openSftpFor(h))"><Icon name="folder" :size="14" />{{ t('rail.files') }}</button>
         <div class="sep" />
         <button @click="run(openMoveFromMenu)"><Icon name="folder" :size="14" />{{ t('rail.moveTo') }}</button>
-        <button v-if="menu.host && groupOf.get(menu.host.id)" @click="run((h) => store.moveHostsToGroup([h.id], ''))"><Icon name="close" :size="14" />{{ t('rail.removeFrom', { name: groupOf.get(menu.host.id) ?? '' }) }}</button>
+        <button v-if="menu.host && groupOf.get(menu.host.id)" @click="run(removeFromGroup)"><Icon name="close" :size="14" />{{ t('rail.removeFrom', { name: groupOf.get(menu.host.id) ?? '' }) }}</button>
         <button @click="run(copyAddress)"><Icon name="copy" :size="14" />{{ t('hosts.copyAddress') }}</button>
         <button @click="run((h) => emit('edit-host', h))"><Icon name="edit" :size="14" />{{ t('hosts.edit') }}</button>
         <button @click="run((h) => store.duplicateHost(h))"><Icon name="copy" :size="14" />{{ t('hosts.duplicate') }}</button>
@@ -715,6 +753,20 @@ const canSide = computed(() => store.activePane?.status === 'connected' && (stor
   font-size: 12px;
   line-height: 16px;
   color: var(--text-faint);
+  cursor: pointer;
+}
+.rail-group:focus-visible {
+  outline: 2px solid var(--cursor);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+.rail-group.collapsed {
+  padding-bottom: 8px;
+}
+.grp-caret {
+  flex: none;
+  align-self: center;
+  opacity: 0.75;
 }
 .rail-group small {
   font-size: 11px;

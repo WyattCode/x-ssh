@@ -61,6 +61,7 @@ export const RENDERER_SETTABLE_KEYS = new Set([
   'autoGroup',
   'sortLocked',
   'groupOrder',
+  'collapsedGroups',
   'sidebarCollapsed',
   'sidebarWidth',
   'termSidebarHidden',
