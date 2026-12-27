@@ -46,6 +46,8 @@ export const IPC = {
   sessionLogStop: 'sessionLog:stop',
   /** main → renderer: the log stream failed mid-write and logging stopped. */
   sessionLogFailed: 'sessionLog:failed',
+  // Save the current terminal scrollback text to a file (invoke/handle)
+  terminalSaveBuffer: 'terminal:saveBuffer',
 
   // Known-hosts management (invoke/handle)
   knownHostsList: 'knownHosts:list',

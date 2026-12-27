@@ -42,6 +42,7 @@ export const MAIN_ERROR_KEYS: Record<string, string> = {
   'fs-no-space': 'err.fsNoSpace',
   'fs-quota': 'err.fsQuota',
   'fs-op-failed': 'err.fsOpFailed',
+  'file-too-large': 'err.fileTooLarge',
   // Local pane / key library. These are main-side codes too; without a row they
   // reached the UI as the raw English code (mainErrorText passes unknown kebab
   // codes through on purpose, as a signal that a row is missing).

@@ -11,9 +11,11 @@ import { useConfirm } from '../composables/confirm'
 import { useToast } from '../composables/toast'
 import { themeFor } from '../lib/terminalThemes'
 import { useI18n } from '../lib/i18n'
+import { mainErrorOr } from '../lib/mainError'
 import { isImeKey } from '../lib/ime'
 import { createOsc52Gate, programOwnsTerminal } from '../lib/osc52'
 import { TERMINAL_URL_REGEX } from '../lib/terminalLinks'
+import { terminalBufferText } from '../lib/terminalBuffer'
 import { createReleaseCopy } from '../lib/releaseCopy'
 import { patchWebglAddon } from '../lib/webglAtlasPatch'
 import { useSessions } from '../stores/sessions'
@@ -138,7 +140,7 @@ async function copySelection(): Promise<void> {
   const sel = term?.getSelection()
   if (!sel) return
   try {
-    window.api.clipboard.writeText(sel)
+    if (!window.api.clipboard.writeText(sel)) toast(t('term.copyFail'), 'error')
   } catch {
     toast(t('term.copyFail'), 'error')
   }
@@ -148,7 +150,7 @@ async function copyFromMenu(): Promise<void> {
   if (term?.hasSelection()) return copySelection()
   if (!menu.appCopy) return
   try {
-    window.api.clipboard.writeText(menu.appCopy)
+    if (!window.api.clipboard.writeText(menu.appCopy)) toast(t('term.copyFail'), 'error')
   } catch {
     toast(t('term.copyFail'), 'error')
   }
@@ -216,6 +218,37 @@ function selectAll(): void {
 }
 function clearTerm(): void {
   term?.clear()
+}
+
+/** Full scrollback + viewport as plain text (logical lines, soft wraps joined). */
+function currentOutput(): string {
+  return term ? terminalBufferText(term.buffer.active) : ''
+}
+function copyAllOutput(): void {
+  const text = currentOutput()
+  if (!text) {
+    toast(t('term.noOutput'), 'info')
+    return
+  }
+  try {
+    if (!window.api.clipboard.writeText(text)) toast(t('term.copyTooLarge'), 'error')
+  } catch {
+    toast(t('term.copyFail'), 'error')
+  }
+}
+async function saveOutput(): Promise<void> {
+  const text = currentOutput()
+  if (!text) {
+    toast(t('term.noOutput'), 'info')
+    return
+  }
+  try {
+    const res = await window.api.terminal.saveBuffer(text)
+    if (res.ok) toast(t('term.saveOk'), 'success')
+    else if (!res.canceled) toast(mainErrorOr(res.error, 'term.saveFail', t), 'error')
+  } catch {
+    toast(t('term.saveFail'), 'error')
+  }
 }
 
 // ---- Right-click context menu ----
@@ -752,7 +785,10 @@ onMounted(() => {
     // but the sequence is still ours — don't let xterm fall through to its own handling.
     if (text === null) return true
     try {
-      window.api.clipboard.writeText(text)
+      if (!window.api.clipboard.writeText(text)) {
+        toast(t('term.copyFail'), 'error')
+        return true
+      }
     } catch {
       toast(t('term.copyFail'), 'error')
       return true
@@ -1120,6 +1156,8 @@ onBeforeUnmount(() => {
         <div class="sep" />
         <button @click="runMenu(openSearch)"><span>{{ t('term.find') }}</span><span class="k">{{ modKey }}+F</span></button>
         <button @click="runMenu(selectAll)"><span>{{ t('term.selectAll') }}</span></button>
+        <button @click="runMenu(copyAllOutput)"><span>{{ t('term.copyAll') }}</span></button>
+        <button @click="runMenu(() => void saveOutput())"><span>{{ t('term.saveOutput') }}</span></button>
         <button @click="runMenu(scrollToBottom)"><span>{{ t('term.scrollBottom') }}</span></button>
         <button @click="runMenu(toggleFollow)">
           <span>{{ t('term.follow') }}</span>

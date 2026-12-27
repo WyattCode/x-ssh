@@ -15,9 +15,9 @@
 export interface ReleaseCopyDeps {
   /** The terminal's current selection text ('' when there is none). */
   getSelection: () => string
-  /** Put text on the system clipboard; may throw. */
-  write: (text: string) => void
-  /** Called when [write] threw. */
+  /** Put text on the system clipboard; may throw, or return false when refused. */
+  write: (text: string) => void | boolean
+  /** Called when [write] threw or refused the text. */
   onError: () => void
 }
 
@@ -60,7 +60,10 @@ export function createReleaseCopy(deps: ReleaseCopyDeps): ReleaseCopy {
       const text = deps.getSelection()
       if (!text) return false
       try {
-        deps.write(text)
+        if (deps.write(text) === false) {
+          deps.onError()
+          return false
+        }
       } catch {
         deps.onError()
         return false

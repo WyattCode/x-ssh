@@ -407,10 +407,10 @@ function run(fn: (h: Host) => unknown): void {
   menu.open = false
   if (h) void fn(h)
 }
-async function copyAddress(h: Host): Promise<void> {
+function copyAddress(h: Host): void {
   const addr = formatTarget({ username: h.username, host: h.host, port: h.port || 22 })
   try {
-    await window.api.clipboard.writeText(addr)
+    if (!window.api.clipboard.writeText(addr)) throw new Error('copy-refused')
     toast(t('hosts.copyAddressDone', { addr }), 'success')
   } catch {
     toast(t('hosts.copyAddressFail'), 'error')

@@ -1380,9 +1380,13 @@ function copySelectedPaths(): void {
   const items = selectedEntries()
   if (!items.length) return
   try {
-    window.api.clipboard.writeText(
-      items.map((e) => posixJoin(path.value, e.name)).join('\n')
-    )
+    if (
+      !window.api.clipboard.writeText(
+        items.map((e) => posixJoin(path.value, e.name)).join('\n')
+      )
+    ) {
+      toast(tt('sfp.copyFail'), 'error')
+    }
   } catch {
     toast(tt('sfp.copyFail'), 'error')
   }

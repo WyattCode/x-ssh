@@ -154,6 +154,11 @@ const api = {
     export: (text: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC.historyExport, text)
   },
+  terminal: {
+    /** Save the terminal's current scrollback + viewport to a user-chosen file. */
+    saveBuffer: (text: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }> =>
+      ipcRenderer.invoke(IPC.terminalSaveBuffer, text)
+  },
   local: {
     home: (): Promise<string> => ipcRenderer.invoke(IPC.localHome),
     list: (dir: string): Promise<{ path: string; entries: LocalEntry[] }> =>
@@ -446,7 +451,8 @@ const api = {
   },
   clipboard: {
     readText: (): string => ipcRenderer.sendSync(IPC.clipboardRead),
-    writeText: (text: string): void => ipcRenderer.sendSync(IPC.clipboardWrite, text)
+    /** false when main refused the write (e.g. over the 2M-char clipboard cap). */
+    writeText: (text: string): boolean => ipcRenderer.sendSync(IPC.clipboardWrite, text) as boolean
   }
 }
 

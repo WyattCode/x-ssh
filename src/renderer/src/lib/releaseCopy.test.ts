@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createReleaseCopy } from './releaseCopy'
 
-function setup(writeImpl?: (t: string) => void) {
+function setup(writeImpl?: (t: string) => void | boolean) {
   const state = { text: '' }
   const write = vi.fn(writeImpl)
   const onError = vi.fn()
@@ -110,6 +110,14 @@ describe('releaseCopy', () => {
     })
     c.down()
     select('x')
+    expect(c.up()).toBe(false)
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a clipboard write refused as too large', () => {
+    const { c, onError, select } = setup(() => false)
+    c.down()
+    select('huge')
     expect(c.up()).toBe(false)
     expect(onError).toHaveBeenCalledTimes(1)
   })

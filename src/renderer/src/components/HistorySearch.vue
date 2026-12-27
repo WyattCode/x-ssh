@@ -143,7 +143,10 @@ function copy(hit: Hit): void {
   // writeText 是同步的:写失败(剪贴板被别的程序锁住、内容过大)会直接抛出来。
   // 原来不管成没成都关掉对话框 —— 用户以为复制成功了,粘出来却是旧内容。
   try {
-    window.api.clipboard.writeText(hit.line)
+    if (!window.api.clipboard.writeText(hit.line)) {
+      toast(t('hist.copyFail'), 'error')
+      return
+    }
   } catch {
     toast(t('hist.copyFail'), 'error')
     return

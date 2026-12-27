@@ -259,6 +259,7 @@ const NL: Record<string, Record<UiLang, string>> = {
   importAll: { zh: '导入全部数据', 'zh-TW': '匯入全部資料', en: 'Import all data' },
   exportLog: { zh: '导出历史日志', 'zh-TW': '匯出歷史日誌', en: 'Export history log' },
   saveSessionLog: { zh: '保存会话日志', 'zh-TW': '儲存工作階段日誌', en: 'Save session log' },
+  saveTerminalBuffer: { zh: '保存终端输出', 'zh-TW': '儲存終端機輸出', en: 'Save terminal output' },
   pickDownloadDir: { zh: '选择下载到的文件夹', 'zh-TW': '選擇下載資料夾', en: 'Choose the download folder' },
   pickUploadDir: { zh: '选择要上传的文件夹', 'zh-TW': '選擇要上傳的資料夾', en: 'Choose the folder to upload' },
   pickPackDir: { zh: '选择保存打包文件的文件夹', 'zh-TW': '選擇儲存封裝檔的資料夾', en: 'Choose where to save the archive' },
@@ -1552,8 +1553,9 @@ function registerIpc(): void {
   handle(IPC.appNetworkStatus, () => hasActiveNetworkInterface(networkInterfaces()))
   on(IPC.clipboardRead, (e) => { e.returnValue = clipboard.readText() })
   on(IPC.clipboardWrite, (e, text: unknown) => {
-    if (typeof text === 'string' && text.length <= 2_000_000) clipboard.writeText(text)
-    e.returnValue = undefined
+    const ok = typeof text === 'string' && text.length <= 2_000_000
+    if (ok) clipboard.writeText(text)
+    e.returnValue = ok
   })
   // ---- Host store ----
   handle(IPC.hostsList, () => store.list())
@@ -2320,6 +2322,25 @@ function registerIpc(): void {
   )
   on(IPC.sessionLogStop, (_e, sessionId: string) => {
     sshManager?.stopLog(sessionId)
+  })
+  // Save the terminal's current scrollback (already rendered in the renderer)
+  // to a file chosen through the native dialog. The renderer only supplies the
+  // text; the path always comes from the OS dialog.
+  handle(IPC.terminalSaveBuffer, async (_e, text: unknown) => {
+    if (typeof text !== 'string') return { ok: false, error: 'bad-input' }
+    if (text.length > 32 * 1024 * 1024) return { ok: false, error: 'file-too-large' }
+    const res = await dialog.showSaveDialog({
+      title: await dl('saveTerminalBuffer'),
+      defaultPath: `terminal-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`,
+      filters: [{ name: 'Text', extensions: ['txt', 'log'] }]
+    })
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true }
+    try {
+      await writeFile(res.filePath, text, 'utf8')
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: friendlyError((e as Error).message) }
+    }
   })
 
   // ---- SSH stream (fire-and-forget) ----

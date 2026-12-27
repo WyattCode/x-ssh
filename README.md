@@ -122,7 +122,7 @@ macOS 版在 GitHub Actions 的 Apple Silicon 机器上构建,**没有 Apple Dev
 
 **终端**
 - GPU 终端(xterm.js + WebGL),自适应尺寸
-- **右键菜单**:复制 / 粘贴 / 查找 / 全选 / 清屏
+- **右键菜单**:复制 / 粘贴 / 查找 / 全选 / 复制全部输出 / 保存输出到文件 / 清屏
 - **复制粘贴快捷键**:`Ctrl+C`(有选中时复制,否则发送中断)、`Ctrl+V` 粘贴,
   以及标准的 `Ctrl+Shift+C/V`
 - **终端内搜索**(`Ctrl+F` / `Ctrl+Shift+F`):上一个/下一个、区分大小写
