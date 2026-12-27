@@ -1,3 +1,23 @@
+# 会话记录:M3.238(2026-12-27,持续迭代总结)
+
+## 本轮新增/完善（均在 `main`，未发版）
+
+- `e71df91` 实时输入广播（按标签页）：状态栏/命令面板/`Mod+Shift+B`，只广播用户输入，自动回复留在原窗格。
+- `80dae36` 导入 OpenSSH `known_hosts`：安全设置合并指纹，支持明文/`[host]:port`/哈希条目（匹配已保存主机），跳过标记/通配符/无效行。
+- `7f67f4a` 单主机保活/连接超时覆盖：主机编辑器网络页、主进程连接/一次性连接/后台探测均生效，ssh config 导入导出同步。
+- `98f38e2` 重新打开关闭的标签页：`Mod+Shift+T`/命令面板，最近 10 个内存快照，锁定清空。
+- `070c1e5` 批量重连失败面板：命令面板一次重连所有失败/已关闭窗格，走 `reconnect()` 清理旧 session。
+- `4a4ae20` 复制主机地址 + IPv6 快速连接：主机菜单复制 `user@host[:port]`，`parseTarget`/`formatTarget` 支持括号/裸 IPv6 与 zone。
+- `3f55b01` 裸 IPv6 在主机栏也给出快速连接建议。
+
+## 验证
+
+- 完整 vitest **123 文件 1101 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+- 远端 `main` 已同步到 `3f55b01`；`80dae36`/`7f67f4a`/`98f38e2`/`070c1e5` 的 main CI 成功；`3f55b01` 的 `test-build`/`rust-core`/`release` 成功，`release-mac` 仍排队。
+- 未发版（`v0.8.14` 仍为 Latest）；未做真机 GUI 点击验证。
+
+---
+
 # 会话记录:M3.237(2026-12-27,主机地址复制与 IPv6 快速连接、known_hosts 默认路径)
 
 ## 功能/完善
