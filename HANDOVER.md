@@ -1,3 +1,16 @@
+# 会话记录:M3.246(2026-12-27,终端右键菜单重连)
+
+## 改动
+
+- 终端右键菜单新增「重新连接」项，通过 `paneBySession` 找到当前窗格并调用 `store.reconnect(pane.id)`；对已断开但保留 `sshSessionId` 的窗格同样可用。
+- README/CHANGELOG 更新。
+
+## 验证
+
+- 完整 vitest **126 文件 1119 通过 | 2 skip**；`tsc`(node) + `vue-tsc`(web)、`lint:i18n`（桌面/手机/main）、`check:contrast`、`electron-vite build` + `check-esm-imports` 通过。
+
+---
+
 # 会话记录:M3.245(2026-12-27,批量连接所选主机)
 
 ## 改动

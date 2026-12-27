@@ -225,6 +225,10 @@ function disconnectFromMenu(): void {
   const pane = store.paneBySession(props.sessionId)
   if (pane) store.disconnectPane(pane.id)
 }
+function reconnectFromMenu(): void {
+  const pane = store.paneBySession(props.sessionId)
+  if (pane) void store.reconnect(pane.id)
+}
 
 /** Full scrollback + viewport as plain text (logical lines, soft wraps joined). */
 function currentOutput(): string {
@@ -1208,6 +1212,9 @@ onBeforeUnmount(() => {
         <button @click="runMenu(toggleLog)">
           <span>{{ logOn ? t('term.logStop') : t('term.logStart') }}</span>
           <span class="k" :class="logOn ? 'on' : ''">{{ logOn ? t('term.on') : t('term.off') }}</span>
+        </button>
+        <button @click="runMenu(reconnectFromMenu)">
+          <span>{{ t('app.reconnect') }}</span>
         </button>
         <button :disabled="!paneConnected" @click="runMenu(disconnectFromMenu)">
           <span>{{ t('term.disconnect') }}</span>
