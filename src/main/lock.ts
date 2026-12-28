@@ -217,10 +217,23 @@ export class MasterLock {
         this.unlocked = false
         return false
       }
+      // Only drop the record in memory once the write lands: a failed write
+      // used to leave the session unlocked with no hash while disk still held
+      // the lock record — and the caller only saw an error.
+      const hashBefore = this.hash
+      const saltBefore = this.salt
+      const unlockedBefore = this.unlocked
       this.hash = null
       this.salt = ''
       this.unlocked = true
-      await this.settings.set(KEY, undefined)
+      try {
+        await this.settings.set(KEY, undefined)
+      } catch (e) {
+        this.hash = hashBefore
+        this.salt = saltBefore
+        this.unlocked = unlockedBefore
+        throw e
+      }
       return true
     })
   }

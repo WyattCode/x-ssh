@@ -73,6 +73,16 @@ describe('parseSshConfig', () => {
     expect(hosts).toEqual([])
   })
 
+  it('does not leak a glob block directives into Host * defaults', () => {
+    const hosts = parse(
+      ['Host *.internal', '  User leaky', '  Port 2222', 'Host db', '  HostName 10.0.0.5'].join('\n')
+    )
+    expect(hosts).toHaveLength(1)
+    expect(hosts[0]).toMatchObject({ host: 'db', hostname: '10.0.0.5' })
+    expect(hosts[0].user).toBeUndefined()
+    expect(hosts[0].port).toBeUndefined()
+  })
+
   it('unquotes values that ssh_config accepts in double quotes', () => {
     const [h] = parse(
       [

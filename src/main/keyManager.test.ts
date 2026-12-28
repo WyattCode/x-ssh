@@ -12,8 +12,31 @@ import {
   KeyManager,
   MAX_KEYGEN_VERIFY_ATTEMPTS,
   keyPairRoundTrips,
+  parseKeygenInfo,
   type Ssh2Keygen
 } from './keyManager'
+
+describe('parseKeygenInfo', () => {
+  it('takes the algorithm from the trailing (TYPE) token, not the comment', () => {
+    // Real `ssh-keygen -lf` output: field 3 is the comment (here the key's
+    // own x-ssh-<id>), which used to be reported as the key type.
+    expect(
+      parseKeygenInfo(
+        '256 SHA256:dVvRaO1U3w+Syx2InA4cT1VPAcwuBbvDwMmeOUsDq0U x-ssh-abcd1234 (ED25519)\n'
+      )
+    ).toEqual({
+      fingerprint: 'SHA256:dVvRaO1U3w+Syx2InA4cT1VPAcwuBbvDwMmeOUsDq0U',
+      type: 'ssh-ed25519'
+    })
+    expect(parseKeygenInfo('2048 SHA256:abc user@host (RSA)')?.type).toBe('ssh-rsa')
+    expect(parseKeygenInfo('256 SHA256:abc key (ED25519-SK)')?.type).toBe(
+      'sk-ssh-ed25519@openssh.com'
+    )
+    // ECDSA's curve is not in the -lf token; callers fall back to the .pub file.
+    expect(parseKeygenInfo('256 SHA256:abc key (ECDSA)')?.type).toBeUndefined()
+    expect(parseKeygenInfo('garbage')).toBeUndefined()
+  })
+})
 
 // Preventive hardening for the ssh2@1.17.0 keygen bug (see keyPairRoundTrips):
 // ~1/256 of generated ed25519 keys serialize with a truncated public blob that

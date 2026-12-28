@@ -41,6 +41,14 @@ describe('expandIncludes', () => {
     expect(await expandIncludes('include extra\n', dir)).toContain('Host quoted')
   })
 
+  it('accepts several pathnames on one Include line, as OpenSSH does', async () => {
+    await writeFile(join(dir, 'one'), 'Host one\n')
+    await writeFile(join(dir, 'two'), 'Host two\n')
+    const out = await expandIncludes('Include one two\n', dir)
+    expect(out).toContain('Host one')
+    expect(out).toContain('Host two')
+  })
+
   it('ignores a missing include like ssh does', async () => {
     const out = await expandIncludes('Host keepme\nInclude nope.d/*\n', dir)
     expect(out).toContain('Host keepme')

@@ -141,8 +141,11 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
         current = {}
         currentName = literal
         mode = 'host'
-      } else if (names.length) {
-        // `Host *` (or only negations/globs): its directives are defaults.
+      } else if (names.length && names.every((n) => n === '*')) {
+        // Only `Host *` supplies defaults for every block. A glob / negated
+        // block (`Host *.internal`, `Host * !bastion`) applies to the hosts it
+        // matches, which cannot be expressed as one imported host — letting
+        // its directives into `defaults` leaked them onto every imported host.
         mode = 'defaults'
       } else {
         mode = 'none'

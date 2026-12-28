@@ -26,14 +26,25 @@
 - **会话回放读取竞态**(`SessionReplayDialog.vue`):`load()` 加 `loadSeq` 守卫与 `store.replayOpen` 检查,关窗 / 换文件后晚到的读取结果不再写回;关窗 watch 里递增 `loadSeq`。
 - **分屏拖动条清理**(`PaneNode.vue`):拖动加 `pointercancel` 监听,并用模块级 `endDrag` 在新拖动与 `onBeforeUnmount` 时收尾 —— 松手在窗口外或拖动中节点卸载不再卡住拖动。
 
+### 主进程小模块(`src/main`,第 3 个只读审查代理)
+- **密钥列表把注释当算法**(`keyManager.ts`):`ssh-keygen -lf` 输出 `<bits> <指纹> <注释> (<TYPE>)`,原来取第 3 字段当 `type` —— 密钥列表 / 发布选择器显示的是注释(`x-ssh-<id>` / `user@host`)。新增 `parseKeygenInfo` 取末尾括号里的算法并映射为公钥算法名(ED25519→ssh-ed25519、RSA→ssh-rsa、DSA→ssh-dss、`*-SK`),有 `.pub` 伴生文件时优先取它的第一字段(ECDSA 曲线名只在 `.pub` 里);加单测。
+- **删除主机后的回滚与代理口令**(`store.ts` `delete`):(1) `persist()` 先写 hosts.json 再写 vault,原来 vault 失败也把 `this.hosts` 回滚 —— 与刚写下的 hosts.json 矛盾,下次无关保存会把主机复活;现在只在 `hostsUnwritten` 时回滚(与 `save` / `patch` 一致)。(2) 删除主机时顺带删掉 `proxy:<id>` 口令(原来遗留在 vault 里)。
+- **首次加载竞态**(`store.ts` `ensureLoaded`、`settings.ts` `ensure`、`knownHosts.ts` `load`):并发首次调用各自读盘,后完成的读会覆盖另一个调用已经改过的内存状态;改为共享同一个 load Promise。
+- **`Include a b` 多路径**(`sshConfigInclude.ts`):OpenSSH 允许一行多个路径(空白分隔、可带引号),原来整段当一个路径解析、静默忽略;`splitSpecs` 拆分后逐个解析。加测试。
+- **glob 块的指令泄漏进全局默认**(`sshConfigParse.ts`):`Host *.internal` 这类没有字面名的块原来进 `defaults`,其 User / Port 等被套到每个导入的主机上;现在只有纯 `Host *` 才提供默认值,其余 glob / 否定块跳过。加测试。
+- **`forget()` 写失败仍保持解锁**(`lock.ts`):先清 hash / salt 并置 `unlocked = true` 再 `settings.set` —— 写失败时内存已无锁、磁盘还有锁;改为失败回滚内存状态。
+- **known_hosts 导入校验**(`knownHosts.ts` `importAll`):备份 JSON 里缺 host / 端口非法的条目原来生成 `undefined:22` 之类的键;按 `merge` 的规则校验 host / port / firstSeen。
+- 考虑未改:`store.importJson` 在 hosts.json 不可读时仍拒绝恢复(有「重置主机列表」显式入口,保留不覆盖不可读文件的守卫);`confirm.ts` 排队确认被双击确认下一条(证据不足)。
+
 ### iOS(`mobile/ios/XSSH`,只静态审 / 改;无 xcframework 不可整包编译)
 - **抽屉宽度切换中途被取消会把界面卡成不可见**(`XSSHApp.swift` `setDrawer`):`syncSidebarWidth(animated: true)` 的 ~190ms 淡出窗口里若 `setDrawer`(切换 / 折叠 / 布局变化)取消 `widthTween`,原来不清 `dip` / `widthTween` —— 内容永远 `opacity 0` + `allowsHitTesting(false)`。现在取消时收尾:落到目标宽度并 `dip = false`。
 - **弹层打开时隐藏输入框抢焦点**(`KeyCapture.swift`、`XSSHApp.swift`):`KeyCapture` 的 250ms 重取焦点闭包和 `updateUIView` 的 async 聚焦只查 `window != nil`,端口转发面板 / 主机编辑弹层盖在上面时会把焦点从弹层输入框偷走,实体键盘快捷键还会打进终端;转发面板打开时 `wantsKeyboard` 传 false,两处聚焦再加 `rootViewController.presentedViewController == nil` 守卫。
 
 ## 验证
 
-- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1150 通过 | 2 skip**(新增 2 项 + 1 项内断言);`lint:i18n` / `lint:i18n-mobile` / `lint:i18n-main` / `check:contrast` 通过;`electron-vite build` 与 `check-esm-imports` 通过。
-- `main` CI `52385430365`(`b004175`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1153 通过 | 2 skip**(新增 5 项 + 1 项内断言);`lint:i18n` / `lint:i18n-mobile` / `lint:i18n-main` / `check:contrast` 通过;`electron-vite build` 与 `check-esm-imports` 通过。
+- Rust:`cargo test --workspace` 78 通过(live_ssh 7 ignored),`clippy --workspace --all-targets -- -D warnings` 干净(本轮未改 Rust,复跑确认)。
+- `main` CI `52385430365`(`b004175`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped;后续 `52386670566`(`bd8ce76` 文档)、`52388997871`(`d600b43` iOS)、`52393089586`(`8734b0e` iOS 跟进)均成功。
 - iOS 无 xcframework 不能整包编译:`swiftc -parse` 两个改动文件通过;改动由只读审查代理确认、主线程逐行核对。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 

@@ -61,8 +61,18 @@ export class HostStore {
   private hostsLoadFailed = false
   private locked = false
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return
+  private loadPromise: Promise<void> | null = null
+
+  private ensureLoaded(): Promise<void> {
+    if (this.loaded) return Promise.resolve()
+    // One shared first load: two concurrent callers (an early list and a save)
+    // each reading the files used to let the later read overwrite a host list
+    // the other had already changed in memory.
+    this.loadPromise ??= this.load()
+    return this.loadPromise
+  }
+
+  private async load(): Promise<void> {
     await mkdir(this.dir, { recursive: true })
     // Crash-safe reads (fall back to the .bak copy written before every save),
     // see durableFile.ts. A half-written hosts.json used to parse as "no hosts".
@@ -397,15 +407,22 @@ export class HostStore {
     const hostsBefore = this.hosts
     const hadPassword = this.secrets[id]
     const hadPassphrase = this.secrets[this.ppKey(id)]
+    const hadProxy = this.secrets[this.proxyKey(id)]
     this.hosts = this.hosts.filter((h) => h.id !== id)
     delete this.secrets[id]
     delete this.secrets[this.ppKey(id)]
+    delete this.secrets[this.proxyKey(id)]
     try {
       await this.persist()
     } catch (e) {
-      this.hosts = hostsBefore
+      // persist() writes hosts.json first, then the vault: only a hosts.json
+      // failure means the deletion did not reach disk. Restoring the host in
+      // memory after a vault failure would contradict the file we just wrote
+      // and let the next unrelated save resurrect it.
+      if ((e as DiskError).hostsUnwritten) this.hosts = hostsBefore
       if (hadPassword !== undefined) this.secrets[id] = hadPassword
       if (hadPassphrase !== undefined) this.secrets[this.ppKey(id)] = hadPassphrase
+      if (hadProxy !== undefined) this.secrets[this.proxyKey(id)] = hadProxy
       // Normalise to the same code list() uses: to the caller it is one
       // problem ("the host list could not be read"), whether they tried to
       // read, delete or save.

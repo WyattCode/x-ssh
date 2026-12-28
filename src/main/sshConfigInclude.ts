@@ -34,12 +34,18 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${body}$`)
 }
 
-function unquote(value: string): string {
-  const v = value.trim()
-  if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v[v.length - 1] === v[0]) {
-    return v.slice(1, -1)
+/** Splits an `Include` argument list into pathnames: whitespace-separated, with
+ *  a quoted path kept whole. OpenSSH accepts `Include a b` (several pathnames
+ *  on one line); treating the whole rest as one path silently skipped both. */
+function splitSpecs(rest: string): string[] {
+  const out: string[] = []
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(rest))) {
+    const spec = m[1] ?? m[2] ?? m[3]
+    if (spec) out.push(spec)
   }
-  return v
+  return out
 }
 
 /** Resolves one include spec (possibly a glob) to existing file paths. */
@@ -78,7 +84,8 @@ export async function expandIncludes(
       out.push(line)
       continue
     }
-    const files = await resolveSpec(unquote(m[1]), baseDir)
+    const files: string[] = []
+    for (const spec of splitSpecs(m[1])) files.push(...(await resolveSpec(spec, baseDir)))
     for (const file of files) {
       const key = resolve(file)
       if (seen.has(key)) continue

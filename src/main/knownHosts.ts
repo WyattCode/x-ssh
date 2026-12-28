@@ -27,8 +27,17 @@ export class KnownHosts {
   /** known_hosts.json exists but couldn't be read: don't overwrite it with an empty map. */
   private loadFailed = false
 
-  async load(): Promise<void> {
-    if (this.loaded) return
+  private loadPromise: Promise<void> | null = null
+
+  load(): Promise<void> {
+    if (this.loaded) return Promise.resolve()
+    // One shared first load: a second caller's stale read used to re-merge old
+    // fingerprints over a trust change the first caller had just made.
+    this.loadPromise ??= this.loadOnce()
+    return this.loadPromise
+  }
+
+  private async loadOnce(): Promise<void> {
     try {
       // Crash-safe read (falls back to the .bak copy), see durableFile.ts.
       const r = await readDurable(this.file, parseJson<Record<string, unknown>>)
@@ -155,10 +164,18 @@ export class KnownHosts {
   async importAll(entries: KnownHostEntry[]): Promise<void> {
     const map: Record<string, HostKeyRec> = {}
     for (const e of entries) {
-      if (!e) continue
+      // A backup file can hold anything: a missing host/port used to become a
+      // bogus "undefined:22" entry that no host could ever match.
+      if (!e || typeof e.host !== 'string' || !e.host.trim()) continue
+      const host = e.host.trim()
+      const rawPort = e.port ?? 22
+      const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 22
       const fps = collectEntryFps(e)
       if (!fps.length) continue
-      map[KnownHosts.key(e.host, e.port)] = { fps, firstSeen: e.firstSeen }
+      map[KnownHosts.key(host, port)] = {
+        fps,
+        firstSeen: typeof e.firstSeen === 'number' && Number.isFinite(e.firstSeen) ? e.firstSeen : undefined
+      }
     }
     this.map = map
     await this.persist(true)

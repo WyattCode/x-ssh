@@ -49,8 +49,18 @@ export class SettingsStore {
     return { status: 'bad', data: {} }
   }
 
-  private async ensure(): Promise<void> {
-    if (this.loaded) return
+  private ensurePromise: Promise<void> | null = null
+
+  private ensure(): Promise<void> {
+    if (this.loaded) return Promise.resolve()
+    // One shared first load: two concurrent callers each reading the file used
+    // to let the later read overwrite `data` after a write had already changed
+    // it, silently dropping the just-saved key from memory.
+    this.ensurePromise ??= this.load()
+    return this.ensurePromise
+  }
+
+  private async load(): Promise<void> {
     const r = await this.readData()
     this.data = r.data
     this.loadFailed = r.status === 'bad'

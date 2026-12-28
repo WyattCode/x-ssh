@@ -16,6 +16,27 @@ import { parseJson, readDurable, writeDurable } from './durableFile'
 
 const execFileAsync = promisify(execFile)
 
+/** `ssh-keygen -lf`'s parenthesised algorithm token → public-key algorithm name. */
+const SSH_KEYGEN_TYPE_NAMES: Record<string, string> = {
+  ED25519: 'ssh-ed25519',
+  RSA: 'ssh-rsa',
+  DSA: 'ssh-dss',
+  'ED25519-SK': 'sk-ssh-ed25519@openssh.com',
+  'ECDSA-SK': 'sk-ecdsa-sha2-nistp256@openssh.com'
+}
+
+/**
+ * Parses `ssh-keygen -lf` output: `<bits> <fingerprint> <comment> (<TYPE>)`.
+ * Field 3 is the comment (`x-ssh-<id>`, `user@host`) — NOT the algorithm, which
+ * is the trailing parenthesised token. Reporting the comment as `type` put it
+ * in HostEditor's key chip and PublishKeyDialog's picker.
+ */
+export function parseKeygenInfo(stdout: string): { fingerprint?: string; type?: string } | undefined {
+  const m = stdout.trim().match(/^(\d+) (\S+) (.*?)\(([^()]+)\)\s*$/)
+  if (!m) return undefined
+  return { fingerprint: m[2], type: SSH_KEYGEN_TYPE_NAMES[m[4].trim().toUpperCase()] }
+}
+
 /**
  * Injectable seam around the two ssh2 keygen entry points `generate()` needs.
  * Production wires ssh2 itself; unit tests inject fakes to drive the
@@ -295,12 +316,25 @@ export class KeyManager {
     return key
   }
 
-  /** Best-effort { fingerprint, type } from one `ssh-keygen -lf` invocation. */
+  /** Best-effort { fingerprint, type } from one `ssh-keygen -lf` invocation.
+   *  The `.pub` companion, when present, names the exact algorithm (the
+   *  `-lf` token only says `ECDSA`, not the curve). */
   private async describeKey(p: string): Promise<{ fingerprint?: string; type?: string } | undefined> {
     try {
       const { stdout } = await this.sshKeygen(['-lf', p])
-      const m = stdout.trim().match(/^(\d+) (\S+) (\S+)/)
-      return m ? { fingerprint: m[2], type: m[3] } : undefined
+      const info = parseKeygenInfo(stdout)
+      if (!info) return undefined
+      return { fingerprint: info.fingerprint, type: (await this.typeFromPub(p)) ?? info.type }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Algorithm name from the `.pub` companion's first field, when present. */
+  private async typeFromPub(p: string): Promise<string | undefined> {
+    try {
+      const first = (await readFile(`${p}.pub`, 'utf8')).trim().split(/\s+/)[0]
+      return first && /^(?:ssh-|ecdsa-|sk-)/.test(first) ? first : undefined
     } catch {
       return undefined
     }
