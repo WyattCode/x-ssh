@@ -146,6 +146,8 @@ struct RootView: View {
         if animated {
             widthTween?.cancel()
             widthTween = Task { @MainActor in
+                // 任务在开跑前就被取消时,别再进淡出:`dip = true` 之后才查取消会把它永远留在 true。
+                if Task.isCancelled { return }
                 withAnimation(.easeIn(duration: 0.18)) { dip = true }
                 // `try?` 会吞掉取消:被新一次切换取消的旧任务必须在每次等待后自己退出。
                 try? await Task.sleep(for: .milliseconds(190))

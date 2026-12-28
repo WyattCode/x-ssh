@@ -30,8 +30,8 @@ struct KeyCapture: UIViewRepresentable {
             field.syncing = true
             defer { field.syncing = false }
             // 弹层(端口转发 / 主机编辑)盖在上面时它自己拿键盘:隐藏输入框在弹层后面,不能把焦点抢回来。
-            let sheetUp = field.window?.rootViewController?.presentedViewController != nil
-            if wantsKeyboard, !sheetUp, !field.isFirstResponder, field.window != nil { _ = field.becomeFirstResponder() }
+            // 弹层还在收场动画里时 presentedViewController 仍非 nil,`takeFocusIfWanted` 会稍后再试。
+            if wantsKeyboard { field.takeFocusIfWanted() }
             if !wantsKeyboard, field.isFirstResponder { _ = field.resignFirstResponder() }
         }
     }
@@ -163,19 +163,31 @@ struct KeyCapture: UIViewRepresentable {
             return ok
         }
 
+        /// 弹层(端口转发 / 主机编辑)开着时它自己拿键盘,焦点不能抢回来;但弹层关掉后视图不会再收到
+        /// `updateUIView`,所以这里不能直接放弃 —— 还在弹层(含收场动画)就每 0.4 秒再试,直到拿回焦点。
+        func takeFocusIfWanted() {
+            guard wanted, !isFirstResponder, window != nil else { return }
+            if window?.rootViewController?.presentedViewController != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, self.wanted else { return }
+                    self.takeFocusIfWanted()
+                }
+                return
+            }
+            syncing = true
+            _ = becomeFirstResponder()
+            syncing = false
+        }
+
         /// 键盘显示与否只由用户的按钮(`wantsKeyboard`)决定。系统因为换屏 / 姿态切换 / 导航容器重建把焦点收走时,
         /// 不能当成用户要收键盘;用户还想要键盘的话,稍后把焦点拿回来。
         override func resignFirstResponder() -> Bool {
             let ok = super.resignFirstResponder()
             if ok, !syncing, wanted, model?.wantsKeyboard == true {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    guard let self, self.window != nil, !self.isFirstResponder else { return }
-                    guard self.wanted, MainActor.assumeIsolated({ self.model?.wantsKeyboard == true }) else { return }
-                    // 弹层开着(端口转发 / 主机编辑):焦点归弹层里的输入框,抢回来会偷走焦点、实体键盘快捷键还会打进终端。
-                    guard self.window?.rootViewController?.presentedViewController == nil else { return }
-                    self.syncing = true
-                    _ = self.becomeFirstResponder()
-                    self.syncing = false
+                    guard let self, self.wanted else { return }
+                    guard MainActor.assumeIsolated({ self.model?.wantsKeyboard == true }) else { return }
+                    self.takeFocusIfWanted()
                 }
             }
             return ok

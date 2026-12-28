@@ -41,6 +41,7 @@
 
 - 17 条修复逐项核对通过(含 `shortcuts.test.ts` 的 `ev()` 透传 `code`、Icon 的 `<script>` + `<script setup>` 双块编译、App.vue 单实例 `files-dock` 包装);挑出 2 条不完整,均已修:`PaneNode` 的 `endDrag` 原在 `<script setup>` 里(每实例一份,不是模块级)—— 挪进普通 `<script lang="ts">` 块;`SftpDrawer` 的 `previewSeq` 没在 `onBeforeUnmount` 递增 —— 抽屉关闭后在途的 `readBinary` 仍会改状态 / 弹 toast,补上。
 - 复跑:`vue-tsc` 通过;vitest 129 文件 1150 通过 | 2 skip;`electron-vite build` 通过。
+- iOS 复核(只读代理审 Swift diff):`setDrawer` 的 dip 收尾正确;挑出 1 条本轮引入的回归并已修 —— 弹层打开时 `presentedViewController` 守卫直接放弃拿焦点,弹层关掉后视图不会再收到 `updateUIView`,键盘 / 实体键盘快捷键回不来。现在 `CaptureField.takeFocusIfWanted()` 在弹层(含收场动画)期间每 0.4 秒重试、收掉即聚焦,`updateUIView` 与 `resignFirstResponder` 重取闭包都走它;顺带补上 `syncSidebarWidth` 任务体开头的 `Task.isCancelled` 检查(任务开跑前被取消仍会 `dip = true`)。复核代理确认 follow-up 无残留缺陷。
 
 ---
 
