@@ -29,7 +29,9 @@ struct KeyCapture: UIViewRepresentable {
         DispatchQueue.main.async {
             field.syncing = true
             defer { field.syncing = false }
-            if wantsKeyboard, !field.isFirstResponder, field.window != nil { _ = field.becomeFirstResponder() }
+            // 弹层(端口转发 / 主机编辑)盖在上面时它自己拿键盘:隐藏输入框在弹层后面,不能把焦点抢回来。
+            let sheetUp = field.window?.rootViewController?.presentedViewController != nil
+            if wantsKeyboard, !sheetUp, !field.isFirstResponder, field.window != nil { _ = field.becomeFirstResponder() }
             if !wantsKeyboard, field.isFirstResponder { _ = field.resignFirstResponder() }
         }
     }
@@ -169,6 +171,8 @@ struct KeyCapture: UIViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                     guard let self, self.window != nil, !self.isFirstResponder else { return }
                     guard self.wanted, MainActor.assumeIsolated({ self.model?.wantsKeyboard == true }) else { return }
+                    // 弹层开着(端口转发 / 主机编辑):焦点归弹层里的输入框,抢回来会偷走焦点、实体键盘快捷键还会打进终端。
+                    guard self.window?.rootViewController?.presentedViewController == nil else { return }
                     self.syncing = true
                     _ = self.becomeFirstResponder()
                     self.syncing = false

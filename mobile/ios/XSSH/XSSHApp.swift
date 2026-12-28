@@ -170,6 +170,13 @@ struct RootView: View {
     private func setDrawer(_ open: Bool, swapping swap: (() -> Void)? = nil) {
         guard open != drawerOpen || swap != nil else { return }
         widthTween?.cancel()
+        widthTween = nil
+        if dip {
+            // 取消正在淡出的宽度切换时,`dip` 必须跟着收尾:否则内容永远 opacity 0 且不可点,
+            // 侧栏宽度也停在旧值。这里直接落到目标宽度并结束淡出。
+            shownSidebarWidth = effectiveSidebarWidth
+            withAnimation(.easeOut(duration: 0.2)) { dip = false }
+        }
         withAnimation(Self.drawerSpring) {
             drawerOpen = open
             detailInset = open ? CGFloat(shownSidebarWidth) : 0
@@ -265,6 +272,7 @@ struct RootView: View {
             if let active {
                 KeyCapture(model: active, ctrlArmed: active.ctrlArmed,
                            wantsKeyboard: active.wantsKeyboard && !active.showsPrompt
+                               && !active.showsForwards
                                && !(sizeClass == .compact && compactColumn == .sidebar))
                     .frame(width: 1, height: 1)
                     .allowsHitTesting(false)

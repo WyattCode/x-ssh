@@ -26,10 +26,15 @@
 - **会话回放读取竞态**(`SessionReplayDialog.vue`):`load()` 加 `loadSeq` 守卫与 `store.replayOpen` 检查,关窗 / 换文件后晚到的读取结果不再写回;关窗 watch 里递增 `loadSeq`。
 - **分屏拖动条清理**(`PaneNode.vue`):拖动加 `pointercancel` 监听,并用模块级 `endDrag` 在新拖动与 `onBeforeUnmount` 时收尾 —— 松手在窗口外或拖动中节点卸载不再卡住拖动。
 
+### iOS(`mobile/ios/XSSH`,只静态审 / 改;无 xcframework 不可整包编译)
+- **抽屉宽度切换中途被取消会把界面卡成不可见**(`XSSHApp.swift` `setDrawer`):`syncSidebarWidth(animated: true)` 的 ~190ms 淡出窗口里若 `setDrawer`(切换 / 折叠 / 布局变化)取消 `widthTween`,原来不清 `dip` / `widthTween` —— 内容永远 `opacity 0` + `allowsHitTesting(false)`。现在取消时收尾:落到目标宽度并 `dip = false`。
+- **弹层打开时隐藏输入框抢焦点**(`KeyCapture.swift`、`XSSHApp.swift`):`KeyCapture` 的 250ms 重取焦点闭包和 `updateUIView` 的 async 聚焦只查 `window != nil`,端口转发面板 / 主机编辑弹层盖在上面时会把焦点从弹层输入框偷走,实体键盘快捷键还会打进终端;转发面板打开时 `wantsKeyboard` 传 false,两处聚焦再加 `rootViewController.presentedViewController == nil` 守卫。
+
 ## 验证
 
 - 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1150 通过 | 2 skip**(新增 2 项 + 1 项内断言);`lint:i18n` / `lint:i18n-mobile` / `lint:i18n-main` / `check:contrast` 通过;`electron-vite build` 与 `check-esm-imports` 通过。
 - `main` CI `52385430365`(`b004175`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- iOS 无 xcframework 不能整包编译:`swiftc -parse` 两个改动文件通过;改动由只读审查代理确认、主线程逐行核对。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ## 复核结果(只读复核代理审本轮 diff)
