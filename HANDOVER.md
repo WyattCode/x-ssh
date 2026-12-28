@@ -29,6 +29,7 @@
 ## 验证
 
 - 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1150 通过 | 2 skip**(新增 2 项 + 1 项内断言);`lint:i18n` / `lint:i18n-mobile` / `lint:i18n-main` / `check:contrast` 通过;`electron-vite build` 与 `check-esm-imports` 通过。
+- `main` CI `52385430365`(`b004175`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ## 复核结果(只读复核代理审本轮 diff)
