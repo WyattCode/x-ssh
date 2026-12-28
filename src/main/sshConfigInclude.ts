@@ -34,17 +34,35 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${body}$`)
 }
 
-/** Splits an `Include` argument list into pathnames: whitespace-separated, with
- *  a quoted path kept whole. OpenSSH accepts `Include a b` (several pathnames
- *  on one line); treating the whole rest as one path silently skipped both. */
+/** Splits an `Include` argument list into pathnames the way OpenSSH does:
+ *  whitespace separates, `"` toggles quoting anywhere in a path (segments
+ *  concatenate: `"a b"c` is `a bc`, `\"` / `\\` escape inside quotes), and an
+ *  unquoted `#` starts a comment to end of line. `Include a b` (several
+ *  pathnames on one line) used to be read as one literal path and skipped. */
 function splitSpecs(rest: string): string[] {
   const out: string[] = []
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(rest))) {
-    const spec = m[1] ?? m[2] ?? m[3]
-    if (spec) out.push(spec)
+  let cur = ''
+  let quoted = false
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i]
+    if (quoted && ch === '\\' && (rest[i + 1] === '"' || rest[i + 1] === '\\')) {
+      cur += rest[i + 1]
+      i++
+      continue
+    }
+    if (ch === '"') {
+      quoted = !quoted
+      continue
+    }
+    if (!quoted && ch === '#') break
+    if (!quoted && /\s/.test(ch)) {
+      if (cur) out.push(cur)
+      cur = ''
+      continue
+    }
+    cur += ch
   }
+  if (cur) out.push(cur)
   return out
 }
 

@@ -49,6 +49,16 @@ describe('expandIncludes', () => {
     expect(out).toContain('Host two')
   })
 
+  it('concatenates quoted and unquoted parts and stops at an unquoted comment', async () => {
+    await writeFile(join(dir, 'a bc'), 'Host quoted-concat\n')
+    expect(await expandIncludes('Include "a b"c\n', dir)).toContain('Host quoted-concat')
+    await writeFile(join(dir, 'real'), 'Host real\n')
+    await writeFile(join(dir, 'commented'), 'Host from-comment\n')
+    const out = await expandIncludes(`Include real # ${join(dir, 'commented')}\n`, dir)
+    expect(out).toContain('Host real')
+    expect(out).not.toContain('Host from-comment')
+  })
+
   it('ignores a missing include like ssh does', async () => {
     const out = await expandIncludes('Host keepme\nInclude nope.d/*\n', dir)
     expect(out).toContain('Host keepme')

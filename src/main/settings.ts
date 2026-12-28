@@ -56,7 +56,13 @@ export class SettingsStore {
     // One shared first load: two concurrent callers each reading the file used
     // to let the later read overwrite `data` after a write had already changed
     // it, silently dropping the just-saved key from memory.
-    this.ensurePromise ??= this.load()
+    if (!this.ensurePromise) {
+      // A failed load must stay retryable.
+      this.ensurePromise = this.load().catch((e) => {
+        this.ensurePromise = null
+        throw e
+      })
+    }
     return this.ensurePromise
   }
 

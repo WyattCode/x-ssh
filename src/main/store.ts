@@ -68,7 +68,13 @@ export class HostStore {
     // One shared first load: two concurrent callers (an early list and a save)
     // each reading the files used to let the later read overwrite a host list
     // the other had already changed in memory.
-    this.loadPromise ??= this.load()
+    if (!this.loadPromise) {
+      // A failed load (mkdir on a full disk…) must stay retryable.
+      this.loadPromise = this.load().catch((e) => {
+        this.loadPromise = null
+        throw e
+      })
+    }
     return this.loadPromise
   }
 
