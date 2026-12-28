@@ -1,4 +1,5 @@
-#!/usr/bin/env node
+// Invoke with node; do not add a hashbang. Vitest imports this module, and Vite 5
+// misparses a hashbang followed by CRLF on Windows.
 // Retry only the GitHub-hosted macOS runner acquisition failure seen in CI:
 // the job was cancelled before checkout, with no runner and no executed steps.
 // Real build failures and user cancellation never match the required annotations.
