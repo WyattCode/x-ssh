@@ -143,9 +143,14 @@ jobs:
   # is worse than a red X. Windows publishing is unaffected either way.
   #
   # The app is unsigned and un-notarized, so Gatekeeper will warn. See README.
+  #
+  # Only tags and manual dispatches request a Mac. When a release pushes main and
+  # its tag together, running both would put two jobs into GitHub's constrained
+  # arm64 pool; routine main pushes still run test-build and the Windows release.
+  # retry-mac.yml handles the distinct hosted-runner acquisition cancellation.
   # ---------------------------------------------------------------------------
   release-mac:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: release
     # arm64. The macOS 14 images were retired from GitHub Actions on
     # 2026-11-02, so this must not name them. macos-26 is the current GA arm64
