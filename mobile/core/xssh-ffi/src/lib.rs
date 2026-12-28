@@ -451,7 +451,7 @@ impl Session {
     pub fn open_shell(&self, cols: u32, rows: u32, term: String) -> Result<Arc<Shell>, FfiError> {
         let mut guard = self.lock();
         let shell = guard.open_shell(pty_cols(cols), pty_rows(rows), &term)?;
-        Ok(Arc::new(Shell { inner: Mutex::new(shell) }))
+        Ok(Arc::new(Shell { inner: shell }))
     }
 
     /// 打开 PTY 并执行命令。
@@ -464,7 +464,7 @@ impl Session {
     ) -> Result<Arc<Shell>, FfiError> {
         let mut guard = self.lock();
         let shell = guard.open_exec(pty_cols(cols), pty_rows(rows), &term, &command)?;
-        Ok(Arc::new(Shell { inner: Mutex::new(shell) }))
+        Ok(Arc::new(Shell { inner: shell }))
     }
 
     /// 在同一条连接上开一个 SFTP 通道(终端不受影响)。
@@ -543,30 +543,33 @@ impl Session {
 }
 
 /// 一个已开启的通道。
+///
+/// `ssh::Shell` 内部已经把读 / 写分成两把锁(写侧 `tx`、读侧 `rx`),自身就是
+/// `Send + Sync`,所以这里**不再套一层锁**:再套一层会把 `poll` 和 `write`
+/// 重新串行化 —— 卡住的写又会饿死轮询(M3.260 复核确认的 P2),拆锁就白拆了。
 #[derive(uniffi::Object)]
 pub struct Shell {
-    inner: Mutex<ssh::Shell>,
+    inner: ssh::Shell,
 }
 
 #[uniffi::export]
 impl Shell {
     /// 发送按键/粘贴数据。
     pub fn write(&self, data: Vec<u8>) -> Result<(), FfiError> {
-        self.lock().write(&data)?;
+        self.inner.write(&data)?;
         Ok(())
     }
 
     /// 通知远端新的窗口尺寸。
     pub fn resize(&self, cols: u32, rows: u32) -> Result<(), FfiError> {
-        self.lock().resize(pty_cols(cols), pty_rows(rows))?;
+        self.inner.resize(pty_cols(cols), pty_rows(rows))?;
         Ok(())
     }
 
     /// 取走当前所有服务端消息(不阻塞)。
     pub fn poll(&self) -> Vec<ServerEvent> {
-        let mut guard = self.lock();
         let mut out = Vec::new();
-        while let Some(msg) = guard.poll_msg() {
+        while let Some(msg) = self.inner.poll_msg() {
             out.push(match msg {
                 ssh::ServerMsg::Data { data, .. } => ServerEvent::Data { data },
                 ssh::ServerMsg::ExtendedData { data, .. } => ServerEvent::Data { data },
@@ -577,15 +580,6 @@ impl Shell {
             });
         }
         out
-    }
-}
-
-impl Shell {
-    fn lock(&self) -> std::sync::MutexGuard<'_, ssh::Shell> {
-        match self.inner.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
     }
 }
 

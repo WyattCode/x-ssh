@@ -1,3 +1,20 @@
+# 会话记录:M3.261(2026-12-29,移动端 P2 修复:Shell 读写拆锁,卡住的写不再饿死队列排空)
+
+## 改动
+
+- **`ssh::Shell` 拆成读 / 写两把锁**(`mobile/core/xssh-core/src/ssh.rs`):原来 `Shell` 一把字段、FFI 层整体套 `Mutex<ssh::Shell>` —— `write`(通道窗口耗尽 / 连接断时最长阻塞 `STEP_TIMEOUT` 10s)与 `poll_msg`(事件队列唯一排空者)共用同一把锁。队列满(M3.260 的背压)且 russh 会话循环停在 `Handler::data` 的 `send().await` 上时,若一次需要会话推进的写(发送窗口 / 出站通道满)正握着锁,轮询拿不到锁排不空队列,停顿自我维持到 10 秒超时(M3.260 复核确认的 P2)。现在写侧(`tx`:`ChannelWriteHalf`)与读侧(`rx`:事件队列 + 断线标记)各自一把锁,状态完全不相交;`poll_msg` 改 `&self` 只拿 `rx`,卡住的写永远挡不住队列排空;写侧操作仍由 `tx` 串行,写出顺序与原来一致。锁毒化沿用仓库既有的 `unwrap_or_else(|e| e.into_inner())` 恢复纪律。
+- **FFI 层去掉外层锁**(`mobile/core/xssh-ffi/src/lib.rs`):`Shell` 直接持有 `ssh::Shell`(两把 `Mutex` 保证 `Send + Sync`,core 里加了静态断言);再套一层锁会把 `poll` / `write` 重新串行化,拆锁就白拆了。`Ssh` / `Term` 不动。
+- 调用方适配:`poll_msg` 改 `&self` 后,`live_ssh.rs`、`xssh-devssh` 里 `let mut shell` 去掉多余的 `mut`。无 Kotlin 改动,uniffi 接口签名不变(绑定不用重生成)。
+
+## 验证
+
+- `cargo test --workspace` 全绿(xssh-core 72 通过;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净 —— 与 CI `rust-core` job 同一命令。
+- 两把锁的状态不相交是逐字段核对的:`runtime` / `tx`(通道写半)只有 write / resize / eof / close 碰;`rx`(队列 + `gone`)只有 `poll_msg` 碰;`block_on` 里的 future 不碰任何一把锁,跨 `block_on` 持 std `Mutex` 不会互卡。
+- 真机回归未做(本机无 Android SDK);"喷满 256 条的同时来一次需要会话推进的写"这条触发路径只能在真机 / 真实服务器上构造,与 M3.260 的背压修复一样留给下次真机验证。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.260(2026-12-28,移动端两处修复:编辑保存取消、终端队列背压)
 
 ## 改动
@@ -10,7 +27,7 @@
 
 - `cargo test --workspace` 全绿(xssh-core 72 通过,含新测试;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净 —— 与 CI `rust-core` job 同一命令。
 - Kotlin 改动本机未编译(无 Android SDK / gradle,`local.properties` 指向 Windows 路径;CI 也不构建 Android UI,见 `ci.yml:44` 注释)。改动小且只用标准 API(`BackHandler` 与既有 `rememberLauncherForActivityResult` 同包),经逐行复核;下次打包 / 真机一并验。
-- 死锁复核:`poll_msg` 用 `try_recv` 不阻塞;FFI 只在取空循环里持 `Shell` 锁,发送方不需要该锁;`is_shell` 用另一把 `shell_channel` 锁。队列满时会话循环停在 `send().await`,泵(16/96/250ms)排空队列即解除;正常后台轮询(250ms 只收数据)保证到不了上限。进程真被冻结时没人轮询:远端输出把 TCP 接收窗口填满、对端自然限速(零丢失);冻结本身可能让移动网络 NAT 映射过期、连接静默死掉,thaw 后由客户端自己的 keepalive 发现(30~45 秒)—— 冻结的进程丢掉会话是预期,前台服务就是为了让进程别被冻结。**已知未修(P2,复核确认)**:会话循环被背压停住时,若 ffi `Shell::write` 握着与 `poll` 同一把 mutex 且 `channel.data()` 需要会话循环推进,写会阻塞到 10 秒超时、泵拿不到锁排不空队列,停顿自我维持到超时(丢那一次输入后自愈);触发窄、影响有界、无永久死锁。修法是把 `Mutex<ssh::Shell>` 拆成收(poll)与写半各自一把锁,已记入 `mobile/HANDOVER.md` 未修清单。
+- 死锁复核:`poll_msg` 用 `try_recv` 不阻塞;FFI 只在取空循环里持 `Shell` 锁,发送方不需要该锁;`is_shell` 用另一把 `shell_channel` 锁。队列满时会话循环停在 `send().await`,泵(16/96/250ms)排空队列即解除;正常后台轮询(250ms 只收数据)保证到不了上限。进程真被冻结时没人轮询:远端输出把 TCP 接收窗口填满、对端自然限速(零丢失);冻结本身可能让移动网络 NAT 映射过期、连接静默死掉,thaw 后由客户端自己的 keepalive 发现(30~45 秒)—— 冻结的进程丢掉会话是预期,前台服务就是为了让进程别被冻结。**已知未修(P2,复核确认)**:会话循环被背压停住时,若 ffi `Shell::write` 握着与 `poll` 同一把 mutex 且 `channel.data()` 需要会话循环推进,写会阻塞到 10 秒超时、泵拿不到锁排不空队列,停顿自我维持到超时(丢那一次输入后自愈);触发窄、影响有界、无永久死锁。修法是把 `Mutex<ssh::Shell>` 拆成收(poll)与写半各自一把锁,已记入 `mobile/HANDOVER.md` 未修清单(**M3.261 已修**:拆成 `tx` / `rx` 两把锁,`poll_msg` 改 `&self`,FFI 去掉外层锁,见上)。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ---

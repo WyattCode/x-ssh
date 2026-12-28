@@ -894,7 +894,11 @@ impl Ssh {
         let (mut reader, writer) = channel.split();
         self.runtime.spawn(async move { while reader.wait().await.is_some() {} });
 
-        Ok(Shell { runtime: self.runtime.clone(), channel: writer, events, gone: false })
+        Ok(Shell {
+            runtime: self.runtime.clone(),
+            tx: Mutex::new(writer),
+            rx: Mutex::new(ShellReadState { events, gone: false }),
+        })
     }
 
     /// 开一条端口转发(本机 / 远端 / SOCKS)。失败不伤终端通道。
@@ -1228,35 +1232,62 @@ impl Drop for Ssh {
 }
 
 /// 一个已开启的通道(shell 或 exec)。
+///
+/// **读写两把锁,状态互不相交**:写侧([`Shell::tx`]:通道写半)和读侧([`Shell::rx`]:
+/// 事件队列 + 断线标记)各自加锁。原因是 `write` 在通道窗口耗尽 / 连接断了的时候
+/// 会一直阻塞到 `STEP_TIMEOUT`(10s)为止;如果读写共用一把锁,轮询线程
+/// (`poll_msg`,事件队列的唯一排空者)会被卡住的写饿死 —— 队列排不空,
+/// russh 的会话循环就永远停在 `Handler::data` 的 `send().await` 上,窗口调整
+/// (window adjust)永远处理不到,输入输出冻结最长 10 秒(M3.260 复核确认的 P2)。
+/// 拆开后 `poll_msg` 只拿 `rx` 锁,永远不会被卡住的写挡住;写侧操作之间仍由
+/// `tx` 锁串行化,写出顺序与原来完全一致。
 pub struct Shell {
     // 持有运行时的**强引用**(和 [`crate::sftp::Sftp`] 一样),不是只借一个 `Handle`:
     // 宿主销毁 `Ssh`(拿着运行时的所有者)的同时,轮询线程可能正停在这里的 `block_on(timeout(..))` 里;
     // 运行时一关,那个计时器被轮询时 tokio 直接 panic("... is being shutdown")。
     runtime: Arc<tokio::runtime::Runtime>,
-    channel: russh::ChannelWriteHalf<client::Msg>,
+    /// 写侧:通道写半。write / resize / eof / close 都拿这把锁串行执行。
+    tx: Mutex<russh::ChannelWriteHalf<client::Msg>>,
+    /// 读侧:事件队列 + 断线标记。`poll_msg` 独享这把锁。
+    rx: Mutex<ShellReadState>,
+}
+
+/// [`Shell`] 的读侧状态。与写侧(`tx`)不相交,两把锁互不干扰。
+struct ShellReadState {
     events: mpsc::Receiver<ServerMsg>,
     /// 已经把「连接断了」报给过调用方(只报一次)。
     gone: bool,
 }
 
+// FFI 层直接持有 `Shell`(不再套外层锁,见 xssh-ffi 的 `Shell` 注释),这要求
+// `Shell: Send + Sync`。上面两把 `Mutex` 保证了这一点;将来谁再往 `Shell` 里加
+// 非 `Send` 的字段,会在这里报错,而不是等到 FFI 层才炸。
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Shell>();
+};
+
 impl Shell {
     /// 发送按键/粘贴数据。
     pub fn write(&self, bytes: &[u8]) -> Result<(), SshError> {
-        // 通道窗口用完、连接又断了时 data() 会一直等窗口调整;而调用方拿着通道锁,
-        // 轮询也跟着停住 —— 整个会话看起来就是"卡死"。
+        // 通道窗口用完、连接又断了时 data() 会一直等窗口调整,这里最多阻塞
+        // STEP_TIMEOUT。`tx` 锁只和其他写侧操作互斥 —— 轮询走 `rx` 锁,不会被
+        // 这里挡住:队列照常排空,会话循环照常推进,窗口调整最终会被处理。
+        let channel = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         self.runtime
-            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, self.channel.data(bytes)).await })
+            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, channel.data(bytes)).await })
             .map_err(|_| SshError::Timeout)??;
         Ok(())
     }
 
     /// 通知远端窗口尺寸变化。
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), SshError> {
+        let channel = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         self.runtime
             .block_on(async {
                 tokio::time::timeout(
                     STEP_TIMEOUT,
-                    self.channel.window_change(cols as u32, rows as u32, 0, 0),
+                    channel.window_change(cols as u32, rows as u32, 0, 0),
                 )
                 .await
             })
@@ -1265,11 +1296,15 @@ impl Shell {
     }
 
     /// 非阻塞取一条服务端消息。
-    pub fn poll_msg(&mut self) -> Option<ServerMsg> {
-        match self.events.try_recv() {
+    ///
+    /// 只拿 `rx` 锁:与写侧(`tx`)完全不相交,卡住的写永远饿不到队列排空
+    /// (拆两把锁的全部意义,见 [`Shell`] 的类型注释)。
+    pub fn poll_msg(&self) -> Option<ServerMsg> {
+        let mut read = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        match read.events.try_recv() {
             Ok(msg) => {
                 if matches!(msg, ServerMsg::Disconnected) {
-                    self.gone = true;
+                    read.gone = true;
                 }
                 Some(msg)
             }
@@ -1278,10 +1313,10 @@ impl Shell {
             // 直接返回,**不调** `Handler::disconnected`,那条 `Disconnected` 就永远不来 —— 界面一直以为还连着。
             // 这里补报一次。
             Err(mpsc::error::TryRecvError::Disconnected) => {
-                if self.gone {
+                if read.gone {
                     None
                 } else {
-                    self.gone = true;
+                    read.gone = true;
                     Some(ServerMsg::Disconnected)
                 }
             }
@@ -1292,16 +1327,18 @@ impl Shell {
     pub fn eof(&self) -> Result<(), SshError> {
         // 与 write/resize 同一套纪律:死连接上 socket 写缓冲塞满时,russh 的
         // 会话循环会卡在 flush_into 上,不加超时这里就永久等下去。
+        let channel = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         self.runtime
-            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, self.channel.eof()).await })
+            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, channel.eof()).await })
             .map_err(|_| SshError::Timeout)??;
         Ok(())
     }
 
     /// 关闭通道。
     pub fn close(&self) -> Result<(), SshError> {
+        let channel = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         self.runtime
-            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, self.channel.close()).await })
+            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, channel.close()).await })
             .map_err(|_| SshError::Timeout)??;
         Ok(())
     }

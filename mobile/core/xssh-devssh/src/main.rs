@@ -42,7 +42,7 @@ fn main() -> anyhow::Result<()> {
     let mut ssh = Ssh::connect(&target)?;
     eprintln!("[devssh] connected; server key {}", ssh.server_key());
 
-    let mut shell = match cli.command {
+    let shell = match cli.command {
         Some(command) => ssh.open_exec(cli.cols as u16, cli.rows as u16, "xterm-256color", &command)?,
         None => ssh.open_shell(cli.cols as u16, cli.rows as u16, "xterm-256color")?,
     };

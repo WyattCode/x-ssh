@@ -44,7 +44,7 @@ fn shell_round_trip_and_clean_disconnect() {
         Ok(_) => panic!("没有已信任指纹却连上了 —— 主机密钥校验失效"),
     };
     let mut ssh = Ssh::connect(&target(Some(fingerprint)).unwrap()).expect("带指纹连接");
-    let mut shell = ssh.open_shell(80, 24, "xterm-256color").expect("开 shell");
+    let shell = ssh.open_shell(80, 24, "xterm-256color").expect("开 shell");
 
     // 不敲任何东西,欢迎语 / 第一个提示符也得收到。Handler 只转发登记过的终端通道,
     // 登记晚了(等 shell 请求返回才登记)这一段会被当成别的通道丢掉,终端开出来是空的。
@@ -135,7 +135,7 @@ fn sftp_round_trip_alongside_shell() {
         other => panic!("首次握手应要求确认主机密钥: {:?}", other.err()),
     };
     let mut ssh = Ssh::connect(&target(Some(fingerprint)).unwrap()).expect("带指纹连接");
-    let mut shell = ssh.open_shell(80, 24, "xterm-256color").expect("开 shell");
+    let shell = ssh.open_shell(80, 24, "xterm-256color").expect("开 shell");
     let sftp = ssh.open_sftp().expect("开 SFTP");
 
     let home = sftp.home().expect("家目录");
@@ -312,7 +312,7 @@ fn jump_host_tunnels_to_the_target() {
 
     // 都信任了:连上、开 shell、敲命令、收回显。
     let mut ssh = Ssh::connect(&via(Some(jump_fp), Some(target_fp), target_port)).expect("经跳板机连接");
-    let mut shell = ssh.open_shell(80, 24, "xterm-256color").expect("开 shell");
+    let shell = ssh.open_shell(80, 24, "xterm-256color").expect("开 shell");
     shell.write(b"echo via-jump-ok\r").expect("写数据");
     let mut seen = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
