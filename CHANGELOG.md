@@ -3,7 +3,7 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
-## [Unreleased]
+## [0.8.19] - 2026-12-28
 
 ### Added
 - **标签移动快捷键**（默认可改键）：`Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` 左移/右移当前标签（macOS 为 `⌘⇧←` / `⌘⇧→`，与 iTerm2 一致），到端点循环；设置 → 快捷键可重绑。
