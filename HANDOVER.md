@@ -1,3 +1,20 @@
+# 会话记录:M3.257(2026-12-28,v0.8.18..HEAD 二次复核)
+
+## 改动
+
+- 2 个只读审查代理对未发布区间 `v0.8.18..HEAD`（`e347983`、`2730380`、`f566047`、`32d01ab`）做二次复核:主进程/共享层 1 个、渲染层 1 个。**无 P0/P1/P2 发现,无代码改动。**
+- 仅 3 条 P3（信息性,不改）:
+  - `ssh.ts` `addForward` 的 `openRule` try/catch 在 `isValidForwardRule` 守卫后不可达（`in-use` 标签精度问题,与既有异步失败路径一致）。
+  - `knownHostsImport.ts` 端口 22 候选含 `[host]:22`,与既有 `matchesHashedHost` 行为一致,撤销范围是 OpenSSH 超集（只会多撤销、不会多信任）。
+  - `HostEditor` 丢弃 toast 把 invalid+duplicate 合并计数,与文案「无效或端口重复」一致。
+
+## 验证
+
+- 完整 vitest **128 文件 1137 通过 | 2 skip**;`tsc`(node)+`vue-tsc`(web)、`lint:i18n`、`check-esm-imports` 通过（审查代理执行）。
+- 审查代理确认:撤销行计数单计且无消费方依赖旧值;`openForwards` 的 `opened` Set 不会把失败规则报成生效;远程规则 `remotePort` 生产方均保证有效;`moveTab` 四个边界方向正确;`normalizeForwards` 对 NaN/小数/超范围全部拒绝;新快捷键在终端键处理器里正确冒泡到窗口层;`host.fwDropped` toast 不受对话框关闭影响。
+
+---
+
 # 会话记录:M3.256(2026-12-28,标签移动快捷键)
 
 ## 改动
