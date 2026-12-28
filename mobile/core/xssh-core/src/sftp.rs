@@ -5,6 +5,7 @@
 //! 上传下载走调用方给的 `Read` / `Write`(移动端传的是系统文件选择器给的文件描述符),
 //! 边读边写,不在内存里攒整份文件。
 
+use std::future::Future;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::collections::HashSet;
@@ -13,11 +14,19 @@ use std::time::Duration;
 use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, AsyncSeekExt};
 
-use crate::ssh::SshError;
+use crate::ssh::{SshError, STEP_TIMEOUT};
 
 /// 每次读写的块大小。SFTP 单个请求的载荷上限一般是 32KB~256KB,取中间值,
 /// 进度回调的频率也合适(千兆局域网上大约每毫秒一次,不会把界面刷爆)。
 const CHUNK: usize = 64 * 1024;
+
+/// 传输中单个 64 KiB 块的读 / 写上限。
+///
+/// 控制步骤(查元数据 / 开文件 / 改名……)用 [`STEP_TIMEOUT`];块读写放得更宽:
+/// 慢链路上(2~3 KB/s)一块也要二三十秒,按 10 秒卡会把正常传输误判成超时。
+/// 但没有上限的话,远端 `sftp-server` 一卡住(比如服务端挂载的 NFS 无响应),
+/// `block_on` 就永远不返回 —— 宿主的取消只在块与块之间检查,永远轮不到它。
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 一个远端文件 / 目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +59,11 @@ fn is_plain_entry_name(name: &str) -> bool {
 
 fn sftp_err(err: impl std::fmt::Display) -> SshError {
     SshError::Sftp(err.to_string())
+}
+
+/// 给一个控制类 SFTP 步骤套上 [`STEP_TIMEOUT`](ssh 里的单步上限)。
+async fn step_timeout<F: Future>(future: F) -> Result<F::Output, SshError> {
+    tokio::time::timeout(STEP_TIMEOUT, future).await.map_err(|_| SshError::Timeout)
 }
 
 const OWNER_MAGIC: &[u8] = b"XSSH-STAGING-V1\n";
@@ -140,20 +154,31 @@ impl Sftp {
         Self { runtime, session }
     }
 
-    fn block<F: std::future::Future>(&self, future: F) -> F::Output {
+    fn block<F: Future>(&self, future: F) -> F::Output {
         self.runtime.block_on(future)
+    }
+
+    /// 跑一个"单步" SFTP 操作并加 [`STEP_TIMEOUT`] 上限(控制类操作;
+    /// 整份上传 / 下载见各自实现,它们按块卡超时)。
+    fn step<F: Future>(&self, future: F) -> Result<F::Output, SshError> {
+        self.runtime
+            .block_on(async { tokio::time::timeout(STEP_TIMEOUT, future).await })
+            .map_err(|_| SshError::Timeout)
     }
 
     /// 登录后的起始目录(一般是家目录)。
     pub fn home(&self) -> Result<String, SshError> {
-        self.block(self.session.canonicalize(".")).map_err(sftp_err)
+        self.step(self.session.canonicalize("."))?.map_err(sftp_err)
     }
 
     /// Listing only sweeps artifacts with our exclusive ownership sidecar.
     pub fn list(&self, path: &str) -> Result<Vec<RemoteEntry>, SshError> {
-        let dir = self.block(self.session.canonicalize(path)).unwrap_or_else(|_| path.to_owned());
+        let dir = match self.step(self.session.canonicalize(path)) {
+            Ok(Ok(resolved)) => resolved,
+            _ => path.to_owned(),
+        };
         let entries = self.read_entries(&dir)?;
-        if self.block(self.sweep_owned(&dir, &entries)) {
+        if self.step(self.sweep_owned(&dir, &entries)).unwrap_or(false) {
             return self.read_entries(&dir);
         }
         Ok(entries)
@@ -161,7 +186,7 @@ impl Sftp {
 
     /// 列目录:目录在前,再按名字排(不分大小写);不含 `.` 和 `..`。
     fn read_entries(&self, path: &str) -> Result<Vec<RemoteEntry>, SshError> {
-        let dir = self.block(self.session.read_dir(path)).map_err(sftp_err)?;
+        let dir = self.step(self.session.read_dir(path))?.map_err(sftp_err)?;
         let mut entries: Vec<RemoteEntry> = dir
             .filter(|entry| is_plain_entry_name(&entry.file_name()))
             .map(|entry| {
@@ -254,7 +279,7 @@ impl Sftp {
 
     /// 符号链接指向的是不是目录(列表里的链接要点得进去)。
     pub fn is_dir(&self, path: &str) -> bool {
-        self.block(self.session.metadata(path)).map(|m| m.file_type().is_dir()).unwrap_or(false)
+        matches!(self.step(self.session.metadata(path)), Ok(Ok(m)) if m.file_type().is_dir())
     }
 
     /// 下载:远端 [path] 的内容写进 [out]。[progress] 返回 false 表示取消。返回写了多少字节。
@@ -265,12 +290,22 @@ impl Sftp {
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<u64, SshError> {
         self.block(async {
-            let total = self.session.metadata(path).await.map(|m| m.size.unwrap_or(0)).unwrap_or(0);
-            let mut file = self.session.open(path).await.map_err(sftp_err)?;
+            let total = tokio::time::timeout(STEP_TIMEOUT, self.session.metadata(path))
+                .await
+                .map_err(|_| SshError::Timeout)?
+                .map(|m| m.size.unwrap_or(0))
+                .unwrap_or(0);
+            let mut file = tokio::time::timeout(STEP_TIMEOUT, self.session.open(path))
+                .await
+                .map_err(|_| SshError::Timeout)?
+                .map_err(sftp_err)?;
             let mut buffer = vec![0u8; CHUNK];
             let mut done = 0u64;
             loop {
-                let n = file.read(&mut buffer).await.map_err(sftp_err)?;
+                let n = tokio::time::timeout(CHUNK_TIMEOUT, file.read(&mut buffer))
+                    .await
+                    .map_err(|_| SshError::Timeout)?
+                    .map_err(sftp_err)?;
                 if n == 0 {
                     break;
                 }
@@ -354,8 +389,25 @@ impl Sftp {
             //
             // 目标要是一个符号链接(用链接管理的点文件),先解析成真实路径再操作:
             // 否则"改名盖过去"会把链接本身换成一个普通文件。解析不了(新文件、悬空链接)就用原路径。
-            let target = self.session.canonicalize(path).await.unwrap_or_else(|_| path.to_owned());
-            let previous = self.session.metadata(target.clone()).await.ok();
+            let target = match step_timeout(self.session.canonicalize(path)).await {
+                Ok(Ok(resolved)) => resolved,
+                Ok(Err(_)) => {
+                    // 悬空符号链接:canonicalize 跟着链接走会失败,但链接本身还在 —— 用 read_link
+                    // 找到它指向的路径(相对链接按父目录展开),照常把内容写到链接目标上,
+                    // 别把链接本身换成一个普通文件(点文件管理就断了)。
+                    match step_timeout(self.session.read_link(path)).await {
+                        Ok(Ok(link)) if link.starts_with('/') => link,
+                        Ok(Ok(link)) => join(&parent(path), &link),
+                        _ => path.to_owned(),
+                    }
+                }
+                Err(err) => return Err(err),
+            };
+            let previous = match step_timeout(self.session.metadata(target.clone())).await {
+                Ok(Ok(meta)) => Some(meta),
+                Ok(Err(_)) => None,
+                Err(err) => return Err(err),
+            };
             // A directory target must never be renamed aside and replaced by a
             // file: the backup cleanup would fail (EISDIR) and its contents
             // would be stranded under a hidden .xssh-old-* name.
@@ -367,7 +419,7 @@ impl Sftp {
             //
             // Refuse if staging is unavailable: direct writes can destroy the original.
             let (mut file, temp, marker, mut lease) = require_staging(
-                self.create_temp(&target, previous.as_ref().and_then(|m| m.permissions)).await
+                step_timeout(self.create_temp(&target, previous.as_ref().and_then(|m| m.permissions))).await?
             )?;
 
             let _active = ActiveUpload::new(marker.clone());
@@ -380,37 +432,40 @@ impl Sftp {
                     if n == 0 {
                         break;
                     }
-                    file.write_all(&buffer[..n]).await.map_err(sftp_err)?;
+                    tokio::time::timeout(CHUNK_TIMEOUT, file.write_all(&buffer[..n]))
+                        .await
+                        .map_err(|_| SshError::Timeout)?
+                        .map_err(sftp_err)?;
                     done += n as u64;
                     if heartbeat.elapsed() >= Duration::from_secs(60) {
-                        lease.rewind().await.map_err(sftp_err)?;
-                        lease.write_all(OWNER_MAGIC).await.map_err(sftp_err)?;
-                        lease.flush().await.map_err(sftp_err)?;
+                        step_timeout(lease.rewind()).await?.map_err(sftp_err)?;
+                        step_timeout(lease.write_all(OWNER_MAGIC)).await?.map_err(sftp_err)?;
+                        step_timeout(lease.flush()).await?.map_err(sftp_err)?;
                         heartbeat = std::time::Instant::now();
                     }
                     if !progress(done, total) {
-                        let _ = file.shutdown().await;
+                        let _ = step_timeout(file.shutdown()).await;
                         return Err(SshError::Cancelled);
                     }
                 }
-                file.shutdown().await.map_err(sftp_err)?;
+                step_timeout(file.shutdown()).await?.map_err(sftp_err)?;
                 Ok(done)
             }
             .await;
 
             // Refresh the server-side lease before entering the backup/rename window.
             let refreshed = async {
-                lease.rewind().await.map_err(sftp_err)?;
-                lease.write_all(OWNER_MAGIC).await.map_err(sftp_err)?;
-                lease.shutdown().await.map_err(sftp_err)
+                step_timeout(lease.rewind()).await?.map_err(sftp_err)?;
+                step_timeout(lease.write_all(OWNER_MAGIC)).await?.map_err(sftp_err)?;
+                step_timeout(lease.shutdown()).await?.map_err(sftp_err)
             }.await;
             let done = match outcome.and_then(|done| refreshed.map(|_| done)) {
                 Ok(done) => done,
                 Err(err) => {
                     // 取消、写失败、读本地失败:只收拾自己的临时文件,目标不动。
-                    let _ = file.shutdown().await;
-                    if self.session.remove_file(temp.clone()).await.is_ok() {
-                        let _ = self.session.remove_file(marker.clone()).await;
+                    let _ = step_timeout(file.shutdown()).await;
+                    if matches!(step_timeout(self.session.remove_file(temp.clone())).await, Ok(Ok(()))) {
+                        let _ = step_timeout(self.session.remove_file(marker.clone())).await;
                     }
                     return Err(err);
                 }
@@ -422,52 +477,69 @@ impl Sftp {
             // 新文件没能就位就把备份改回来,原文件任何时候都找得回。
             let backup = format!("{target}.xssh-old-{}", marker.rsplit_once(".xssh-owner-").unwrap().1);
             let had_target = previous.is_some();
-            let moved_aside = had_target && self.session.rename(target.clone(), backup.clone()).await.is_ok();
+            let moved_aside = had_target && matches!(step_timeout(self.session.rename(target.clone(), backup.clone())).await, Ok(Ok(())));
             if had_target && !moved_aside {
-                if self.session.remove_file(temp.clone()).await.is_ok() {
-                    let _ = self.session.remove_file(marker.clone()).await;
+                if matches!(step_timeout(self.session.remove_file(temp.clone())).await, Ok(Ok(()))) {
+                    let _ = step_timeout(self.session.remove_file(marker.clone())).await;
                 }
                 return Err(SshError::Sftp("cannot-stage-existing-target".to_owned()));
             }
-            if let Err(err) = self.session.rename(temp.clone(), target.clone()).await {
-                if moved_aside {
-                    let _ = self.session.rename(backup.clone(), target.clone()).await;
+            match step_timeout(self.session.rename(temp.clone(), target.clone())).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    if moved_aside {
+                        let _ = step_timeout(self.session.rename(backup.clone(), target.clone())).await;
+                    }
+                    // 内容还在临时文件里,报错时把它的名字带出去,用户不至于两头空。
+                    return Err(SshError::Sftp(format!("{}(内容已上传到 {temp})", sftp_err(err))));
                 }
-                // 内容还在临时文件里,报错时把它的名字带出去,用户不至于两头空。
-                return Err(SshError::Sftp(format!("{}(内容已上传到 {temp})", sftp_err(err))));
+                Err(err) => {
+                    if moved_aside {
+                        let _ = step_timeout(self.session.rename(backup.clone(), target.clone())).await;
+                    }
+                    return Err(err);
+                }
             }
             if moved_aside {
-                self.session.remove_file(backup.clone()).await.map_err(|err|
-                    SshError::Sftp(format!("upload-complete-backup-retained:{backup}:{}", sftp_err(err))))?;
+                match step_timeout(self.session.remove_file(backup.clone())).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        return Err(SshError::Sftp(format!(
+                            "upload-complete-backup-retained:{backup}:{}",
+                            sftp_err(err)
+                        )))
+                    }
+                    Err(err) => return Err(err),
+                }
             }
-            let _ = self.session.remove_file(marker).await;
+            let _ = step_timeout(self.session.remove_file(marker)).await;
             // 权限再核一遍(创建时已经带上了;服务端要是忽略了那个属性,这里补上。拿不到原来的就随服务端默认)。
             if let Some(permissions) = previous.and_then(|before| before.permissions) {
                 let keep = russh_sftp::protocol::FileAttributes {
                     permissions: Some(permissions & 0o7777),
                     ..Default::default()
                 };
-                let _ = self.session.set_metadata(target, keep).await;
+                let _ = step_timeout(self.session.set_metadata(target, keep)).await;
             }
             Ok(done)
         })
     }
 
     pub fn mkdir(&self, path: &str) -> Result<(), SshError> {
-        self.block(self.session.create_dir(path)).map_err(sftp_err)
+        self.step(self.session.create_dir(path))?.map_err(sftp_err)
     }
 
     /// 删除文件或空目录。
     pub fn remove(&self, path: &str, is_dir: bool) -> Result<(), SshError> {
         if is_dir {
-            self.block(self.session.remove_dir(path)).map_err(sftp_err)
+            self.step(self.session.remove_dir(path))?.map_err(sftp_err)
         } else {
-            self.block(self.session.remove_file(path)).map_err(sftp_err)
+            self.step(self.session.remove_file(path))?.map_err(sftp_err)
         }
     }
 
     pub fn rename(&self, from: &str, to: &str) -> Result<(), SshError> {
-        self.block(self.session.rename(from, to)).map_err(sftp_err)
+        self.step(self.session.rename(from, to))?.map_err(sftp_err)
     }
 
     /// 关闭 SFTP 通道(终端不受影响)。

@@ -49,6 +49,8 @@ fun DualTerminalPanes(
     onFiles: (Host) -> Unit,
     onEditHost: (Host) -> Unit,
     onConnected: (String) -> Unit,
+    /** 刚断掉、从文件页退回来的会话:传给对应那一侧的终端,摆「已断开 · 重新连接」而不是自动重拨。 */
+    deadSession: TerminalSession? = null,
 ) {
     val adaptive = LocalAdaptive.current
     val p = LocalXssh.current
@@ -60,6 +62,7 @@ fun DualTerminalPanes(
                 TerminalScreen(
                     host = left,
                     onExit = { onExitPane(PaneSide.Left) },
+                    initialSession = deadSession?.takeIf { it.hostId == left.id },
                     onTrustKey = { onTrustKey(left, it) },
                     onTrustJumpKey = onTrustJumpKey,
                     onFiles = { onFiles(left) },
@@ -83,6 +86,7 @@ fun DualTerminalPanes(
                 TerminalScreen(
                     host = right,
                     onExit = { onExitPane(PaneSide.Right) },
+                    initialSession = deadSession?.takeIf { it.hostId == right.id },
                     onTrustKey = { onTrustKey(right, it) },
                     onTrustJumpKey = onTrustJumpKey,
                     onFiles = { onFiles(right) },

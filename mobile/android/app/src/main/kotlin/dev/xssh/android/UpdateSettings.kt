@@ -217,6 +217,7 @@ fun UpdateSection() {
                 ) { startInstall() }
             }
             is UpdateState.Failed -> {
+                val downloaded = s.downloaded
                 if (s.duringDownload && s.release != null) {
                     FormDivider()
                     UpdateActionRow(
@@ -225,6 +226,14 @@ fun UpdateSection() {
                         accent = false,
                         subtitleColor = p.warn,
                     ) { AppUpdater.download(context) }
+                } else if (downloaded != null) {
+                    // 检查失败,但之前下载好的安装包还在:安装入口不能消失。
+                    FormDivider()
+                    UpdateActionRow(
+                        title = stringResource(R.string.set_update_install),
+                        trailing = downloaded.release.version,
+                        accent = true,
+                    ) { startInstall() }
                 }
             }
             else -> Unit

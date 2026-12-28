@@ -1,3 +1,51 @@
+# 会话记录:M3.263(2026-12-29,全面审查项目:Rust 核心 / Android / 桌面各修一批已确认缺陷)
+
+## 审查方式
+
+- 2 个只读审查代理全量审 Rust 核心 + FFI(`mobile/core/**`)与 Android Kotlin(80 个文件),主线程自查桌面主进程(`src/main/**`)。共确认 Rust 7 条、Android 10 条发现,加桌面自查 2 条,按根因修复;另派 2 个只读复核代理审本轮全部 diff。
+
+## 改动
+
+### Rust 核心(`mobile/core/xssh-core`)
+- **终端事件队列合并 + 封顶**(`terminal.rs`):远端一帧最多能灌 8 MiB(256×32 KiB),`EventQueue::send_event` 原来无界 push —— BEL / DSR / 颜色查询 / OSC 标题洪水每字节都能生成一个事件(8 MiB BEL ≈ 8.4M 个事件、几百 MB),能把手机 OOM。现在相邻 Bell / Title / ClipboardStore 合并(只留最后一个),连续 PtyWrite 拼成一段(单段 ≤256 KiB),队列到 4096 条后新事件直接丢;应答一个字节不少(测试:1 MiB BEL 只剩 1 个事件、1 MiB DSR 洪水合并成 6 段且总字节精确、混合洪水 ≤4096 条后照常工作)。
+- **KeyFile 加密分类**(`ssh.rs`):`Auth::KeyFile`(老 keyPath / dev 路径)原来把所有解析错误都报成 `SshError::Key`,带口令的私钥没给 / 给错口令也一样 —— 界面不会提示填口令、重连策略当可重试错误反复拨号。现在抽出 `private_key_for_auth` 走 `parse_private_key`(和 KeyData 同一套),加测试。
+- **连接失败不再被 DNS 阻塞拖过 15s 超时**(`ssh.rs`):`Ssh::connect` 失败时 drop `Arc<Runtime>` 会等阻塞池里的 `getaddrinfo` 跑完;现在失败路径 `Arc::try_unwrap(runtime).shutdown_background()` 立刻返回。
+- **SFTP 每步加超时**(`sftp.rs`):控制步骤(home / list / read_dir / is_dir / mkdir / remove / rename,以及 upload 的 canonicalize / stat / 建临时文件 / 改名 / 删备份)用 `STEP_TIMEOUT`(10s),下载 / 上传的 64 KiB 块读写用 30s(`CHUNK_TIMEOUT`,慢链路不误杀);远端 sftp-server 卡死时 `block_on` 不再永远等下去(宿主取消只在块间检查)。`STEP_TIMEOUT` 提为 `pub(crate)` 共用。`Ssh::open_sftp` 改用 `SftpSession::new_with_config` 把 russh-sftp 自己的每请求超时从默认 10s 放到 35s(否则慢链路上 64 KiB 一块还没等完就被库判超时,30s 块超时形同虚设;控制步骤仍由外层 10s 先卡住)。
+- **悬空符号链接上传**(`sftp.rs`):`canonicalize` 对悬空链接失败时用 `read_link` 解析目标(相对链接按父目录展开),把内容写到链接目标上,不把链接本身换成普通文件。
+- **devpty**(`xssh-devpty`):PTY 读端退出后 `recv_timeout` 立刻返回 Disconnected,循环空转 100% CPU;改为睡 `IO_TICK`。
+- 新增 Rust 测试 5 个(terminal 4 + ssh 1),共 77 通过。
+
+### Android(`mobile/android/app/src/main/kotlin/dev/xssh/android`)
+- **「全部断开」/ 删除主机关掉的会话把画面标成已断**(`Sessions.kt`):`shutdown()` 原来不更新 `_frame` / `_linkState`,还开着的终端屏一直显示连着、输入被静默丢掉、不出「重新连接」。
+- **手机端删除主机同时关会话**(`MainActivity.kt`):主页 / 详情 / 编辑页三处删除原来不调 `SessionRegistry.close`,留下后台孤儿会话(平板 / Duo 早已关);顺手清掉匹配的 termHostId / termCompanionId。
+- **写盘失败不再静默丢编辑**(`MainActivity.kt`、`Tablet.kt`、`Duo.kt`):`persist` 改返回 Boolean;手机编辑页 / 删除、平板浮层 / Duo 浮层在写盘失败时留在原地(浮层不关、不跳页),可重试。
+- **文件页断线退回终端不再自动重拨**(`MainActivity.kt`、`TerminalScreen.kt`、`DualTerminal.kt`):`Screen.Terminal` 带 `dead`、`TerminalScreen` 加 `initialSession`,文件页看到会话没了时把最后那份已断会话带回去,终端页摆「已断开 · 重新连接」而不是新开一屏立刻自动拨号(加锁主机还会平白弹指纹)。
+- **平板文件页标记随会话摘掉**(`Tablet.kt`):`filesFor` 原来不清理,重连后右栏跳回文件页而不是终端;按 Duo 的做法在会话离开时摘掉。
+- **选区判据改用核心状态**(`Sessions.kt`、`TerminalScreen.kt`):`TerminalFrame` 加 `hasSelection`(发布帧时从 `live.hasSelection` 取),菜单 / 右键 / 选区胶囊不再用视口裁剪后的 `selection` —— 选区滚出视口后手机右键不再变成粘贴、平板菜单仍有「复制」。
+- **文件删除确认不再崩**(`Files.kt`):弹窗开着时列表刷新导致被删条目一个都不在时 `last = -1`,`list.take(-1)` 抛 IllegalArgumentException;加 `last >= 0` 守卫。
+- **SFTP 开通道移出锁外**(`RemoteFiles.kt`):`withSftp` 原来在 `synchronized(lock)` 里调阻塞的 `session.openSftp()`(死连接最长 10 秒),主线程组合期读 `cachedUri()` / 点重试走 `reset()` 会被一起冻住;改为锁外开、并发打开只留一份、开通道期间换连接则重开。
+- **缓存 URI 随批次目录清理**(`RemoteFiles.kt`):打开 / 分享删旧批次目录时,把指向它的 `cachedUris` 一并清掉,拖出的不再是已删文件的 URI。
+- **检查更新失败不再冲掉已下载的安装包**(`Updater.kt`、`UpdateSettings.kt`):`Failed` 带 `downloaded`,失败时保留之前下载好的 APK,设置页继续显示「安装」。
+
+### 桌面(`src/main`)
+- **应用内文本编辑器保存改走暂存**(`ssh.ts`):`writeTextFile` 原来直接 `sftp.writeFile(path)`(打开即截断),掉线 / 写失败会留下半截远端文件 —— 和 F3 修过的上传 / 外部编辑同源。现在先 `realpath` 解析符号链接(别把链接换成普通文件),写 `${target}.xssh-part-<uuid>`(`wx`、保留原权限位、`ownsTemp` 只在 `open` 后为真),再 `replaceRemote`(posix-rename 或备份换入),失败清自己的临时文件;补 4 个测试(暂存 / 符号链接 / 写失败 / 不删非自己建的临时文件)。
+- **批量发公钥 / 后台识别 OS 取回代理密码**(`index.ts`):`withTempHosts` 与 `quietParams` 从 `store.list()` 拿 `h.proxy`(list 已剥掉密码),只有交互式连接会 `getProxyPassword` —— 需要认证的代理上这两条路径必失败;补上取回。
+
+## 验证
+
+- `cargo test --workspace` 全绿(77 通过;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1148 通过 | 2 skip**(新增 4 项);`lint:i18n` / `check:contrast` 通过。
+- Kotlin 本机未编译(无 Android SDK / gradle;CI 也不构建 Android UI):逐行核对 + 独立复核代理审本轮 diff。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+## 复核结果(2 个只读复核代理审本轮 diff)
+
+- Rust + 桌面复核:Rust 部分(事件队列合并/封顶、KeyFile 分类、shutdown_background、SFTP 超时、悬空链接、devpty)与 `index.ts` 代理密码均确认正确。桌面 `writeTextFile` 挑出 3 条,均已修:`realpath` 解析符号链接(原来会把链接换成普通文件)、`ownsTemp` 只在 `open` 后为真(原来 `writeFile` 失败会误删同名临时文件)、以及 `russh-sftp` 默认每请求 10s 超时(在 `open_sftp` 用 `new_with_config` 放到 35s,30s 块超时才真的生效)。
+- Android 复核:签名 / 调用点 / 类型逐项核对通过(唯一编译问题 `filesFor.filter{...}` 返回 List 已在本轮改 `.toSet()` 后复核确认)。挑出 2 条,均已修:`TerminalScreen` 的 `live` 初始化改为 `SessionRegistry[host.id] ?: initialSession`(否则重连后 `persist(lastUsed)` 换新 Host 实例会让 `remember(host)` 重跑,把画面打回已断会话);`Updater.check()` 的 `keepDownloaded` 也从 `Failed.downloaded` 取(连续两次失败不再丢已下载的包)。
+- 复跑:`cargo test --workspace` 77 通过、clippy 干净;vitest 129 文件 1148 通过 | 2 skip;`tsc` / `vue-tsc` 通过。
+
+---
+
 # 会话记录:M3.262(2026-12-29,移动端复核跟进:轮询线程不再阻塞写、保存中禁删、矮窗口卡片按钮固定)
 
 ## 改动

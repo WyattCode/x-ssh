@@ -86,6 +86,90 @@ it('F3 resolves an existing remote symlink before staging its replacement', asyn
   try { await mgr.putFileSilent('s', local, '/r', 'key'); expect(rename).toHaveBeenCalledWith(expect.stringContaining('/actual/key.xssh-part-'), '/actual/key', expect.any(Function)) }
   finally { await rm(dir, { recursive: true, force: true }) }
 })
+/** ssh2's SFTP WriteStream: destroys itself inside _final() (close without finish). */
+function sftpWriteInto(files: Map<string, string>, path: string): Writable {
+  files.set(path, '')
+  return new Writable({
+    construct(cb) { this.emit('open'); cb() },
+    write(chunk, _e, cb) { files.set(path, files.get(path)! + chunk.toString()); cb() },
+    final(cb) { this.destroy(); cb() }
+  })
+}
+it('F3 text editor save stages through a temp file, preserves mode, and swaps atomically', async () => {
+  const files = new Map([['/r/notes.txt', 'original']])
+  let seen: { path?: string; opts?: Record<string, unknown> } = {}
+  const sftp = {
+    realpath: (p: string, cb: Function) => cb(null, p),
+    stat: (p: string, cb: Function) => files.has(p) ? cb(null, { mode: 0o100640 }) : cb(Object.assign(new Error('No such file'), { code: 2 })),
+    createWriteStream: (p: string, opts: Record<string, unknown>) => {
+      seen = { path: p, opts }
+      return sftpWriteInto(files, p)
+    },
+    unlink: (p: string, cb: Function) => { files.delete(p); cb(null) },
+    ext_openssh_rename: (a: string, b: string, cb: Function) => { files.set(b, files.get(a)!); files.delete(a); cb(null) }
+  }
+  const mgr = new SshManager({} as never, {} as never) as any
+  mgr.getSftp = async () => sftp
+  await mgr.writeTextFile('s', '/r/notes.txt', 'new text')
+  expect(seen.path).toContain('/r/notes.txt.xssh-part-')
+  expect(seen.opts).toMatchObject({ flags: 'wx', mode: 0o640 })
+  expect([...files]).toEqual([['/r/notes.txt', 'new text']])
+})
+it('F3 text editor save follows a symlink instead of replacing it', async () => {
+  const files = new Map([['/actual/notes.txt', 'original']])
+  const renamed: [string, string][] = []
+  const sftp = {
+    realpath: (_p: string, cb: Function) => cb(null, '/actual/notes.txt'),
+    stat: (_p: string, cb: Function) => cb(null, { mode: 0o100640 }),
+    createWriteStream: (p: string) => sftpWriteInto(files, p),
+    unlink: (p: string, cb: Function) => { files.delete(p); cb(null) },
+    ext_openssh_rename: (a: string, b: string, cb: Function) => {
+      renamed.push([a, b])
+      files.set(b, files.get(a)!)
+      files.delete(a)
+      cb(null)
+    }
+  }
+  const mgr = new SshManager({} as never, {} as never) as any
+  mgr.getSftp = async () => sftp
+  await mgr.writeTextFile('s', '/r/link', 'new text')
+  expect(renamed[0]?.[1]).toBe('/actual/notes.txt')
+  expect(renamed[0]?.[0]).toContain('/actual/notes.txt.xssh-part-')
+})
+it('F3 text editor save leaves the target untouched when the staged write fails', async () => {
+  const files = new Map([['/r/notes.txt', 'original']])
+  const sftp = {
+    realpath: (p: string, cb: Function) => cb(null, p),
+    stat: (_p: string, cb: Function) => cb(null, { mode: 0o100640 }),
+    createWriteStream: (p: string) => {
+      const w = new Writable({
+        construct(cb) { this.emit('open'); cb() },
+        write(_c, _e, cb) { cb(new Error('drop')) }
+      })
+      files.set(p, 'half')
+      return w
+    },
+    unlink: (p: string, cb: Function) => { files.delete(p); cb(null) },
+    ext_openssh_rename: (_a: string, _b: string, cb: Function) => cb(new Error('unexpected rename'))
+  }
+  const mgr = new SshManager({} as never, {} as never) as any
+  mgr.getSftp = async () => sftp
+  await expect(mgr.writeTextFile('s', '/r/notes.txt', 'new text')).rejects.toThrow('drop')
+  expect([...files]).toEqual([['/r/notes.txt', 'original']])
+})
+it('F3 text editor save never unlinks a temp file it did not open', async () => {
+  const unlink = vi.fn((_p: string, cb: Function) => cb(null))
+  const sftp = {
+    realpath: (p: string, cb: Function) => cb(null, p),
+    stat: (_p: string, cb: Function) => cb(null, { mode: 0o100640 }),
+    createWriteStream: () => new Writable({ construct(cb) { cb(Object.assign(new Error('exists'), { code: 4 })) }, write(_c, _e, cb) { cb() } }),
+    unlink
+  }
+  const mgr = new SshManager({} as never, {} as never) as any
+  mgr.getSftp = async () => sftp
+  await expect(mgr.writeTextFile('s', '/r/notes.txt', 'new text')).rejects.toThrow('exists')
+  expect(unlink).not.toHaveBeenCalled()
+})
 it('F3 bounds cleanup when ssh2 never emits close or answers unlink', async () => {
   vi.useFakeTimers()
   try {

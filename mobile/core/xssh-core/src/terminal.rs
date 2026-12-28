@@ -291,10 +291,52 @@ pub enum TerminalEvent {
 #[derive(Clone, Debug, Default)]
 struct EventQueue(Arc<Mutex<VecDeque<Event>>>);
 
+/// 事件队列的条数上限。
+///
+/// 远端输出是不可信的:宿主一帧里最多能把 256 条数据(每条最大 32 KiB,合起来约 8 MiB)
+/// 喂进来,而 `feed` 期间没人取事件。如果每个字节都能产生一个事件(BEL 蜂鸣、DSR / DA /
+/// 颜色查询的应答、OSC 标题……),无界队列会被放大成几百 MB —— 一条 `yes $'\a'` 就能把
+/// 手机内存吃光(OSC 长度闸和组合字符上限都管不到这条路径)。所以:相邻的同类事件合并
+/// (蜂鸣只留一个、标题只留最后一个、连续的 PtyWrite 拼成一段),队列到上限后新事件直接
+/// 丢 —— 上限远大于正常一帧的事件数,只有洪水才会碰到。
+const MAX_PENDING_EVENTS: usize = 4096;
+/// 连续的 PtyWrite 合并后的单段字节上限(超了就另起一段;总量仍受输入大小约束)。
+const MAX_PENDING_WRITE_BYTES: usize = 256 * 1024;
+
 impl EventListener for EventQueue {
     fn send_event(&self, event: Event) {
         // 毒化的锁也照常入队(见 `poll_events`):静默丢事件会让远端永远等不到应答。
         let mut queue = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &event {
+            // 相邻蜂鸣只留一个(界面本来也只震一下)。
+            Event::Bell if matches!(queue.back(), Some(Event::Bell)) => return,
+            // 相邻标题只留最后一个(界面只显示最终标题)。
+            Event::Title(_) | Event::ResetTitle
+                if matches!(queue.back(), Some(Event::Title(_) | Event::ResetTitle)) =>
+            {
+                queue.pop_back();
+            }
+            // 相邻剪贴板写入只留最后一次。
+            Event::ClipboardStore(..)
+                if matches!(queue.back(), Some(Event::ClipboardStore(..))) =>
+            {
+                queue.pop_back();
+            }
+            // 连续的写回应拼成一段:省掉每个事件几十字节的枚举开销(8 MiB 的 DSR 洪水
+            // 能产生上百万个小事件),拼到单段上限后另起一段。
+            Event::PtyWrite(text) => {
+                if let Some(Event::PtyWrite(prev)) = queue.back_mut()
+                    && prev.len() + text.len() <= MAX_PENDING_WRITE_BYTES
+                {
+                    prev.push_str(text);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        if queue.len() >= MAX_PENDING_EVENTS {
+            return;
+        }
         queue.push_back(event);
     }
 }
@@ -1318,6 +1360,82 @@ mod tests {
             .collect();
         assert!(!replies.is_empty(), "该照常回答窗口大小");
         // 之后队列还能用(没被毒化)。
+        term.feed(b"\x1b[5n");
+        assert!(!term.poll_events().is_empty());
+    }
+
+    #[test]
+    fn a_bell_flood_collapses_to_one_event() {
+        let mut term = Terminal::new(20, 4);
+        // 1 MiB 的 BEL:逐字节入队会是 100 万个事件、几十 MB。
+        term.feed(&vec![0x07u8; 1024 * 1024]);
+        let bells = term
+            .poll_events()
+            .into_iter()
+            .filter(|e| matches!(e, TerminalEvent::Bell))
+            .count();
+        assert_eq!(bells, 1, "相邻蜂鸣只留一个");
+    }
+
+    #[test]
+    fn a_title_flood_keeps_only_the_last_title() {
+        let mut term = Terminal::new(20, 4);
+        let mut flood = Vec::new();
+        for i in 0..50_000 {
+            flood.extend_from_slice(format!("\x1b]0;t{i}\x07").as_bytes());
+        }
+        term.feed(&flood);
+        let titles: Vec<String> = term
+            .poll_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                TerminalEvent::Title(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles, vec!["t49999".to_string()]);
+    }
+
+    #[test]
+    fn a_query_flood_merges_replies_and_stays_bounded() {
+        let mut term = Terminal::new(20, 4);
+        term.feed(b"\x1b[3;5H");
+        let _ = term.poll_events();
+        // 1 MiB 的 DSR 查询(每条 4 字节,回一条 6 字节的 "\x1b[3;5R")。
+        let queries = 1024 * 1024 / 4;
+        let mut flood = Vec::with_capacity(queries * 4);
+        for _ in 0..queries {
+            flood.extend_from_slice(b"\x1b[6n");
+        }
+        term.feed(&flood);
+        let events = term.poll_events();
+        assert!(
+            events.len() < 64,
+            "连续写回应应合并成少数几段,实际 {} 个事件",
+            events.len()
+        );
+        let bytes: usize = events
+            .iter()
+            .map(|e| match e {
+                TerminalEvent::Write(b) => b.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(bytes, queries * 6, "每条查询都照常回答,一个字节不少");
+    }
+
+    #[test]
+    fn a_mixed_query_flood_stays_bounded() {
+        let mut term = Terminal::new(20, 4);
+        // 交替的两类查询不能合并:队列到上限后新事件直接丢,不能无界涨。
+        let mut flood = Vec::new();
+        for _ in 0..200_000 {
+            flood.extend_from_slice(b"\x1b[6n\x1b]11;?\x07");
+        }
+        term.feed(&flood);
+        let events = term.poll_events();
+        assert!(events.len() <= MAX_PENDING_EVENTS, "实际 {} 个事件", events.len());
+        // 洪水之后照常工作。
         term.feed(b"\x1b[5n");
         assert!(!term.poll_events().is_empty());
     }

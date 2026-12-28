@@ -3,9 +3,9 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { basename, dirname, join, resolve, relative, isAbsolute } from 'node:path'
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import { createServer, createConnection, type Server, Socket } from 'node:net'
-import { Duplex } from 'node:stream'
+import { Duplex, Readable } from 'node:stream'
 import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
-import type { Readable, Writable } from 'node:stream'
+import type { Writable } from 'node:stream'
 import type { WriteStream } from 'node:fs'
 import type { WebContents } from 'electron'
 import { IPC } from '../shared/ipc'
@@ -3836,9 +3836,41 @@ export class SshManager {
 
   async writeTextFile(sessionId: string, path: string, content: string): Promise<void> {
     const sftp = await this.getSftp(sessionId)
-    await new Promise<void>((res, rej) =>
-      sftp.writeFile(path, content, { encoding: 'utf8' }, (e) => (e ? rej(e) : res()))
+    // Resolve symlinks first (like stagedUpload): renaming onto a symlink would
+    // replace the link with a regular file; writing through it keeps the link.
+    const target = await new Promise<string>((resolve, reject) =>
+      sftp.realpath(path, (error, resolved) => {
+        if (!error) resolve(resolved)
+        else if ((error as Error & { code?: number }).code === 2) resolve(path)
+        else reject(error)
+      })
     )
+    // Stage through a temp file and swap it in, like upload / external-edit
+    // (stagedUpload). Writing straight into the destination truncates it on
+    // open, so a dropped connection or write error mid-save leaves the remote
+    // file empty or half-written — the same defect F3 fixed everywhere else.
+    // Exclusive create + `ownsTemp` on 'open' so a refusal never unlinks a
+    // temporary file this save did not create.
+    const options = await this.remoteWriteOptions(sftp, target)
+    const temp = `${target}.xssh-part-${randomUUID()}`
+    let write: Writable | undefined
+    let ownsTemp = false
+    try {
+      write = sftp.createWriteStream(temp, { ...options, flags: 'wx' })
+      write.once('open', () => { ownsTemp = true })
+      write.on('error', () => undefined)
+      await this.pipeStream(
+        randomUUID(),
+        Readable.from([Buffer.from(content, 'utf8')]),
+        write,
+        () => undefined
+      )
+      await this.replaceRemote(sftp, temp, target)
+    } catch (error) {
+      if (write) await this.closeStagingStream(write)
+      if (ownsTemp) await this.cleanupRemoteStage(sftp, temp)
+      throw error
+    }
   }
 
   /** Runs a remote command on the shell, resolving with its combined output.

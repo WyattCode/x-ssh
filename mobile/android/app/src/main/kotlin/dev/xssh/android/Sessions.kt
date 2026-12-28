@@ -72,6 +72,11 @@ data class TerminalFrame(
     val modes: InputModes = DefaultInputModes,
     /** 选区在视口里的部分;null = 没选,或选区整个在视口外。 */
     val selection: uniffi.xssh_ffi.ViewSelection? = null,
+    /**
+     * 核心里有没有选区(含滚出视口的部分)。不能拿 [selection] 当判据 ——
+     * 那个只是"选区在视口里的那一段",整个滚出去就是 null,而核心里那份还在。
+     */
+    val hasSelection: Boolean = false,
     /** 回滚历史的总行数:界面据此画滚动条(0 = 没有历史,不画)。 */
     val historyLen: Int = 0,
     /**
@@ -350,6 +355,7 @@ class TerminalSession(
             scrollOffset = s.scrollOffset,
             modes = s.modes,
             selection = s.selection,
+            hasSelection = live.hasSelection,
             historyLen = s.historyLen,
         )
     }
@@ -410,6 +416,10 @@ class TerminalSession(
         credentials = null
         jumpCredentials = null
         job.cancel()
+        // 被「全部断开」/ 删除主机关掉的会话,终端界面可能还开着:把画面标成已断并收掉重连态。
+        // 不标的话界面还按 alive=true 显示「连着」,输入被静默丢掉,也不出「重新连接」。
+        _frame.value = _frame.value.copy(alive = false, reconnecting = 0)
+        _linkState.value = 0
         outbox.close()
         writer.cancel()
         files.closeAsync()

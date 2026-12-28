@@ -124,7 +124,8 @@ fun DuoApp(
     termHostId: String?,
     onOpenTerminal: (Host) -> Unit,
     onCloseTerminal: () -> Unit,
-    onSave: (Host) -> Unit,
+    /** 返回 false = 写盘失败(已提示):浮层留着让用户重试。 */
+    onSave: (Host) -> Boolean,
     onDelete: (Host) -> Unit,
     onTrustKey: (Host, String) -> Unit,
     onConnected: (String) -> Unit,
@@ -546,8 +547,10 @@ fun DuoApp(
                 initial = (target as? SheetTarget.Edit)?.host,
                 onCancel = { sheet = null },
                 onSave = { host ->
-                    sheet = null
-                    onSave(host)
+                    // 写盘失败时留着浮层(能重试),别把刚填的编辑关掉丢掉。
+                    val ok = onSave(host)
+                    if (ok) sheet = null
+                    ok
                 },
                 onDelete = { host ->
                     sheet = null

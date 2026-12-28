@@ -157,12 +157,23 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
     /** 远端路径是否已有本地可拖出的 URI(打开 / 分享之后)。 */
     fun cachedUri(path: String): Uri? = synchronized(lock) { cachedUris[path] }
 
+    /** 删掉某个批次的缓存目录时,把指向它的 URI 也清掉 —— 不然拖出去的还是已删除文件的 URI。 */
+    private fun forgetCachedBatch(batchId: String) {
+        synchronized(lock) {
+            val stale = cachedUris.keys.filter { cachedUris[it]?.path?.contains(batchId) == true }
+            if (stale.isEmpty()) return
+            stale.forEach { cachedUris.remove(it) }
+            _cacheEpoch.value++
+        }
+    }
+
     /** 阻塞调用(在 IO 线程)。通道没开就先开。 */
     private fun <T> withSftp(block: (Sftp) -> T): T {
-        val s = synchronized(lock) {
+        val existing = synchronized(lock) {
             if (closed) throw FileTextException(FileText.of(R.string.files_disconnected))
-            sftp ?: session.openSftp().also { sftp = it }
+            sftp
         }
+        val s: Sftp = existing ?: openSftpOutsideLock()
         try {
             return block(s)
         } catch (t: CancellationException) {
@@ -186,6 +197,40 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
             }
             if (dropped) scope.launch(Dispatchers.IO) { release(s) }
             throw t
+        }
+    }
+
+    /**
+     * 在锁外开 SFTP 通道。
+     *
+     * 开通道是阻塞调用(死连接上最长 10 秒),不能在锁里做 —— 主线程在组合期读 [cachedUri]、
+     * 点「重试」走 [reset] 都要这把锁,会被一起冻住。并发打开时用先存下的那个,自己这份放掉;
+     * 开通道期间断线重连换了连接的话,这份属于旧连接,丢掉用新连接重开。
+     */
+    private fun openSftpOutsideLock(): Sftp {
+        while (true) {
+            val sess = session
+            val candidate = sess.openSftp()
+            val chosen = synchronized(lock) {
+                val cur = sftp
+                when {
+                    closed || session !== sess -> null
+                    cur != null -> cur
+                    else -> {
+                        sftp = candidate
+                        candidate
+                    }
+                }
+            }
+            if (chosen != null) {
+                if (chosen !== candidate) scope.launch(Dispatchers.IO) { release(candidate) }
+                return chosen
+            }
+            if (synchronized(lock) { closed }) {
+                scope.launch(Dispatchers.IO) { release(candidate) }
+                throw FileTextException(FileText.of(R.string.files_disconnected))
+            }
+            scope.launch(Dispatchers.IO) { release(candidate) }
         }
     }
 
@@ -421,9 +466,12 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
             upload = false,
             label = entry.name,
             prepare = {
-                // 只清别的批,别动正在排队的。
+                // 只清别的批,别动正在排队的。指向被删目录的 URI 缓存一并清掉。
                 File(app.cacheDir, "open").listFiles()?.forEach { old ->
-                    if (old.name != batchId) runCatching { old.deleteRecursively() }
+                    if (old.name != batchId) {
+                        runCatching { old.deleteRecursively() }
+                        forgetCachedBatch(old.name)
+                    }
                 }
                 dir.mkdirs()
                 listOf(
@@ -479,7 +527,10 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
                 ?: context.resources.getQuantityString(R.plurals.files_items, entries.size, entries.size),
             prepare = { s ->
                 File(app.cacheDir, "share").listFiles()?.forEach { old ->
-                    if (old.name != batchId) runCatching { old.deleteRecursively() }
+                    if (old.name != batchId) {
+                        runCatching { old.deleteRecursively() }
+                        forgetCachedBatch(old.name)
+                    }
                 }
                 dir.mkdirs()
                 val jobs = mutableListOf<Pair<List<String>, RemoteEntry>>()

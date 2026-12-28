@@ -972,8 +972,11 @@ fun FilesPane(
                 val list = entries.orEmpty()
                 val gone = d.entries.mapTo(HashSet()) { it.path }
                 // 删完光标挪到被删的最后一项的下一项(没有就往上找),接着按 Delete 能继续删。
+                // 弹窗开着时列表可能已经刷新过(上传完成 / 远端被改):被删的条目可能一个都不在
+                // 当前列表里,这时 last 是 -1,`take(-1)` 会抛 IllegalArgumentException 把应用崩掉。
                 val last = list.indexOfLast { it.path in gone }
-                val next = (list.drop(last + 1) + list.take(last).reversed()).firstOrNull { it.path !in gone }?.path
+                val after = if (last >= 0) list.drop(last + 1) + list.take(last).reversed() else list
+                val next = after.firstOrNull { it.path !in gone }?.path
                 scope.launch {
                     runCatching { files.remove(d.entries) }
                         .onSuccess { path?.let { load(it, select = next) } }

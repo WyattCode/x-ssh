@@ -206,6 +206,12 @@ fun TerminalScreen(
     onSwapPanes: (() -> Unit)? = null,
     /** 从快照恢复到另一台主机时切过去(同进程里换 Terminal 页)。 */
     onSwitchHost: (Host) -> Unit = {},
+    /**
+     * 初始就摆这个会话(而不是从 [SessionRegistry] 现查)。
+     * 从文件页断线退回终端时带进来一份已经断掉的会话:那一屏才会显示「已断开 · 重新连接」,
+     * 而不是当成新开的一屏立刻自动拨号(加锁主机还会平白弹一次指纹框)。
+     */
+    initialSession: TerminalSession? = null,
 ) {
     val context = LocalContext.current
     // 跳板机从主机表里现查:信任了它的密钥、改了它的密码,这里拿到的就是新的那份,随之重连。
@@ -214,13 +220,16 @@ fun TerminalScreen(
     // 设了跳板机、那台却已经删了。**不能**退回直连:内网地址直连只会超时,让人以为是网络问题。
     val jumpGone = host.jumpHostId.isNotEmpty() && jumpHost == null
     // 已经连着就直接接管,不重连、也不再问一次主机密钥。
-    var live by remember(host, jumpHost) { mutableStateOf(SessionRegistry[host.id]) }
+    // 现查优先于 [initialSession]:重连成功后 onConnected 会 persist(lastUsed) 换一个新的 Host 实例,
+    // remember(host) 随之重跑 —— 若还拿旧的已断会话,会把画面打回「已断开」。
+    var live by remember(host, jumpHost) { mutableStateOf(SessionRegistry[host.id] ?: initialSession) }
     // 连上 / 接管的那一刻记一笔"最近使用"。失败不记;自动重连不换 `live` 这个对象,也不记 ——
     // "最近使用"回答的是"用户最近主动去干哪台",不是"哪台最近还活着"(那是会话区的事)。
     // 触觉(iOS 版的三下):开始连接轻一下、连上「成功」一下、断开轻轻一下(见下面 TerminalView)。
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(live) {
-        if (live != null) {
+        // 从文件页退回来的已断会话不算「刚连上」:别记最近使用、也别震一下。
+        if (live != null && live.frame.value.alive) {
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             onConnected(host.id)
         }
@@ -807,7 +816,10 @@ private fun TerminalView(
     val historyState = remember { derivedStateOf { frameState.value.historyLen } }
     val offsetState = remember { derivedStateOf { frameState.value.scrollOffset } }
     val altScreenState = remember { derivedStateOf { frameState.value.modes.altScreen } }
-    val hasSelection by remember { derivedStateOf { frameState.value.selection != null } }
+    // 判据是"核心里有没有选区"(`frame.hasSelection`,发布帧时从核心取的),不是
+    // "这一帧的视口里看不看得见":选区整个滚出视口后 frame.selection 变成 null,而核心里那份还在 ——
+    // 只看 selection 的话,手机右键会变成粘贴(把剪贴板发给远端)、平板菜单里没有「复制」、选区胶囊也消失。
+    val hasSelection by remember { derivedStateOf { frameState.value.hasSelection || frameState.value.selection != null } }
     val canFling by remember {
         derivedStateOf { !frameState.value.modes.altScreen && !frameState.value.modes.mouseReport }
     }

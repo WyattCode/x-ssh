@@ -241,7 +241,8 @@ fun TabletApp(
     termHostId: String?,
     onOpenTerminal: (Host) -> Unit,
     onCloseTerminal: () -> Unit,
-    onSave: (Host) -> Unit,
+    /** 返回 false = 写盘失败(已提示):浮层留着让用户重试。 */
+    onSave: (Host) -> Boolean,
     onDelete: (Host) -> Unit,
     onTrustKey: (Host, String) -> Unit,
     onPin: (Host) -> Unit,
@@ -284,6 +285,11 @@ fun TabletApp(
     val windowInfo = LocalWindowInfo.current
 
     val running by SessionRegistry.sessions.collectAsState()
+    // 会话没了(断开 / 对端退出)就把「正在看文件」的标记摘掉:不摘的话,重连之后
+    // 右栏会跳回文件页而不是终端(手机端断线后留在终端,行为一致)。
+    LaunchedEffect(running) {
+        if (filesFor.any { it !in running }) filesFor = filesFor.filter { it in running }.toSet()
+    }
     val filtered = remember(hosts, query) {
         if (query.isBlank()) hosts else hosts.filter {
             it.label.contains(query, ignoreCase = true) ||
@@ -629,8 +635,10 @@ fun TabletApp(
             initial = initial,
             onCancel = { sheet = null },
             onSave = { host ->
-                sheet = null
-                onSave(host)
+                // 写盘失败时留着浮层(能重试),别把刚填的编辑关掉丢掉。
+                val ok = onSave(host)
+                if (ok) sheet = null
+                ok
             },
             onDelete = { host ->
                 sheet = null
@@ -1341,7 +1349,8 @@ private fun TabletWelcome(sidebarVisible: Boolean, onToggleSidebar: () -> Unit, 
 internal fun HostSheet(
     initial: Host?,
     onCancel: () -> Unit,
-    onSave: (Host) -> Unit,
+    /** 返回 false = 写盘失败:浮层不关,让用户能重试。 */
+    onSave: (Host) -> Boolean,
     onDelete: (Host) -> Unit,
 ) {
     val p = LocalXssh.current
@@ -1423,7 +1432,8 @@ internal fun HostSheet(
         scope.launch {
             try {
                 val host = buildHostForSave(activity, draft)
-                host?.let(onSave)
+                // 返回 false 时调用方不关浮层(写盘失败已弹提示),这里只是不再往下走。
+                host?.let { onSave(it) }
             } finally {
                 saving = false
             }

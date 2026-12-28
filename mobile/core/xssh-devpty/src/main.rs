@@ -130,7 +130,10 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
+            Err(RecvTimeoutError::Timeout) => {}
+            // 读端线程退了(PTY 关了)但子进程还没退:recv_timeout 会立刻返回
+            // Disconnected,不休一下就是 100% CPU 空转 + 每帧重画,直到子进程退出。
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(IO_TICK),
         }
 
         if last_beat.elapsed() >= Duration::from_secs(1) {

@@ -57,6 +57,8 @@ sealed interface UpdateState {
         val code: String,
         val duringDownload: Boolean = false,
         val release: AndroidRelease? = null,
+        /** 检查失败之前已经下载好、仍然可安装的那一包:有它时「安装」入口不能消失。 */
+        val downloaded: Downloaded? = null,
     ) : UpdateState
 }
 
@@ -177,6 +179,13 @@ object AppUpdater {
         if (_state.value is UpdateState.Checking || _state.value is UpdateState.Downloading) return
         val appContext = context.applicationContext
         val cur = currentVersion(appContext)
+        // 之前已经下载好、文件还在的安装包:这次检查失败不能把它冲掉,否则磁盘上的 APK
+        // 还在却再也点不到「安装」。上一次检查也失败过的话,已下载的那一包在 Failed.downloaded 里。
+        val keepDownloaded = when (val st = _state.value) {
+            is UpdateState.Downloaded -> st
+            is UpdateState.Failed -> st.downloaded
+            else -> null
+        }?.takeIf { File(it.path).isFile }
         lastAvailable = null
         autoNotice = null
         checkJob = scope.launch {
@@ -217,25 +226,25 @@ object AppUpdater {
                 succeeded = true
             } catch (e: CancellationException) {
                 _state.value = when {
-                    timedOut -> if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false) else UpdateState.Idle
+                    timedOut -> if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false, downloaded = keepDownloaded) else UpdateState.Idle
                     else -> UpdateState.Idle
                 }
                 throw e
             } catch (e: UpdateFailure) {
                 // disconnect 之后阻塞读会先抛 IOException → UpdateFailure;如果这时任务已被超时取消,按超时收尾。
                 if (!currentCoroutineContext().isActive) {
-                    _state.value = if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false) else UpdateState.Idle
+                    _state.value = if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false, downloaded = keepDownloaded) else UpdateState.Idle
                     return@launch
                 }
                 Log.w(TAG, "update check failed: ${e.code}")
-                _state.value = if (manual) UpdateState.Failed(e.code, duringDownload = false) else UpdateState.Idle
+                _state.value = if (manual) UpdateState.Failed(e.code, duringDownload = false, downloaded = keepDownloaded) else UpdateState.Idle
             } catch (e: Exception) {
                 if (!currentCoroutineContext().isActive) {
-                    _state.value = if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false) else UpdateState.Idle
+                    _state.value = if (manual) UpdateState.Failed("update-check-timeout", duringDownload = false, downloaded = keepDownloaded) else UpdateState.Idle
                     return@launch
                 }
                 Log.w(TAG, "update check failed: ${e.javaClass.simpleName}")
-                _state.value = if (manual) UpdateState.Failed("update-check-failed", duringDownload = false) else UpdateState.Idle
+                _state.value = if (manual) UpdateState.Failed("update-check-failed", duringDownload = false, downloaded = keepDownloaded) else UpdateState.Idle
             } finally {
                 watchdog.cancel()
                 // 只有成功拿到结果才记「检查时间」:离线 / 超时失败后下次启动还会再试,不会 24 小时不重试。
@@ -338,9 +347,13 @@ object AppUpdater {
         downloadConn?.disconnect()
     }
 
-    /** 已下载好的安装包;状态不是 Downloaded 或文件没了返回 null。 */
+    /** 已下载好的安装包;状态是 Downloaded(或检查失败但保留了已下载的那一包)且文件还在才返回。 */
     fun downloadedApk(): File? {
-        val s = _state.value as? UpdateState.Downloaded ?: return null
+        val s = when (val st = _state.value) {
+            is UpdateState.Downloaded -> st
+            is UpdateState.Failed -> st.downloaded
+            else -> null
+        } ?: return null
         return File(s.path).takeIf { it.isFile }
     }
 

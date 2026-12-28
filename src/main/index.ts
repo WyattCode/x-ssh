@@ -763,7 +763,12 @@ async function withTempHosts(
       if (h.auth === 'password' && !params.password) params.password = await store.getPassword(h.id)
       if (h.auth === 'key' && !params.passphrase) params.passphrase = await store.getPassphrase(h.id)
       if (h.portForwards?.length) params.portForwards = h.portForwards
-      if (h.proxy) params.proxy = h.proxy
+      if (h.proxy) {
+        params.proxy = h.proxy
+        // list() strips the vault-held proxy password (same as sshConnect):
+        // without it a host behind an authenticated proxy fails the handshake.
+        if (!params.proxy.password) params.proxy.password = await store.getProxyPassword(h.id)
+      }
       params.multiplex = (await settings.get<boolean>('connectionMultiplex')) === true
       if (h.jumpHostId) {
         const jh = (await store.list()).find((x) => x.id === h.jumpHostId)
@@ -1112,6 +1117,9 @@ async function quietParams(h: Host): Promise<ConnectParams | null> {
     p.jump = jump
   } else if (h.proxy) {
     p.proxy = h.proxy
+    // list() strips the vault-held proxy password; without it the quiet probe
+    // fails the proxy handshake and the host never gets an OS icon.
+    if (!p.proxy.password) p.proxy.password = await store.getProxyPassword(h.id)
   }
   return p
 }

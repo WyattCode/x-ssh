@@ -152,7 +152,8 @@ sealed interface Screen {
 
     /** [back]:从哪一页进来的,返回回到那里(详情页进来的回详情页)。 */
     data class Editor(val host: Host?, val back: Screen = Home) : Screen
-    data class Terminal(val host: Host, val back: Screen = Home) : Screen
+    /** [dead]:从文件页断线退回来时带上的已断会话(见 TerminalScreen 的 initialSession)。 */
+    data class Terminal(val host: Host, val back: Screen = Home, val dead: TerminalSession? = null) : Screen
 
     /** 某条连接的文件页(从终端推进来,返回回到终端)。 */
     data class Files(val terminal: Terminal) : Screen {
@@ -265,7 +266,8 @@ fun App(devTarget: DevTarget? = null) {
         screen = Screen.Terminal(host)
     }
 
-    fun persist(list: List<Host>) {
+    /** 写盘并更新内存。返回 false = 没写进去(已弹提示):调用方不要跳走 / 关编辑页,否则刚填的编辑静默丢失。 */
+    fun persist(list: List<Host>): Boolean {
         // 存和显示都走同一个顺序(置顶 → 最近使用 → 添加顺序);
         // 存排序后的列表,插入顺序作为并列时的兜底也一并固化下来。
         // 先给还没有色点编号的主机分配一个(新建的、老数据),再排序落盘。
@@ -278,14 +280,14 @@ fun App(devTarget: DevTarget? = null) {
         if (sorted.isEmpty() && hosts.isEmpty() && store.hasProtectedDiskData()) {
             android.util.Log.e("XsshData", "refusing to persist an empty host list over existing data")
             Toast.makeText(context, R.string.hosts_persist_refused, Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         // 先写盘,写进去了才改内存:写失败时界面上的列表和磁盘还是一致的。
         // (否则界面显示"已保存"的新列表,下次启动却从磁盘读回旧列表,用户以为改丢了。)
         if (!store.save(sorted)) {
             android.util.Log.e("XsshData", "host list write failed")
             Toast.makeText(context, R.string.hosts_save_failed, Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         hosts = sorted
         // 密码 / 私钥 / 口令封不上时 save 会沿用旧密文 —— 其他字段照常存好了,
@@ -293,6 +295,7 @@ fun App(devTarget: DevTarget? = null) {
         if (store.lastSaveSealFailed) {
             Toast.makeText(context, R.string.host_seal_failed, Toast.LENGTH_LONG).show()
         }
+        return true
     }
 
     // 平板:窗口够宽(≥ 600dp)就是平板那一整套交互;小窗、窄分屏缩到手机宽度时退回手机的页面,
@@ -312,13 +315,15 @@ fun App(devTarget: DevTarget? = null) {
                     val list = hosts.toMutableList()
                     val index = list.indexOfFirst { it.id == host.id }
                     if (index >= 0) list[index] = host else list.add(host)
-                    persist(list)
-                    selectedId = host.id
+                    val ok = persist(list)
+                    if (ok) selectedId = host.id
+                    ok
                 },
                 onDelete = { host ->
-                    persist(hosts.filterNot { it.id == host.id })
-                    if (selectedId == host.id) selectedId = null
-                    if (termHostId == host.id) termHostId = null
+                    if (persist(hosts.filterNot { it.id == host.id })) {
+                        if (selectedId == host.id) selectedId = null
+                        if (termHostId == host.id) termHostId = null
+                    }
                 },
                 onTrustKey = { host, fingerprint ->
                     // 换一个 Host 实例 → 终端的 remember(host) 失效 → 带着新指纹重连。
@@ -343,13 +348,15 @@ fun App(devTarget: DevTarget? = null) {
                     val list = hosts.toMutableList()
                     val index = list.indexOfFirst { it.id == host.id }
                     if (index >= 0) list[index] = host else list.add(host)
-                    persist(list)
-                    selectedId = host.id
+                    val ok = persist(list)
+                    if (ok) selectedId = host.id
+                    ok
                 },
                 onDelete = { host ->
-                    persist(hosts.filterNot { it.id == host.id })
-                    if (selectedId == host.id) selectedId = null
-                    if (termHostId == host.id) termHostId = null
+                    if (persist(hosts.filterNot { it.id == host.id })) {
+                        if (selectedId == host.id) selectedId = null
+                        if (termHostId == host.id) termHostId = null
+                    }
                 },
                 onTrustKey = { host, fingerprint ->
                     persist(hosts.map { if (it.id == host.id) it.withTrustedHostKey(fingerprint) else it })
@@ -423,7 +430,7 @@ private fun PhoneFlow(
     onTerminalCompanion: (String?) -> Unit,
     paneFocus: PaneSide,
     onPaneFocus: (PaneSide) -> Unit,
-    persist: (List<Host>) -> Unit,
+    persist: (List<Host>) -> Boolean,
 ) {
     // 返回手势的协程里要读"现在"是哪一屏,不是开始拖动那一刻的参数值。
     val currentScreen by rememberUpdatedState(screen)
@@ -567,8 +574,13 @@ private fun PhoneFlow(
             onNew = { onScreen(Screen.Editor(null)) },
             onEdit = { onScreen(Screen.Editor(it)) },
             onDelete = { host ->
-                persist(hosts.filterNot { it.id == host.id })
-                if (selectedId == host.id) onSelect(null)
+                // 和 Duo / 平板一致:删主机同时关掉它还在后台跑的会话,别留一条孤儿连接。
+                if (persist(hosts.filterNot { it.id == host.id })) {
+                    SessionRegistry.close(host.id)
+                    if (termHostId == host.id) onTerminalHost(null)
+                    if (termCompanionId == host.id) onTerminalCompanion(null)
+                    if (selectedId == host.id) onSelect(null)
+                }
             },
             onPin = { pinned -> persist(hosts.map { if (it.id == pinned.id) pinned else it }) },
         )
@@ -589,9 +601,13 @@ private fun PhoneFlow(
                     },
                     onEdit = { onScreen(Screen.Editor(it, back = current)) },
                     onDelete = { gone ->
-                        persist(hosts.filterNot { it.id == gone.id })
-                        if (selectedId == gone.id) onSelect(null)
-                        onScreen(land(Screen.Home))
+                        if (persist(hosts.filterNot { it.id == gone.id })) {
+                            SessionRegistry.close(gone.id)
+                            if (termHostId == gone.id) onTerminalHost(null)
+                            if (termCompanionId == gone.id) onTerminalCompanion(null)
+                            if (selectedId == gone.id) onSelect(null)
+                            onScreen(land(Screen.Home))
+                        }
                     },
                     onPin = { pinned -> persist(hosts.map { if (it.id == pinned.id) pinned else it }) },
                 )
@@ -616,14 +632,20 @@ private fun PhoneFlow(
                 val list = hosts.toMutableList()
                 val index = list.indexOfFirst { it.id == host.id }
                 if (index >= 0) list[index] = host else list.add(host)
-                persist(list)
-                onSelect(host.id)
-                onScreen(land(current.back))
+                // 写盘失败时留在编辑页(能重试);直接跳走会把刚填的编辑静默丢掉。
+                if (persist(list)) {
+                    onSelect(host.id)
+                    onScreen(land(current.back))
+                }
             },
             onDelete = { host ->
-                persist(hosts.filterNot { it.id == host.id })
-                if (selectedId == host.id) onSelect(null)
-                onScreen(land(Screen.Home))
+                if (persist(hosts.filterNot { it.id == host.id })) {
+                    SessionRegistry.close(host.id)
+                    if (termHostId == host.id) onTerminalHost(null)
+                    if (termCompanionId == host.id) onTerminalCompanion(null)
+                    if (selectedId == host.id) onSelect(null)
+                    onScreen(land(Screen.Home))
+                }
             },
         )
 
@@ -711,12 +733,14 @@ private fun PhoneFlow(
                             onScreen(Screen.Editor(h, back = current.back))
                         },
                         onConnected = ::connected,
+                        deadSession = current.dead,
                     )
                 }
             } else {
                 val shown = hostOf(panes.leftId) ?: current.host
                 TerminalScreen(
                     host = shown,
+                    initialSession = current.dead,
                     onExit = {
                         onTerminalHost(null)
                         onScreen(land(current.back))
@@ -744,8 +768,12 @@ private fun PhoneFlow(
 
         is Screen.Files -> {
             val session = SessionRegistry.sessions.collectAsState().value[current.host.id]
+            // 断线时把最后那份会话对象带回去:终端页拿到它才会摆「已断开 · 重新连接」,
+            // 而不是当成新开的一屏立刻自动拨号(加锁主机还会平白弹一次指纹框)。
+            var lastSession by remember(current.host.id) { mutableStateOf<TerminalSession?>(null) }
+            LaunchedEffect(session) { if (session != null) lastSession = session }
             // 连接断了(对端关了 / 被断开):没有文件可看,退回终端页(那里有「重新连接」)。
-            LaunchedEffect(session == null) { if (session == null) onScreen(current.terminal) }
+            LaunchedEffect(session == null) { if (session == null) onScreen(current.terminal.copy(dead = lastSession)) }
             if (session != null) {
                 FilesPane(
                     host = current.host,

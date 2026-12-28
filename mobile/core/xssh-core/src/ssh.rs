@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelId, MethodKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,7 +32,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// 原来这些都是裸的 `block_on`:TCP 已经悄悄断了(息屏后 Wi-Fi 省电、
 /// 系统后台限网)而客户端还不知道时,开通道会一直等服务端回应 ——
 /// 界面就永远停在「正在连接」,只有杀进程才能恢复。
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 断开 / 拆转发时,等服务端确认"取消远程转发"的总时长上限(和 `disconnect` 的 3 秒一致)。
 const FORWARD_CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -572,6 +572,21 @@ async fn keyboard_interactive_with_password(
     Ok(matches!(resp, KeyboardInteractiveAuthResponse::Success))
 }
 
+/// 从 [Auth] 取出私钥。`KeyFile` 读文件、`KeyData` 直接解析,两者走同一套
+/// 「口令缺失 / 口令错 = [`SshError::KeyEncrypted`]」分类 —— 界面据此提示填口令,
+/// 重连策略据此停手;笼统的 `Key` 会被当成"私钥格式不对"反复重试。
+fn private_key_for_auth(auth: &Auth) -> Result<russh::keys::PrivateKey, SshError> {
+    match auth {
+        Auth::KeyFile { path, passphrase } => {
+            let pem = std::fs::read_to_string(path)
+                .map_err(|err| SshError::Key(err.to_string()))?;
+            parse_private_key(&pem, passphrase.as_deref())
+        }
+        Auth::KeyData { pem, passphrase } => parse_private_key(pem, passphrase.as_deref()),
+        Auth::Password(_) => Err(SshError::AuthFailed),
+    }
+}
+
 /// 用 [target] 里的凭据认证一条刚握完手的连接(跳板机和目标共用)。
 async fn authenticate(handle: &mut Handle<Handler>, target: &Target) -> Result<(), SshError> {
     let success = match &target.auth {
@@ -587,13 +602,7 @@ async fn authenticate(handle: &mut Handle<Handler>, target: &Target) -> Result<(
             }
         }
         Auth::KeyFile { .. } | Auth::KeyData { .. } => {
-            let key = match &target.auth {
-                Auth::KeyFile { path, passphrase } => {
-                    load_secret_key(path, passphrase.as_deref()).map_err(|err| SshError::Key(err.to_string()))?
-                }
-                Auth::KeyData { pem, passphrase } => parse_private_key(pem, passphrase.as_deref())?,
-                Auth::Password(_) => unreachable!(),
-            };
+            let key = private_key_for_auth(&target.auth)?;
             let hash = handle.best_supported_rsa_hash().await?.flatten();
             handle
                 .authenticate_publickey(target.username.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
@@ -788,7 +797,19 @@ impl Ssh {
                 }
             }
         });
-        let (handle, jump, remote_dests) = connected?;
+        let (handle, jump, remote_dests) = match connected {
+            Ok(v) => v,
+            Err(err) => {
+                // 连接失败时不要让运行时析构去等阻塞池里的任务:DNS 解析(getaddrinfo)跑在
+                // `spawn_blocking` 线程上,解析服务器没响应时能卡几十秒,`Runtime::drop`
+                // 会一直等它 —— 15 秒的连接超时就被拖没了。失败路径上还没有 Shell / Sftp
+                // 持有这个 Arc,`try_unwrap` 正常都能成功;拿不到就照常 drop。
+                if let Ok(rt) = Arc::try_unwrap(runtime) {
+                    rt.shutdown_background();
+                }
+                return Err(err);
+            }
+        };
 
         Ok(Self {
             runtime,
@@ -807,7 +828,12 @@ impl Ssh {
             tokio::time::timeout(STEP_TIMEOUT, async {
                 let channel = self.handle.channel_open_session().await?;
                 channel.request_subsystem(true, "sftp").await?;
-                russh_sftp::client::SftpSession::new(channel.into_stream())
+                // russh-sftp 自己给每个请求卡 10 秒(`Config::default().request_timeout_secs`)。
+                // 传输块的超时在 sftp.rs 里是 30 秒(慢链路),得把库这层放宽到 35 秒,
+                // 否则慢链路上 64 KiB 一块还没等完就被库判超时;控制步骤仍由外层的
+                // STEP_TIMEOUT(10 秒)先卡住。
+                let config = russh_sftp::client::Config { request_timeout_secs: 35, ..Default::default() };
+                russh_sftp::client::SftpSession::new_with_config(channel.into_stream(), config)
                     .await
                     .map_err(|err| SshError::Sftp(err.to_string()))
             })
@@ -1347,7 +1373,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_private_key, kbdint_step, should_try_kbdint, socks_handshake, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
+    use super::{inspect_private_key, kbdint_step, private_key_for_auth, should_try_kbdint, socks_handshake, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
 
     /// 事件队列的契约:有界、满时让发送方等待(背压),而不是悄悄丢消息。
     /// 终端输出一个字节都不能少 —— [`Handler::data`] / [`Handler::extended_data`]
@@ -1526,6 +1552,24 @@ dioxMPLPFmeyBOpHWcVTyesLJHbIA37SLvbIV0s0xJX2B2Es0mLxalNy7d
         assert!(matches!(inspect_private_key(LOCKED_KEY, Some("wrong")), Err(SshError::KeyEncrypted)));
         let info = inspect_private_key(LOCKED_KEY, Some("pw123")).expect("口令正确应能解开");
         assert_eq!(info.algorithm, "ssh-ed25519");
+    }
+
+    #[test]
+    fn key_file_auth_classifies_encrypted_keys_as_key_encrypted() {
+        // 老的 `Auth::KeyFile`(keyPath)路径:带口令的私钥没给 / 给错口令时,必须和
+        // `KeyData` 一样报 `KeyEncrypted`,不能落成笼统的 `Key`(界面就不会提示填口令,
+        // 重连策略还会把它当成可重试错误反复拨号)。
+        let path = std::env::temp_dir().join(format!("xssh-keyfile-auth-{}.key", std::process::id()));
+        std::fs::write(&path, LOCKED_KEY).expect("写临时私钥");
+        let missing_pass = Auth::KeyFile { path: path.clone(), passphrase: None };
+        assert!(matches!(private_key_for_auth(&missing_pass), Err(SshError::KeyEncrypted)));
+        let wrong_pass = Auth::KeyFile { path: path.clone(), passphrase: Some("wrong".into()) };
+        assert!(matches!(private_key_for_auth(&wrong_pass), Err(SshError::KeyEncrypted)));
+        let right_pass = Auth::KeyFile { path: path.clone(), passphrase: Some("pw123".into()) };
+        assert!(private_key_for_auth(&right_pass).is_ok());
+        let no_file = Auth::KeyFile { path: path.with_extension("nope"), passphrase: None };
+        assert!(matches!(private_key_for_auth(&no_file), Err(SshError::Key(_))));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
