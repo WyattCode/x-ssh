@@ -41,16 +41,20 @@ it('F13 keeps key list order deterministic for equal mtimes', async () => {
 it('F7 imports a private key with an invalid companion .pub instead of deleting it', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'xssh-key-pub-'))
   try {
-    const pair = ssh2.utils.generateKeyPairSync('ed25519', { comment: 'x-ssh-test' })
+    // Source key comes from KeyManager.generate, not raw ssh2.utils.generateKeyPairSync:
+    // ssh2@1.17.0 emits a corrupt public blob for ~1/256 ed25519 keys, which
+    // would randomly make this import test fail with invalid-key.
+    const generated = await new KeyManager(join(dir, 'gen')).generate({ name: 'src' })
+    const privText = await readFile(generated.path, 'utf8')
     const srcDir = join(dir, 'src')
     await mkdir(srcDir)
     const src = join(srcDir, 'id_ed25519')
-    await writeFile(src, pair.private)
+    await writeFile(src, privText)
     await writeFile(`${src}.pub`, 'not a public key')
     const km = new KeyManager(join(dir, 'lib'))
     const key = await km.import(src)
     const priv = join(dir, 'lib', 'keys', key.id)
-    expect(await readFile(priv, 'utf8')).toBe(pair.private)
+    expect(await readFile(priv, 'utf8')).toBe(privText)
     await writeFile(`${priv}.pub`, 'not a public key')
     expect(await km.publicKey(key.id)).toContain('ssh-ed25519')
   } finally { await rm(dir, { recursive: true, force: true }) }

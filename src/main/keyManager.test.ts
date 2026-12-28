@@ -147,13 +147,21 @@ describe('KeyManager.generate — parseKey round-trip retry (ssh2@1.17 keygen bu
 
 describe('keyPairRoundTrips — direct checks against real ssh2', () => {
   it('accepts a freshly generated real key pair (ed25519)', () => {
-    const kp = ssh2.utils.generateKeyPairSync('ed25519', { comment: 'x-ssh-test' })
-    // Wire the check to the real ssh2 utils.
     const real: Ssh2Keygen = {
-      generateKeyPair: async () => kp,
+      generateKeyPair: async () => {
+        throw new Error('not used')
+      },
       parseKey: (key, passphrase) => ssh2.utils.parseKey(key, passphrase)
     }
-    expect(keyPairRoundTrips(real, kp)).toEqual({ ok: true })
+    // ssh2@1.17.0 keygen emits a corrupt public blob for ~1/256 ed25519 keys
+    // (the bug KeyManager.generate retries around), so draw a few candidates and
+    // assert the accept path on one that is actually a valid pair.
+    let verdict: { ok: true } | { ok: false; why: string } | undefined
+    for (let attempt = 0; attempt < 16 && verdict?.ok !== true; attempt++) {
+      const kp = ssh2.utils.generateKeyPairSync('ed25519', { comment: 'x-ssh-test' })
+      verdict = keyPairRoundTrips(real, kp)
+    }
+    expect(verdict).toEqual({ ok: true })
   })
 
   it('rejects a pair whose private key is unparseable / blob-mismatched', () => {
