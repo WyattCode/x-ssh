@@ -1,3 +1,24 @@
+# 会话记录:M3.259(2026-12-28,修复 release-mac runner 分配取消)
+
+## 改动
+
+- 根因已由 Check Run annotation 确认:`release-mac` 在 checkout 前因 GitHub hosted arm64 容量不足被取消，`runner_id=0`、零步骤，不是应用构建失败；`macos-15`/`macos-26` 共用容量，换标签不是可靠修复。
+- `abe8ed3 ci: retry macOS runner acquisition failures`：`ci.yml` 的 `release-mac` 改为仅 tag 或 `workflow_dispatch` 触发，避免 routine main push 以及同次 main+tag 发布重复争用 Mac；main 仍跑 `test-build`、`rust-core` 和 Windows `release`。
+- 新增 `.github/workflows/retry-mac.yml` 与 `scripts/retry-mac-runner.mjs`：CI 完成后的独立 Linux 控制器最多允许 3 次尝试、退避 60s；只有零步骤、无 runner、同时具有 hosted runner 未分配和 arm64 容量两条精确 annotation 的 `release-mac` 才重跑。真实构建失败、人工取消、PR/fork、过期 attempt 和达到上限均不重试。
+- 控制器始终 checkout 默认分支、不持久化凭据；annotation 经过同仓库 HTTPS `check_run_url` 校验，job ID 仅用于 rerun POST；删除重复的手动重试入口，避免非规范化 ID 绕过 concurrency group。
+- 独立复核的 3 个 P2（check-run ID 与 job ID 可能不同、手动 ID 并发组、fork 过滤）已修复并加测试。`fe7b0f0 fix(ci): keep retry module loadable on Windows` 再移除脚本 shebang/执行位：Vite 5 在 Windows CRLF 下会错误转换 import 的 hashbang（vitejs/vite#23034）。
+
+## 验证
+
+- 本地完整 vitest **129 文件 1144 通过 | 2 skip**（新增 7 项）；`tsc`(node)+`vue-tsc`(web)、`node --check`、workflow YAML/权限/触发结构检查、`git diff --check` 全部通过。真实 GitHub API 正反案例配合 mock POST 验证：容量取消可识别，成功 run 不发 POST。
+- `main` CI `52276639917`（`fe7b0f0`）成功：Windows `test-build` 129 文件全绿，`rust-core`、`release` 成功，`release-mac` 按新条件 **skipped**。此前 `abe8ed3` 的 Windows run `52275539078` 暴露 CRLF/hashbang 解析问题，已由 `fe7b0f0` 修复并重跑绿色。
+- 自动控制器实测：`52276126384` 对非目标失败正确 no-op；`52277683553` 对成功 CI 正确跳过。
+- 真实恢复链路 `52253618108`（仅 main，不发布 Release）：attempt 2 再次因容量在 15 分钟零步骤取消；控制器 `52280127626` 精确识别并 60s 后成功请求 attempt 3。attempt 3 分配 runner，`release-mac` 1m40s 完成构建、ad-hoc 签名、`latest-mac.yml`、checksums 和 artifact 上传，整次 run 成功；其他 job 的起止时间保持 attempt 1，证明没有重跑。成功后的控制器 `52280589148` 正确跳过。
+- GitHub Mac 容量仍是外部限制，3 次尝试后仍不可用会保留红色供人工/本机处理；本轮不保证消除所有排队，而是减少无效请求并自动恢复可确认为容量取消的任务。
+- 未发版、未改 Release；`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.258(2026-12-28,发版 v0.8.19 与偶发测试修复)
 
 ## 改动
