@@ -1,3 +1,20 @@
+# 会话记录:M3.260(2026-12-28,移动端两处修复:编辑保存取消、终端队列背压)
+
+## 改动
+
+- **Android 主机编辑保存不再随页面离开被取消**:保存协程挂在 `rememberCoroutineScope()` 上,而 `buildHostForSave` 是可取消的 suspend 函数(密钥库、生物识别),此前保存进行中离开页面(返回键 / 关闭按钮 / Esc / 平板浮层取消)会取消协程,用户刚填的编辑静默丢失。现在保存进行中挡住一切出口:`HostEditorScreen` 加 `BackHandler(enabled = saving)`,关闭按钮与 Esc 改走 `leave()`;`Tablet.kt` 浮层的 `cancel()` 保存期间直接返回。重复保存防护(`saving`)不变,`onSave` 仍恰好一次,失败仍在页面报错;不跨页面持有 Activity 引用。
+- **移动端 Rust 终端事件队列有界 + 背压**(`mobile/core/xssh-core/src/ssh.rs`):此前 `mpsc::unbounded_channel`,远端狂喷输出(`cat` 大文件 / `yes`)且 UI 消费慢或进程冻结时内存无界增长。现在 `event_queue()` 上限 256 条,Handler 的数据与控制消息(ExitStatus / Eof / Close / Disconnected)一律 `send().await`:队列满时 russh 会话循环停住,TCP 接收窗口关闭,远端自然限速 —— 终端字节零丢失、顺序保持、内存有界。FFI 端每帧取空整个队列(`while let Some(..) = poll_msg()`),正常消费到不了上限;256 条只给 UI 卡顿瞬间兜底。新增单测 `event_queue_is_bounded_and_backpressures_instead_of_dropping`(填到上限一条不丢、满时发送挂起、消费追上即恢复且队列停在上限)。
+- 记录同步:`mobile/HANDOVER.md` 的「没修的 Rust 问题」清单勾掉队列一项、新增一条 M3.260 复核确认的 P2(见下),M3.1 节「往 unbounded_channel 里堆」的旧表述加注(前台服务仍必要:冻结可能让 NAT 映射过期、连接静默死掉);根 CHANGELOG 与 `mobile/android/CHANGELOG.md` 的 `[Unreleased]` 同步。
+
+## 验证
+
+- `cargo test --workspace` 全绿(xssh-core 72 通过,含新测试;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净 —— 与 CI `rust-core` job 同一命令。
+- Kotlin 改动本机未编译(无 Android SDK / gradle,`local.properties` 指向 Windows 路径;CI 也不构建 Android UI,见 `ci.yml:44` 注释)。改动小且只用标准 API(`BackHandler` 与既有 `rememberLauncherForActivityResult` 同包),经逐行复核;下次打包 / 真机一并验。
+- 死锁复核:`poll_msg` 用 `try_recv` 不阻塞;FFI 只在取空循环里持 `Shell` 锁,发送方不需要该锁;`is_shell` 用另一把 `shell_channel` 锁。队列满时会话循环停在 `send().await`,泵(16/96/250ms)排空队列即解除;正常后台轮询(250ms 只收数据)保证到不了上限。进程真被冻结时没人轮询:远端输出把 TCP 接收窗口填满、对端自然限速(零丢失);冻结本身可能让移动网络 NAT 映射过期、连接静默死掉,thaw 后由客户端自己的 keepalive 发现(30~45 秒)—— 冻结的进程丢掉会话是预期,前台服务就是为了让进程别被冻结。**已知未修(P2,复核确认)**:会话循环被背压停住时,若 ffi `Shell::write` 握着与 `poll` 同一把 mutex 且 `channel.data()` 需要会话循环推进,写会阻塞到 10 秒超时、泵拿不到锁排不空队列,停顿自我维持到超时(丢那一次输入后自愈);触发窄、影响有界、无永久死锁。修法是把 `Mutex<ssh::Shell>` 拆成收(poll)与写半各自一把锁,已记入 `mobile/HANDOVER.md` 未修清单。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.259(2026-12-28,修复 release-mac runner 分配取消)
 
 ## 改动

@@ -220,6 +220,20 @@ pub enum ServerMsg {
     Disconnected,
 }
 
+/// 终端事件队列的消息数上限。
+///
+/// 远端可以狂喷输出(`cat` 大文件、`yes`),UI 消费慢或进程被冻结时无界队列会把内存吃光。
+/// 有界队列 + Handler 里的 `send().await` 形成真背压:队列满时 russh 的会话循环停住,
+/// TCP 接收窗口随之关闭,远端自然被限速 —— 终端输出一个字节都不丢,内存有明确上限。
+/// 宿主每帧轮询会清空整个队列(见 xssh-ffi 的 `while let Some(..) = poll_msg()`),
+/// 正常消费根本到不了上限;256 条只留给 UI 卡顿的瞬间兜底。
+const EVENT_QUEUE_CAPACITY: usize = 256;
+
+/// 连接与 UI 共用的那一条事件队列;跳板机的 Handler 也共用它(见 [`Ssh::connect`])。
+fn event_queue() -> (mpsc::Sender<ServerMsg>, mpsc::Receiver<ServerMsg>) {
+    mpsc::channel(EVENT_QUEUE_CAPACITY)
+}
+
 /// SSH 错误。
 #[derive(Debug)]
 pub enum SshError {
@@ -301,7 +315,7 @@ impl From<russh::Error> for SshError {
 
 /// russh 回调 → 消息队列。
 struct Handler {
-    tx: mpsc::UnboundedSender<ServerMsg>,
+    tx: mpsc::Sender<ServerMsg>,
     server_key: Arc<Mutex<Option<String>>>,
     /// 已信任的指纹;None 表示首次连接,握手会被拒绝并交给上层确认。
     known_key: Option<String>,
@@ -347,7 +361,8 @@ impl client::Handler for Handler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         if self.is_shell(channel) {
-            let _ = self.tx.send(ServerMsg::Data { channel, data: data.to_vec() });
+            // 队列满 = 背压:等消费方追上来再发,绝不丢终端字节。
+            let _ = self.tx.send(ServerMsg::Data { channel, data: data.to_vec() }).await;
         }
         Ok(())
     }
@@ -360,7 +375,7 @@ impl client::Handler for Handler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         if self.is_shell(channel) {
-            let _ = self.tx.send(ServerMsg::ExtendedData { channel, data: data.to_vec() });
+            let _ = self.tx.send(ServerMsg::ExtendedData { channel, data: data.to_vec() }).await;
         }
         Ok(())
     }
@@ -372,7 +387,7 @@ impl client::Handler for Handler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         if self.is_shell(channel) {
-            let _ = self.tx.send(ServerMsg::ExitStatus { channel, status: exit_status });
+            let _ = self.tx.send(ServerMsg::ExitStatus { channel, status: exit_status }).await;
         }
         Ok(())
     }
@@ -383,7 +398,7 @@ impl client::Handler for Handler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         if self.is_shell(channel) {
-            let _ = self.tx.send(ServerMsg::Eof { channel });
+            let _ = self.tx.send(ServerMsg::Eof { channel }).await;
         }
         Ok(())
     }
@@ -394,7 +409,7 @@ impl client::Handler for Handler {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         if self.is_shell(channel) {
-            let _ = self.tx.send(ServerMsg::Close { channel });
+            let _ = self.tx.send(ServerMsg::Close { channel }).await;
         }
         Ok(())
     }
@@ -445,7 +460,7 @@ impl client::Handler for Handler {
         &mut self,
         _reason: client::DisconnectReason<Self::Error>,
     ) -> Result<(), Self::Error> {
-        let _ = self.tx.send(ServerMsg::Disconnected);
+        let _ = self.tx.send(ServerMsg::Disconnected).await;
         Ok(())
     }
 }
@@ -467,7 +482,7 @@ struct Probe {
 impl Probe {
     fn handler(
         &self,
-        tx: mpsc::UnboundedSender<ServerMsg>,
+        tx: mpsc::Sender<ServerMsg>,
         known_key: Option<String>,
         shell_channel: Arc<Mutex<Option<ChannelId>>>,
         remote_dests: RemoteDests,
@@ -595,7 +610,7 @@ pub struct Ssh {
     handle: Arc<Handle<Handler>>,
     /// 经跳板机连的话,跳板机那条连接。隧道长在它上面,它一断目标就断 —— 必须和目标活得一样久。
     jump: Option<Handle<Handler>>,
-    events: Option<mpsc::UnboundedReceiver<ServerMsg>>,
+    events: Option<mpsc::Receiver<ServerMsg>>,
     server_key: String,
     shell_channel: Arc<Mutex<Option<ChannelId>>>,
     /// 正在跑的端口转发(本机监听 / 远端监听)。断开时全部拆掉。
@@ -682,7 +697,7 @@ impl Ssh {
                 .build()?,
         );
 
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = event_queue();
 
         let config = Arc::new(client::Config {
             inactivity_timeout: None,
@@ -1219,7 +1234,7 @@ pub struct Shell {
     // 运行时一关,那个计时器被轮询时 tokio 直接 panic("... is being shutdown")。
     runtime: Arc<tokio::runtime::Runtime>,
     channel: russh::ChannelWriteHalf<client::Msg>,
-    events: mpsc::UnboundedReceiver<ServerMsg>,
+    events: mpsc::Receiver<ServerMsg>,
     /// 已经把「连接断了」报给过调用方(只报一次)。
     gone: bool,
 }
@@ -1296,6 +1311,43 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::{inspect_private_key, kbdint_step, should_try_kbdint, socks_handshake, verify_host_key, Auth, HostKeyVerdict, SshError, Target};
+
+    /// 事件队列的契约:有界、满时让发送方等待(背压),而不是悄悄丢消息。
+    /// 终端输出一个字节都不能少 —— [`Handler::data`] / [`Handler::extended_data`]
+    /// 依赖的 `send().await` 靠的就是这个语义。
+    #[test]
+    fn event_queue_is_bounded_and_backpressures_instead_of_dropping() {
+        use std::time::Duration;
+
+        use super::{EVENT_QUEUE_CAPACITY, ServerMsg, event_queue};
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (tx, mut rx) = event_queue();
+        rt.block_on(async {
+            // 填到上限:一条不丢,内存有明确天花板。
+            for _ in 0..EVENT_QUEUE_CAPACITY {
+                tx.send(ServerMsg::Disconnected).await.unwrap();
+            }
+            assert_eq!(rx.len(), EVENT_QUEUE_CAPACITY);
+
+            // 队列已满:下一条发送被挂住。这正是 Handler 依赖的背压 ——
+            // russh 的会话循环停在这里,TCP 接收窗口关闭,远端被自然限速。
+            let blocked = tokio::time::timeout(
+                Duration::from_millis(50),
+                tx.send(ServerMsg::Disconnected),
+            )
+            .await;
+            assert!(blocked.is_err(), "队列满时发送方应等待,而不是丢消息");
+
+            // 消费方取走一条后发送方立刻恢复,队列仍停在上限:不丢字节、不打乱顺序、不再增长。
+            assert!(matches!(rx.try_recv(), Ok(ServerMsg::Disconnected)));
+            tokio::time::timeout(Duration::from_millis(50), tx.send(ServerMsg::Disconnected))
+                .await
+                .expect("消费方追上后发送方应恢复")
+                .unwrap();
+            assert_eq!(rx.len(), EVENT_QUEUE_CAPACITY);
+        });
+    }
 
     // 测试夹具:一把从生成起就公开的密钥,从未用于任何服务器。
     // 它在这份源码里明文可见是有意为之——公开的东西不是秘密。

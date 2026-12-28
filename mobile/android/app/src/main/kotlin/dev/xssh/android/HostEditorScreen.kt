@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.heightIn
@@ -109,9 +110,18 @@ fun HostEditorScreen(
     // 还可能停在生物识别解锁上),期间再点一次会存两遍、跳两次页、弹两次生物识别。
     // 用这个开关把重复的调用挡在外面。
     var saving by remember { mutableStateOf(false) }
+    // 保存进行中挡住一切"离开":保存协程挂在本组合上,离开页面就把它取消 ——
+    // buildHostForSave 是可取消的 suspend 函数(密钥库、生物识别),一旦取消,
+    // 用户刚填的编辑就静默丢了。系统返回键压到保存结束为止(关闭按钮/Esc 走 leave())。
+    BackHandler(enabled = saving) { }
     val importKey = rememberKeyImporter(draft) { keyMessage = it }
 
     val context = LocalContext.current
+
+    // 关闭按钮/Esc 和系统返回键是同一件事:保存进行中不响应,别把在跑的保存协程取消掉。
+    fun leave() {
+        if (!saving) onBack()
+    }
 
     fun save() {
         if (saving) return
@@ -214,7 +224,7 @@ fun HostEditorScreen(
         if (e.action != android.view.KeyEvent.ACTION_DOWN) return@handler false
         when {
             e.isCtrlPressed && e.keyCode == android.view.KeyEvent.KEYCODE_S -> save()
-            e.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE -> onBack()
+            e.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE -> leave()
             else -> return@handler false
         }
         true
@@ -331,7 +341,7 @@ fun HostEditorScreen(
                     .padding(horizontal = Gutter, vertical = EditorBarPad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlassButton(XIcons.Close, stringResource(R.string.edit_back)) { onBack() }
+                GlassButton(XIcons.Close, stringResource(R.string.edit_back)) { leave() }
                 Text(
                     stringResource(if (initial == null) R.string.edit_title_new else R.string.edit_title_edit),
                     Modifier.weight(1f),

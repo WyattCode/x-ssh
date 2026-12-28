@@ -3,6 +3,11 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 版本号格式: MAJOR.MINOR.PATCH。功能(feature)加 MINOR,修复/打磨加 PATCH,破坏性改动加 MAJOR。
 
+## [Unreleased]
+
+### Fixed
+- **移动端**:主机编辑保存不再随页面离开被取消(手机整页与平板浮层:保存进行中返回键 / 关闭按钮 / Esc / 浮层取消都不响应 —— 此前离开页面会取消在跑的密钥库 / 生物识别保存协程,编辑静默丢失);终端输出事件队列改为有界(256 条)并带背压(满时 SSH 会话循环等待、TCP 接收窗口关闭、远端自然限速),远端狂喷输出不再无界吃内存,终端字节零丢失。
+
 ## [0.8.19] - 2026-12-28
 
 ### Added

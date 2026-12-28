@@ -1430,6 +1430,9 @@ internal fun HostSheet(
         }
     }
     fun cancel() {
+        // 保存进行中不响应任何取消:保存协程挂在本浮层的组合上,浮层一关就把它取消,
+        // 编辑会静默丢失(和手机编辑器同一个理由)。点浮层外、Esc、系统返回都走这里。
+        if (saving) return
         if (draft.dirty) confirmDiscard = true else onCancel()
     }
     val onKey: (KeyEvent) -> Boolean = handler@{ event ->
