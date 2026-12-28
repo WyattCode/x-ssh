@@ -1,3 +1,27 @@
+# 会话记录:M3.258(2026-12-28,发版 v0.8.19 与偶发测试修复)
+
+## 改动
+
+- 发布 `0.8.19`：`12eb6e4 chore: release 0.8.19`（`package.json` / `package-lock.json` 0.8.19，CHANGELOG `[0.8.19] - 2026-12-28`），annotated tag `v0.8.19` 已推。
+- 修复 CI 偶发失败：`main` run `52248729023`（`b3f863f`，仅文档提交）`test-build` 的 `keyReview.test.ts > F7 imports a private key with an invalid companion .pub` 抛 `invalid-key`。根因是 ssh2@1.17.0 `generateKeyPairSync('ed25519')` 约 1/256 概率产出损坏公钥 blob（即 `KeyManager.generate` 重试绕过的缺陷），测试直接用原始 ssh2 生成源密钥。改为经 `KeyManager.generate` 生成源密钥；`keyManager.test.ts` 的「accepts a freshly generated real key pair」同样改为最多抽 16 个候选直到有效。提交 `0f2eee3`。
+
+## 验证
+
+- 完整 vitest **128 文件 1137 通过 | 2 skip**；`tsc`(node)+`vue-tsc`(web)、`lint:i18n`、`check:contrast`、`electron-vite build`+`check-esm-imports` 通过。
+- `main` CI `52250317455`（`0f2eee3`）四 job 全绿。
+- tag CI `52249695356`：`test-build`、`rust-core`、`release`(Windows)成功；`release-mac` 排队 15 分钟后被 GitHub 取消（同 v0.8.17，非代码问题），改为本机 macOS arm64 构建上传。
+
+## 发版(v0.8.19,2026-12-28)
+
+- 发布提交 `12eb6e4 chore: release 0.8.19`，annotated tag `v0.8.19` 已推送。
+- 本机 macOS 构建：`node node_modules/electron-vite/bin/electron-vite.js build && node scripts/check-esm-imports.mjs`，`CSC_IDENTITY_AUTO_DISCOVERY=false node scripts/build-mac.mjs --publish never`（`node_modules/.bin/electron-vite` 无执行位，直接 node 调用；首次未带 `--publish never` 时因无 GH_TOKEN 失败，产物未写出，重跑后正常）。
+- 本机 macOS 产物校验：zip 内 `X-SSH.app` 版本 `0.8.19`、`codesign --verify --deep --strict` 通过（`Signature=adhoc`、`Sealed Resources ... files=129`），含 `sshcrypto.node`/`cpufeatures.node`；`verify-release-manifest.mjs` 通过；`hdiutil verify` 通过；sha256 写入 `SHA256SUMS-macos.txt`。
+- Release `v0.8.19` 非 draft/prerelease，已标记 **Latest**，9 个资产齐全：`X-SSH-Setup-0.8.19.exe` 81,806,785 B、`X-SSH-0.8.19-arm64.dmg` 101,620,372 B、`X-SSH-0.8.19-arm64-mac.zip` 98,169,440 B、两个 blockmap、`latest.yml`、`latest-mac.yml`、`SHA256SUMS-macos.txt`。
+- 重新下载校验：`shasum -a 256 -c` 两行 OK；`verify-release-manifest.mjs` 对 `latest.yml`（1 项）与 `latest-mac.yml`（2 项）sha512/size 全部通过；`releases/latest/download/latest.yml` 与 `latest-mac.yml` 302 → `v0.8.19` 且内容为 0.8.19；下载 zip 内 app `codesign --verify --deep --strict` 通过。
+- 未验证：Windows 真机自动更新、macOS 带 quarantine 双击、Android/iOS 未在本机编译且移动端未发版。
+
+---
+
 # 会话记录:M3.257(2026-12-28,v0.8.18..HEAD 二次复核)
 
 ## 改动
