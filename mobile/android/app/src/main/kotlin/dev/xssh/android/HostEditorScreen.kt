@@ -202,6 +202,9 @@ fun HostEditorScreen(
                     stringResource(if (confirming) R.string.edit_delete_confirm else R.string.edit_delete),
                     danger = true,
                 ) {
+                    // 保存进行中不删:onDelete 会立刻离开本页(取消在跑的保存协程)并把主机从表里去掉,
+                    // 和返回键 / 关闭 / Esc 一样得挡住(M3.262 复核)。
+                    if (saving) return@FormAction
                     if (confirming) deleteOnce() else confirming = true
                 }
             }

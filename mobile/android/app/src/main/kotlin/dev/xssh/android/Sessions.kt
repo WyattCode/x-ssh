@@ -177,7 +177,9 @@ class TerminalSession(
             wasWatched = watched
 
             val pumped = withContext(Dispatchers.IO) {
-                val p = live.pump()
+                // 终端应答走写队列(和用户输入同一条),不在轮询线程上直接 shell.write ——
+                // 写卡住(最长 10 秒)时轮询照常排空队列,会话循环不会被背压 + 写锁互相锁死。
+                val p = live.pump { bytes -> enqueue { live.writeResponse(bytes) } }
                 // 取整屏画面也要跨 FFI,panic 回来是异常:这一帧取不到就算了,别让它把整个会话循环带崩。
                 if (p.changed && watched) runCatching { publishFrame() }
                 p

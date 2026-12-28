@@ -99,11 +99,14 @@ class LiveTerminal(
      *
      * 返回值里的 [Pumped.changed] 是给调用方省钱用的:取整屏文字要跨 FFI 搬几十个
      * 字符串,是这个每帧循环里最贵的一步,没有新数据时完全不必做。
+     *
+     * [onWrite] 非空时,终端对远端查询的应答交给它(宿主排进写队列,不占轮询线程);
+     * 为 null 则在本线程直写 `shell.write`(会阻塞,最长 `STEP_TIMEOUT`)。
      */
-    fun pump(): Pumped {
+    fun pump(onWrite: ((ByteArray) -> Unit)? = null): Pumped {
         if (closed) return Pumped(alive = false, changed = false)
         return try {
-            pumpOnce()
+            pumpOnce(onWrite)
         } catch (e: IllegalStateException) {
             // 和 close() 撞上了:对象刚被释放。按"连接已断"处理 —— 是我们自己关的,不算掉线。
             Pumped(alive = false, changed = false)
@@ -217,7 +220,7 @@ class LiveTerminal(
         sendRaw(KeyEncoder.paste(text, modes).toByteArray())
     }
 
-    private fun pumpOnce(): Pumped {
+    private fun pumpOnce(onWrite: ((ByteArray) -> Unit)?): Pumped {
         var changed = false
         val events = shell.poll()
         for (event in events) {
@@ -236,7 +239,12 @@ class LiveTerminal(
                 // 终端对远端查询(光标位置、设备属性……)的应答。连接已断 / 通道窗口耗尽时 write 会抛
                 // (超时要等 10 秒):这只是"这条应答没发出去",不能让整个轮询带着异常炸掉。
                 // 断没断由上面的 linkOutcome 报。
-                runCatching { shell.write(event.data) }
+                //
+                // **不能在这条轮询线程上直接 write**:它一卡(最长 10 秒),队列就排不空,
+                // 会话循环也停在 `send().await` 上 —— 停顿自我维持到超时。宿主给 onWrite 时
+                // 排进写队列(和用户输入同一条),轮询线程只负责收和喂。
+                if (onWrite != null) runCatching { onWrite(event.data) }
+                else runCatching { shell.write(event.data) }
             }
         }
         if (dirty) {
@@ -248,6 +256,15 @@ class LiveTerminal(
             changed = changed,
             dropped = outcome == LinkOutcome.Dropped,
         )
+    }
+
+    /**
+     * 写一条终端对远端查询的应答(光标位置 / 设备属性等)。由写队列调用 ——
+     * 阻塞(通道窗口耗尽 / 连接断时最长 10 秒)也只会卡住写队列,不会卡住轮询线程。
+     */
+    fun writeResponse(bytes: ByteArray) {
+        if (closed) return
+        runCatching { shell.write(bytes) }
     }
 
     fun sendRaw(bytes: ByteArray) {
@@ -337,8 +354,10 @@ class LiveTerminal(
             if (closed) return
             closed = true
         }
-        runCatching { session.disconnect() }
+        // 先丢 shell(和 reattach 同序):shell 一 drop 事件接收端就没了,会话循环里被背压停住的
+        // `send().await` 立刻返回,`disconnect()` 才不用等命令通道腾位(那会卡满 3 秒超时)。
         runCatching { shell.destroy() }
+        runCatching { session.disconnect() }
         runCatching { session.destroy() }
         runCatching { term.destroy() }
         recording?.close()

@@ -320,7 +320,9 @@ private fun GatePage(host: Host, content: GateContent, tablet: Boolean, inDrawer
         }
 
     if (tablet) {
-        // 平板右栏:居中一张浮起的卡片。
+        // 平板右栏:居中一张浮起的卡片。正文可滚,按钮钉在卡片底部 ——
+        // 窗口矮到 ~480dp(直板机横屏更矮)时,原来整张卡片一起滚,「重试」一进来被切掉一半,
+        // 得先往上划才点得到;现在和手机版一样按钮永远可见(见 mobile/HANDOVER 已知问题)。
         BoxWithConstraints(Modifier.fillMaxSize().background(p.groupedBg).then(keys), contentAlignment = Alignment.Center) {
             Column(
                 Modifier
@@ -330,15 +332,21 @@ private fun GatePage(host: Host, content: GateContent, tablet: Boolean, inDrawer
                     .shadow(24.dp, RoundedCornerShape(22.dp), ambientColor = p.glassShadow, spotColor = p.glassShadow)
                     .clip(RoundedCornerShape(22.dp))
                     .background(if (p.dark) p.bgElev else p.bg)
-                    .border(0.5.dp, p.glassBorder, RoundedCornerShape(22.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(28.dp),
+                    .border(0.5.dp, p.glassBorder, RoundedCornerShape(22.dp)),
             ) {
-                Identity(host, content, haloRoom = false)
-                Spacer(Modifier.height(24.dp))
-                content.body(this)
-                Spacer(Modifier.height(28.dp))
-                content.actions(false)
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 28.dp, end = 28.dp, top = 28.dp),
+                ) {
+                    Identity(host, content, haloRoom = false)
+                    Spacer(Modifier.height(24.dp))
+                    content.body(this)
+                }
+                Column(Modifier.padding(start = 28.dp, end = 28.dp, top = 28.dp, bottom = 28.dp)) {
+                    content.actions(false)
+                }
             }
         }
         return

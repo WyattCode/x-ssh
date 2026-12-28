@@ -1576,7 +1576,10 @@ internal fun HostSheet(
                     )
                     if (initial != null) {
                         FormGroup {
-                            FormAction(stringResource(R.string.tab_delete_this_host),danger = true) { onDelete(initial) }
+                            FormAction(stringResource(R.string.tab_delete_this_host), danger = true) {
+                                // 保存进行中不删:onDelete 会关掉本浮层(sheet = null),在跑的保存协程随之取消。
+                                if (!saving) onDelete(initial)
+                            }
                         }
                     }
                 }

@@ -1,3 +1,23 @@
+# 会话记录:M3.262(2026-12-29,移动端复核跟进:轮询线程不再阻塞写、保存中禁删、矮窗口卡片按钮固定)
+
+## 改动
+
+- **复核 M3.260 / M3.261(2 个只读审查代理)**:Rust 核心 / FFI 确认无 P0/P1(两把锁状态不相交、无嵌套;`Send+Sync` 静态断言;有界队列语义与毒化恢复均正确);发现 1 条残留 P2 —— 轮询线程自己仍会调阻塞的 `shell.write`(终端应答)。Kotlin 侧确认 1 条 P2(保存中删除仍会取消保存)+ 1 条 P3(`close()` 先 disconnect 后 drop shell)。
+- **终端应答不再在轮询线程上直写**(`Session.kt` / `Sessions.kt`):`LiveTerminal.pumpOnce` 的 `TerminalEvent.Write` 原来直接 `shell.write`(通道窗口耗尽 / 连接断时阻塞到 10 秒),轮询线程一停队列排不空,会话循环停在 `Handler::data` 的 `send().await` 上 —— 停顿自我维持到超时。现在 `pump(onWrite)` 把应答交给 `TerminalSession` 的 outbox 写协程(`live.writeResponse`),和用户输入同一条队列;轮询线程只负责收和喂。
+- **保存进行中不再允许删除**(`HostEditorScreen.kt`、`Tablet.kt` `HostSheet`):M3.260 挡住了返回键 / 关闭 / Esc / 取消,但漏了删除 —— 保存中删主机(手机两下确认)或关掉平板浮层(`sheet = null`)都会取消在跑的保存协程,和原来静默丢编辑是同一类;现在两处删除都在 `saving` 时直接忽略。
+- **`LiveTerminal.close()` 先丢 shell 再 disconnect**(`Session.kt`,与 `reattach` 同序):shell 一 drop 事件接收端就没了,背压停住的 `send().await` 立刻返回,`disconnect()` 不用等命令通道腾位(最坏 3 秒超时)。
+- **矮窗口(≤~480dp)下平板 / 横屏连接页卡片的按钮不再被切掉**(`ConnectGate.kt`):正文可滚,按钮钉在卡片底部(手机版此前已钉底)。`mobile/HANDOVER` 已知问题勾掉。
+- 记录同步:根 `CHANGELOG.md` / `mobile/android/CHANGELOG.md` `[Unreleased]`;`mobile/HANDOVER.md` 已知问题更新,并记一条 iOS 串行队列残留(`Backend` 单队列 `send`/`tick` 共用,写卡住时 `tick` 也停;本机无 xcframework 未动 Swift)。
+
+## 验证
+
+- `cargo test --workspace` 全绿(xssh-core 72 通过;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净 —— 本轮 Rust 未改,复核确认。
+- Kotlin 改动本机未编译(无 Android SDK / gradle;CI 也不构建 Android UI,见 `ci.yml:44`):逐行复核 + 审查代理确认 API 用法(`weight(1f, fill = false)` 在 ColumnScope 内、`return@FormAction`、outbox 的 `Channel.trySend` 线程安全、`saving` 在 `HostSheet` 作用域内)。
+- 真机回归未做(480dp 卡片、保存中删除、背压 + 终端应答)。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.261(2026-12-29,移动端 P2 修复:Shell 读写拆锁,卡住的写不再饿死队列排空)
 
 ## 改动
