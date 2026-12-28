@@ -1,6 +1,12 @@
+<script lang="ts">
+// Module scope (not <script setup>, which runs per instance): only one pointer
+// drag can be live at a time, and a node unmounting mid-drag or a drag
+// starting in another split must end the previous one.
+let endDrag: (() => void) | null = null
+</script>
 <script setup lang="ts">
 import { formatFingerprint } from '../../../shared/hostKey'
-import { computed, ref, defineAsyncComponent } from 'vue'
+import { computed, ref, defineAsyncComponent, onBeforeUnmount } from 'vue'
 import { useSessions, isTrustingPane } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
 import { childSizes } from '../lib/paneLayout'
@@ -140,12 +146,20 @@ function onDividerDown(e: PointerEvent, i: number): void {
   const up = (): void => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointercancel', up)
+    if (endDrag === up) endDrag = null
     // Persist once on release — not on every move (would thrash settings.json).
     store.persistTabs()
   }
+  endDrag?.()
+  endDrag = up
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)
+  // A cancelled pointer (window loses focus, touch interrupted) never sends
+  // pointerup; without this the drag stayed stuck on the next mouse move.
+  window.addEventListener('pointercancel', up)
 }
+onBeforeUnmount(() => endDrag?.())
 
 const splitEl = ref<HTMLElement>()
 </script>

@@ -1,3 +1,43 @@
+# 会话记录:M3.264(2026-12-29,全面审查项目:桌面渲染层全量审查 + 修复 17 条已确认缺陷)
+
+## 审查方式
+
+- 2 个只读审查代理分别全量审渲染层组件(`src/renderer/src/components/*.vue`)与渲染层状态 / 库(`stores/sessions.ts`、`lib/*`、`composables/*`、`App.vue`)。共确认 18 条(P2 8 / P3 10),17 条对照源码核实后按根因修复,1 条(confirm 双击)证据不足未改;另派只读复核代理审本轮 diff、只读代理静态审 iOS Swift。
+
+## 改动
+
+### 渲染层状态 / 库(`src/renderer/src/lib`、`composables`、`stores`)
+- **片段变量替换**(`composables/snippetVars.ts`):`fillSnippetText` 原来逐变量 `String.replace(regex, value)` —— 值里的 `$$` / `$&` / `$1` 被当替换模式(命令被悄悄改坏),值里的 `{别的变量}` 还会被后续变量二次展开。改为单次扫描 + 替换函数(字面量插入、不再重扫);加 1 项测试。
+- **默认列拆分快捷键**(`lib/shortcuts.ts`):默认 `Mod+Shift+\` 在 US 等布局上 Shift 把 `\` 合成为 `|`,`e.key === '\\'` 永远不匹配 —— 快捷键失效并漏进 shell。`chordMatches` 对 `\` 同时接受 `e.code === 'Backslash'`;加 1 项测试。
+- **强调色文字对比度**(`lib/contrast.ts`、`App.vue` `accentContrast`):白 / 黑文字的分界是相对亮度 0.179,不是 0.45 / 0.5 —— 中灰自定义强调色(#808080)原来配白字(3.95:1 不达 AA),`nudgeToContrast` 往白走永远到不了 4.5:1。两处阈值改为 0.179;对比度测试补一条中灰底用例。
+- **语法高亮**(`lib/highlight.ts`):内建名判断原来用 `spec.builtins.includes(word)`(子串匹配,`on` / `doc` / `win` 等标识符被染成内建色),改用已有的 `built` Set;块注释原来不分语言同时认 `/*` 和 `<!--`(XML 文本里出现 `/*` 后面全被当注释),`blockAt` 改为只认语言声明的那一种。
+- **SFTP 书签写入失败回滚**(`stores/sessions.ts` `toggleSftpBookmark`):`settings.set` 的 invoke 被拒时原来既不回滚也不提示(未处理拒绝),和 `addSftpRecent` 一致地加 try/catch 回滚 + toast。
+- **重连定时器不再孤儿化**(`stores/sessions.ts` `scheduleReconnect`):分配新定时器前先清掉旧 `reconnectTimer` —— 唤醒 / 联网复活与在途重试竞争时,旧定时器失去引用、`cancelReconnect` 够不着且会多拨一次。
+- **关闭会话横幅不再抢模态框焦点**(`App.vue`、`lib/modals.ts`):横幅聚焦守卫原来只查 `.overlay, .layer, .modal-layer`,漏掉 `.key-layer` / `.dlg-layer` / `.sv-backdrop` 等 8 类对话框根;`modals.ts` 导出 `ANY_MODAL_SELECTOR`(全部根 + `.modal-layer`),App.vue 改用它。
+- **数字跳转标签不再穿透设置 / 转发浮层**(`App.vue`):`Mod+1…9` 原来不查 `store.sheet` 也不查 `e.altKey`,浮层开着时按数字会切标签并把浮层关掉;补 `!e.altKey && !store.sheet`。
+
+### 渲染层组件(`src/renderer/src/components`、`App.vue`)
+- **密钥登录必须选私钥**(`HostEditor.vue`):`canSave()` 原来不要求 `form.keyPath`,`host.keyRequired` 的 toast 在 `if (!canSave())` 里是死代码 —— 空私钥的主机能保存,连接时才报 `needs_key`。`canSave` / `saveBlockReason` 补上 keyPath 要求;另:`keyPassphraseMissing()` 只在 `form.keyPath === props.host.keyPath` 时才认已存口令(口令按主机 id 存,换一把加密密钥后旧口令不该放行)。
+- **自动备份开关 / 间隔不再读到旧设置**(`SettingsDialog.vue`):`toggleAutoBackup` / `onBackupHours` 原来 `void saveSetting(...)` 后立刻 `rescheduleBackup()`,主进程读到写盘前的值(开启后不装定时器、改间隔不生效);改为 async 并先 await 写设置再 await 重排。
+- **展开 / 停靠文件面板不再停掉持续同步**(`App.vue`):原来 `sftpFull` 两个 v-if 分支各挂一个 `SftpDrawer`,切换时卸载触发 `onBeforeUnmount` 的 `watchStop` —— 刚开的持续同步(含删多余文件)被静默停掉、新面板还显示没在同步。合并为单个实例(外层 div `files-full` / `files-dock`(`display: contents`),`:page="store.sftpFull"`,`@toggle-full="store.setSftpFull(!store.sftpFull)"`)。
+- **本机面板标题栏点击不再被冒泡改回**(`SftpDrawer.vue`):`.pane-bar @click="localActive = false"` 缺 `.stop`,冒泡到 section 又置回 `true` —— 点标题栏后快捷键仍路由到本机面板;改 `@click.stop`。
+- **图片预览 MIME 与竞态**(`SftpDrawer.vue`):`data:image/${ext}` 对 svg / jpg / ico 是无效 MIME(浏览器显示破图且无错误行),改为映射表(`image/svg+xml` / `image/jpeg` / `image/x-icon`);`previewFile` 加 `previewSeq` 守卫,关掉 / 换图后晚到的 `readBinary` 不再覆盖当前预览。
+- **Icon 监听器泄漏**(`Icon.vue`):DPR 的 `resize` 监听与自续 `matchMedia` 闭包原来写在 `<script setup>` 里,每个挂载过的 Icon 各一份且从不移除;提到普通 `<script lang="ts">` 模块作用域(全应用一份)。
+- **会话回放读取竞态**(`SessionReplayDialog.vue`):`load()` 加 `loadSeq` 守卫与 `store.replayOpen` 检查,关窗 / 换文件后晚到的读取结果不再写回;关窗 watch 里递增 `loadSeq`。
+- **分屏拖动条清理**(`PaneNode.vue`):拖动加 `pointercancel` 监听,并用模块级 `endDrag` 在新拖动与 `onBeforeUnmount` 时收尾 —— 松手在窗口外或拖动中节点卸载不再卡住拖动。
+
+## 验证
+
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1150 通过 | 2 skip**(新增 2 项 + 1 项内断言);`lint:i18n` / `lint:i18n-mobile` / `lint:i18n-main` / `check:contrast` 通过;`electron-vite build` 与 `check-esm-imports` 通过。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+## 复核结果(只读复核代理审本轮 diff)
+
+- 17 条修复逐项核对通过(含 `shortcuts.test.ts` 的 `ev()` 透传 `code`、Icon 的 `<script>` + `<script setup>` 双块编译、App.vue 单实例 `files-dock` 包装);挑出 2 条不完整,均已修:`PaneNode` 的 `endDrag` 原在 `<script setup>` 里(每实例一份,不是模块级)—— 挪进普通 `<script lang="ts">` 块;`SftpDrawer` 的 `previewSeq` 没在 `onBeforeUnmount` 递增 —— 抽屉关闭后在途的 `readBinary` 仍会改状态 / 弹 toast,补上。
+- 复跑:`vue-tsc` 通过;vitest 129 文件 1150 通过 | 2 skip;`electron-vite build` 通过。
+
+---
+
 # 会话记录:M3.263(2026-12-29,全面审查项目:Rust 核心 / Android / 桌面各修一批已确认缺陷)
 
 ## 审查方式
@@ -36,6 +76,7 @@
 - `cargo test --workspace` 全绿(77 通过;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
 - 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1148 通过 | 2 skip**(新增 4 项);`lint:i18n` / `check:contrast` 通过。
 - Kotlin 本机未编译(无 Android SDK / gradle;CI 也不构建 Android UI):逐行核对 + 独立复核代理审本轮 diff。
+- `main` CI `52373506139`(`909a8f2`)成功:rust-core / test-build / release 成功,release-mac 按设计 skipped。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ## 复核结果(2 个只读复核代理审本轮 diff)

@@ -26,6 +26,9 @@ const path = ref('')
 const content = ref('')
 const loading = ref(false)
 const err = ref('')
+/** Bumped per load; a read that lands after the dialog closed or another file
+ *  was picked is dropped instead of repopulating the reopened dialog. */
+let loadSeq = 0
 
 async function openFile(): Promise<void> {
   const r = await window.api.local.pickFile()
@@ -35,9 +38,11 @@ async function openFile(): Promise<void> {
 }
 
 async function load(p: string): Promise<void> {
+  const seq = ++loadSeq
   path.value = p
   loading.value = true
   const r = await window.api.local.readText(p)
+  if (seq !== loadSeq || !store.replayOpen) return
   loading.value = false
   if (!r.ok) {
     err.value =
@@ -65,6 +70,7 @@ watch(
     path.value = ''
     content.value = ''
     loading.value = false
+    loadSeq++
   }
 )
 </script>

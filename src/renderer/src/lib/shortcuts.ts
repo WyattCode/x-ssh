@@ -253,7 +253,9 @@ export function chordMatches(e: KeyboardEvent, chord: string): boolean {
   const declared = Number(Boolean(mods & 1)) + Number(Boolean(mods & 2)) + Number(Boolean(mods & 4)) + Number(Boolean(mods & 8))
   if (extras !== declared) return false
   if (!key) return true
-  if (key === '\\') return e.key === '\\'
+  // Shift turns "\" into "|" on most layouts, so the default Mod+Shift+\
+  // chord would never match on its e.key — fall back to the physical key.
+  if (key === '\\') return e.key === '\\' || e.code === 'Backslash'
   if (e.key.toLowerCase() === key.toLowerCase()) return true
   // Option+letter reaches us composed (⌥D as "∂"), so a chord recorded on the
   // physical key would never match what the user presses. Same fallback the

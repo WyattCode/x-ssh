@@ -1,5 +1,36 @@
+<script lang="ts">
+import { ref } from 'vue'
+
+// Crisp at any screen: the box and the stroke are whole DEVICE pixels, not whole CSS pixels. At 120 %
+// zoom on a 150 % display one CSS pixel is 1.8 device pixels, so a "round" CSS size still lands between
+// pixels and every line is smeared over two. `devicePixelRatio` already holds the page zoom; it is read
+// again when the window or the zoom changes (both resize the page).
+//
+// Module scope, not <script setup>: this used to run once per mounted Icon and never removed its
+// listeners, leaking a resize handler and a re-arming matchMedia closure for every icon ever shown.
+const dprTick = ref(0)
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => {
+    dprTick.value++
+  })
+  // Dragged to a screen with another scale: the ratio changes without a resize.
+  const watchRatio = (): void => {
+    window
+      .matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`)
+      ?.addEventListener(
+        'change',
+        () => {
+          dprTick.value++
+          watchRatio()
+        },
+        { once: true }
+      )
+  }
+  watchRatio()
+}
+</script>
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { snapIcon } from '../lib/iconSnap'
 /**
  * Unified thin-line icon set (feather-style: 24×24, currentColor stroke,
@@ -93,19 +124,6 @@ const P: Record<string, string> = {
     diff: 'M4 4h7v16H4z M13 4h7v16h-7z|M7 9h1 M7 13h1 M16 9h1 M16 13h1 M16 17h1'
 }
 
-// Crisp at any screen: the box and the stroke are whole DEVICE pixels, not whole CSS pixels. At 120 %
-// zoom on a 150 % display one CSS pixel is 1.8 device pixels, so a "round" CSS size still lands between
-// pixels and every line is smeared over two. `devicePixelRatio` already holds the page zoom; it is read
-// again when the window or the zoom changes (both resize the page).
-const dprTick = ref(0)
-if (typeof window !== 'undefined') {
-  window.addEventListener('resize', () => dprTick.value++)
-  // Dragged to a screen with another scale: the ratio changes without a resize.
-  const watchRatio = (): void => {
-    window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`)?.addEventListener('change', () => { dprTick.value++; watchRatio() }, { once: true })
-  }
-  watchRatio()
-}
 const dpr = (): number => {
   void dprTick.value
   return (typeof window !== 'undefined' && window.devicePixelRatio) || 1

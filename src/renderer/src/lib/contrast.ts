@@ -58,8 +58,11 @@ function toHex(rgb: [number, number, number]): string {
  */
 export function nudgeToContrast(hex: string, bg: string, want = AA_NORMAL): string {
   if (meetsAA(hex, bg, want)) return hex
-  // Toward black on a light background, toward white on a dark one.
-  const goal: [number, number, number] = luminance(bg) > 0.5 ? [0, 0, 0] : [255, 255, 255]
+  // Toward black or white, whichever gives the higher contrast: the crossover
+  // where black and white are equally readable is relative luminance 0.179,
+  // not 0.5 — a mid-grey background (L≈0.21) is better served by black, and
+  // nudging toward white there can never reach AA at all.
+  const goal: [number, number, number] = luminance(bg) > 0.179 ? [0, 0, 0] : [255, 255, 255]
   const base = hexToRgb(hex)
   const at = (t: number): string =>
     toHex([0, 1, 2].map((i) => base[i] + (goal[i] - base[i]) * t) as [number, number, number])

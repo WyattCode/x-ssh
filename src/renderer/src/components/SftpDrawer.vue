@@ -74,16 +74,33 @@ function fileExt(name: string): string {
 function isImage(entry: FileEntry): boolean {
   return !entry.isDir && IMAGE_EXTS.includes(fileExt(entry.name))
 }
+/** Browsers only render SVG as image/svg+xml and do not know image/jpg or
+ *  image/ico — the naive `image/${ext}` showed those as broken images. */
+const IMAGE_MIME: Record<string, string> = {
+  svg: 'image/svg+xml',
+  jpg: 'image/jpeg',
+  ico: 'image/x-icon'
+}
+function imageMime(name: string): string {
+  const ext = fileExt(name)
+  return IMAGE_MIME[ext] ?? `image/${ext}`
+}
+/** Bumped per preview request; a read that lands after the dialog closed or
+ *  switched to another file is dropped instead of overwriting the new state. */
+let previewSeq = 0
 function closePreview(): void {
+  previewSeq++
   preview.value = { open: false, name: '', url: '', error: '' }
 }
 async function previewFile(entry: FileEntry): Promise<void> {
   if (!props.sessionId) return
+  const seq = ++previewSeq
   preview.value = { open: true, name: entry.name, url: '', error: '' }
   nextTick(() => previewDlgEl.value?.focus())
   const r = await window.api.sftp.readBinary(props.sessionId, posixJoin(path.value, entry.name))
+  if (seq !== previewSeq) return
   if (r.ok && r.base64) {
-    preview.value.url = `data:image/${fileExt(entry.name)};base64,${r.base64}`
+    preview.value.url = `data:${imageMime(entry.name)};base64,${r.base64}`
     return
   }
   // Dialog is dismissible, so the inline line alone can be missed — toast too.
@@ -783,6 +800,9 @@ onMounted(() => {
   window.addEventListener('resize', onWindowResize)
 })
 onBeforeUnmount(() => {
+  // Drop any in-flight preview read: without this its late result still set
+  // preview state / toast after the drawer is gone.
+  previewSeq++
   if (uploadReloadTimer) clearTimeout(uploadReloadTimer)
   // A continuous sync (esp. with delete-extra-files) must not keep running
   // with the drawer gone — the watch state lives in main and would otherwise
@@ -2029,7 +2049,8 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
 
       <!-- ---- 本机 ---- -->
       <section v-if="localOpen" class="pane local" @click="localActive = true" @dragover.prevent @drop.prevent.stop="onLocalDrop">
-        <div class="pane-bar" @click="localActive = false">
+        <!-- .stop: without it the click bubbles back to the section and flips localActive to true again. -->
+        <div class="pane-bar" @click.stop="localActive = false">
           <!-- Page: the same head as the remote card (tile + name over path). -->
           <template v-if="page">
             <span class="local-tile"><Icon name="monitor" :size="15" /></span>

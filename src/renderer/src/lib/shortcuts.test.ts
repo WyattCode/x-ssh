@@ -119,6 +119,13 @@ describe('macOS chords', () => {
     expect(m.chordMatches(e, 'Mod+Alt+ArrowLeft')).toBe(false)
   })
 
+  it('matches Mod+Shift+\\ via the physical key when Shift composed it to "|"', async () => {
+    const m = await loadFor('linux')
+    expect(m.chordMatches(ev({ ctrlKey: true, shiftKey: true, key: '|', code: 'Backslash' }), 'Mod+Shift+\\')).toBe(true)
+    expect(m.chordMatches(ev({ ctrlKey: true, shiftKey: true, key: '\\', code: 'Backslash' }), 'Mod+Shift+\\')).toBe(true)
+    expect(m.chordMatches(ev({ ctrlKey: true, shiftKey: true, key: '|', code: 'BracketRight' }), 'Mod+Shift+\\')).toBe(false)
+  })
+
   it('cannot express a shifted bracket, which is why arrows are used', async () => {
     const m = await loadFor('darwin')
     // Shift+"]" reports e.key "}", so the literal chord never matches...

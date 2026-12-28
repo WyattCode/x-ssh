@@ -605,19 +605,22 @@ const selectedManagedKey = (): ManagedKey | undefined =>
   managedKeys.value.find((k) => k.path === form.keyPath)
 
 /** True when the chosen managed key is known to be encrypted and we have no
- *  typed passphrase and no previously saved one — Android refuses this at save. */
+ *  typed passphrase and no previously saved one — Android refuses this at save.
+ *  The vault stores a passphrase per host id, so a saved one only covers the
+ *  key it was saved for: picking a different key needs a new passphrase. */
 const keyPassphraseMissing = (): boolean => {
   if (form.auth !== 'key') return false
   if (passphrase.value) return false
-  if (props.host?.hasSavedPassphrase) return false
+  if (props.host?.hasSavedPassphrase && form.keyPath === props.host.keyPath) return false
   return selectedManagedKey()?.passphraseProtected === true
 }
 
 const canSave = (): boolean =>
-  !!form.host && !!form.username && !keyPassphraseMissing()
+  !!form.host && !!form.username && (form.auth !== 'key' || !!form.keyPath) && !keyPassphraseMissing()
 
 const saveBlockReason = (): string => {
   if (!form.host || !form.username) return t('host.saveDisabled')
+  if (form.auth === 'key' && !form.keyPath) return t('host.keyRequired')
   if (keyPassphraseMissing()) return t('host.passphraseRequired')
   return ''
 }

@@ -31,6 +31,14 @@ export function modalCount(): number {
   return document.querySelectorAll(MODAL_ROOTS).length
 }
 
+/**
+ * Every dialog root including the sheet shell (`.modal-layer`), which is left
+ * out of `modalCount` so sheet-time chords can be gated by `SHEET_CHORDS`.
+ * Use this when the question is "is any dialog up" — e.g. whether it is safe
+ * to move focus to the closed-session banner.
+ */
+export const ANY_MODAL_SELECTOR = `${MODAL_ROOTS},.modal-layer`
+
 /** Where focus goes when the element that opened a confirm is gone by the time
  *  it closes (a menu item, a row the confirm itself deleted) or has been
  *  disabled: the topmost dialog root, else the SFTP drawer, which handles its

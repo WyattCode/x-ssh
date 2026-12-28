@@ -174,7 +174,7 @@ export function highlight(code: string, lang: string): string {
     }
     // Block comment.
     if (spec.block) {
-      const block = blockAt(code, i)
+      const block = blockAt(code, i, spec.block)
       if (block) {
         out.push(span('c', escapeHtml(block)))
         i += block.length
@@ -201,7 +201,7 @@ export function highlight(code: string, lang: string): string {
       let j = i
       while (j < n && /[A-Za-z0-9_$@]/.test(code[j])) j++
       const word = code.slice(i, j)
-      const b = spec.builtins?.includes(word) && word.trim().length > 1
+      const b = built.has(word)
       if (kw.has(word)) out.push(span('k', escapeHtml(word)))
       else if (b) out.push(span('b', escapeHtml(word)))
       else out.push(escapeHtml(word))
@@ -223,15 +223,16 @@ export function highlight(code: string, lang: string): string {
   return out.join('')
 }
 
-/** Reads a block comment starting exactly at `i`; returns '' if none. */
-function blockAt(code: string, i: number): string {
-  for (const open of ['/*', '<!--']) {
-    if (code.startsWith(open, i)) {
-      const close = open === '/*' ? '*/' : '-->'
-      const end = code.indexOf(close, i + open.length)
-      const stop = end < 0 ? code.length : end + close.length
-      return code.slice(i, stop)
-    }
+/** Reads a block comment starting exactly at `i`; returns '' if none.
+ *  Only the opener the language declares counts: XML has no `/*` comments,
+ *  and treating one as a comment blanked out the rest of the file. */
+function blockAt(code: string, i: number, specBlock: string): string {
+  const open = specBlock.startsWith('<!--') ? '<!--' : '/*'
+  if (code.startsWith(open, i)) {
+    const close = open === '/*' ? '*/' : '-->'
+    const end = code.indexOf(close, i + open.length)
+    const stop = end < 0 ? code.length : end + close.length
+    return code.slice(i, stop)
   }
   return ''
 }

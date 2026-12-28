@@ -1031,8 +1031,15 @@ export const useSessions = defineStore('sessions', {
       }
       const prev = this.sftpBookmarks
       this.sftpBookmarks = next
-      const r = await window.api.settings.set('sftpBookmarks', next)
-      if (r && r.ok === false) {
+      try {
+        const r = await window.api.settings.set('sftpBookmarks', next)
+        if (r && r.ok === false) {
+          this.sftpBookmarks = prev
+          toast(t('sfp.bookmarkFail'), 'error')
+        }
+      } catch {
+        // A rejected invoke (IPC gone, window tearing down) must roll back too,
+        // or the star flips while nothing was written.
         this.sftpBookmarks = prev
         toast(t('sfp.bookmarkFail'), 'error')
       }
@@ -2664,6 +2671,11 @@ export const useSessions = defineStore('sessions', {
       // Add ~±20% jitter so simultaneous dropped sessions don't reconnect in
       // lockstep (which can hammer the network and stack server-side timeouts).
       const delay = retryDelayMs(attempt, Math.random, floor)
+      // One timer per pane: wake/online revival can schedule while a retry is
+      // in flight, and the in-flight attempt schedules again on failure — the
+      // old timer must be cleared or it is orphaned (cancelReconnect can no
+      // longer reach it) and fires a duplicate connect.
+      if (pane.reconnectTimer) window.clearTimeout(pane.reconnectTimer)
       pane.reconnectTimer = window.setTimeout(async () => {
         const cur = this.findPane(paneId)
         if (!cur) return

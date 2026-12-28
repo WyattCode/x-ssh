@@ -11,7 +11,7 @@ import {
 } from 'vue'
 import { useSessions } from './stores/sessions'
 import { appMod, isMac } from './composables/platform'
-import { modalCount } from './lib/modals'
+import { ANY_MODAL_SELECTOR, modalCount } from './lib/modals'
 import TabBar from './components/TabBar.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import HostEditor from './components/HostEditor.vue'
@@ -142,11 +142,11 @@ watch(bannerShown, (shown) => {
   // the palette overlay. Checking later lets the banner take focus once that
   // overlay is gone, while a genuinely open modal still blocks it.
   nextTick(() => {
-    // Never pull focus out of a modal: the palette, host editor and confirm
-    // dialog all bind Esc/Enter on their own element, so taking focus away
-    // silently disables those keys while the dialog is still up. The host
-    // editor's root is `.layer`, everything else uses `.overlay`.
-    if (document.querySelector('.overlay, .layer, .modal-layer')) return
+    // Never pull focus out of a modal: the palette, host editor and every
+    // other dialog bind Esc/Enter on their own element, so taking focus away
+    // silently disables those keys while the dialog is still up. One selector
+    // list so a new dialog class is not missed here.
+    if (document.querySelector(ANY_MODAL_SELECTOR)) return
     // Nor from someone mid-word in any other field (a rename box, the SFTP
     // filter…). The dead terminal is exactly what we do want to take it from,
     // and focus sits in its hidden textarea — hence the .xterm exception.
@@ -283,7 +283,9 @@ function onGlobalKey(e: KeyboardEvent): void {
   // Number-jump and terminal copy/paste are hard-wired (not rebindable).
   // ⌘ on macOS, Ctrl elsewhere — leaves Ctrl+1..9 free for the shell on macOS.
   const mod = appMod(e)
-  if (mod && !e.shiftKey && e.key >= '1' && e.key <= '9') {
+  // Behind a sheet (settings / forwards) only the sheet chords are allowed;
+  // jumping tabs there would close the sheet the user is looking at.
+  if (mod && !e.shiftKey && !e.altKey && !store.sheet && e.key >= '1' && e.key <= '9') {
     e.preventDefault()
     const n = Number(e.key)
     const tab = n === 9 ? store.tabs[store.tabs.length - 1] : store.tabs[n - 1]
@@ -405,7 +407,9 @@ function accentContrast(hex: string): string {
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   })
   const lum = 0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2]
-  return lum > 0.45 ? '#0b0d11' : '#fff'
+  // Black and white are equally readable at relative luminance 0.179; above
+  // that dark text wins (a mid-grey accent got white text at 3.9:1 before).
+  return lum > 0.179 ? '#0b0d11' : '#fff'
 }
 // Apply the custom accent (or reset to the theme default) whenever it changes.
 watch(
@@ -592,35 +596,28 @@ onBeforeUnmount(() => {
           </div>
           </div>
 
-          <!-- Files: docked beside the terminal, or expanded to fill the stage. -->
-          <div v-if="store.sftpOpen && store.sftpFull && store.activePane?.status === 'connected'" class="files-full">
+          <!-- Files: docked beside the terminal, or expanded to fill the stage.
+               One instance either way: two v-if branches unmounted/remounted
+               the drawer on expand/dock, and its onBeforeUnmount stopped the
+               continuous sync the user had just started. -->
+          <div
+            v-if="store.sftpOpen && store.activePane?.status === 'connected'"
+            :class="store.sftpFull ? 'files-full' : 'files-dock'"
+          >
             <SftpDrawer
-              page
+              :page="store.sftpFull"
               :session-id="store.activePane?.sshSessionId"
-              :open="true"
+              :open="store.sftpOpen"
               :terminal-cwd="activeCwd"
               :reload-key="sftpReloadKey"
               @close="store.toggleSftp(false)"
-              @toggle-full="store.setSftpFull(false)"
+              @toggle-full="store.setSftpFull(!store.sftpFull)"
               @edit-file="onEditFile"
               @edit-external="onEditExternal"
               @open-with="onOpenWith"
               @cd-terminal="onCdTerminal"
             />
           </div>
-          <SftpDrawer
-            v-else-if="store.sftpOpen && store.activePane?.status === 'connected'"
-            :session-id="store.activePane?.sshSessionId"
-            :open="store.sftpOpen"
-            :terminal-cwd="activeCwd"
-            :reload-key="sftpReloadKey"
-            @close="store.toggleSftp(false)"
-            @toggle-full="store.setSftpFull(true)"
-            @edit-file="onEditFile"
-            @edit-external="onEditExternal"
-            @open-with="onOpenWith"
-            @cd-terminal="onCdTerminal"
-          />
         </main>
         <CompareBar />
         <StatusBar />
@@ -683,6 +680,11 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   background: var(--console);
+}
+/* Docked: display: contents makes the drawer a direct flex item of the stage
+   again, exactly as it was when it was the v-if branch itself. */
+.files-dock {
+  display: contents;
 }
 /* The file view expanded over the stage (the terminals stay mounted underneath). */
 .files-full {

@@ -1066,10 +1066,11 @@ async function importAllData(): Promise<void> {
     backupBusy.value = false
   }
 }
-function toggleAutoBackup(): void {
+async function toggleAutoBackup(): Promise<void> {
   store.autoBackup = !store.autoBackup
-  void store.saveSetting('autoBackup', store.autoBackup)
-  void store.rescheduleBackup()
+  // Main reads the setting when rescheduling, so the write must land first.
+  await store.saveSetting('autoBackup', store.autoBackup)
+  await store.rescheduleBackup()
 }
 async function pickBackupDir(): Promise<void> {
   // Main owns this setting: it shows the dialog and stores the path itself.
@@ -1084,7 +1085,7 @@ async function pickBackupDir(): Promise<void> {
     toast(t('set.sec.backupWriteFail'), 'error')
   }
 }
-function onBackupHours(e: Event): void {
+async function onBackupHours(e: Event): Promise<void> {
   // Clearing must not snap back to 24h; values beyond the box's max were
   // persisted verbatim before (5000h ran the backup… never).
   const raw = (e.target as HTMLInputElement).value
@@ -1092,8 +1093,8 @@ function onBackupHours(e: Event): void {
   const n = Math.round(Number(raw))
   if (!Number.isFinite(n) || n <= 0) return
   store.autoBackupEveryHours = Math.min(720, Math.max(1, n))
-  void store.saveSetting('autoBackupEveryHours', store.autoBackupEveryHours)
-  void store.rescheduleBackup()
+  await store.saveSetting('autoBackupEveryHours', store.autoBackupEveryHours)
+  await store.rescheduleBackup()
 }
 async function backupNow(): Promise<void> {
   if (backupBusy.value) return

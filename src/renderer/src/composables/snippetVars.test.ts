@@ -31,6 +31,20 @@ describe('fillSnippetText', () => {
   it('leaves unknown braces alone', () => {
     expect(fillSnippetText('echo {a} {b}', [{ name: 'a', value: '1' }])).toBe('echo 1 {b}')
   })
+
+  it('inserts values literally and never re-expands them', () => {
+    // $$ / $& / $1 are replacement patterns to String.replace, not text.
+    expect(fillSnippetText('echo {pid} {tok}', [{ name: 'pid', value: '$$' }, { name: 'tok', value: '$&' }])).toBe(
+      'echo $$ $&'
+    )
+    // A value that looks like another placeholder must survive the second pass.
+    expect(
+      fillSnippetText('echo {a} {b}', [
+        { name: 'a', value: '{b}' },
+        { name: 'b', value: 'X' }
+      ])
+    ).toBe('echo {b} X')
+  })
 })
 
 describe('useSnippetVars', () => {

@@ -37,19 +37,15 @@ export function snippetVars(snippet: Snippet): string[] {
   return names
 }
 
-/** Escapes a name for use inside a RegExp (placeholders are `\w+`, but the
- *  helper is exported and may be handed anything). */
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** Substitutes every `{name}` occurrence in `template` with its value. */
+/** Substitutes every `{name}` occurrence in `template` with its value.
+ *
+ *  One pass with a replacer function: a value containing `$$`, `$&` or `$1`
+ *  is inserted literally (String.replace would read those as replacement
+ *  patterns), and a value that itself looks like `{other}` is not re-expanded
+ *  by a later variable. */
 export function fillSnippetText(template: string, vars: { name: string; value: string }[]): string {
-  let text = template
-  for (const v of vars) {
-    text = text.replace(new RegExp(`\\{${escapeRe(v.name)}\\}`, 'g'), v.value)
-  }
-  return text
+  const byName = new Map(vars.map((v) => [v.name, v.value]))
+  return template.replace(/\{(\w+)\}/g, (m, name: string) => byName.get(name) ?? m)
 }
 
 export function useSnippetVars(): {

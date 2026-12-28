@@ -67,6 +67,9 @@ describe('contrast math', () => {
     expect(nudgeToContrast('#6ea8fe', '#0e0f12')).toBe('#6ea8fe')
     expect(nudgeToContrast('#6a6f77', '#f7f8fa')).toBe('#6a6f77')
     expect(nudgeToContrast('#2c68df', '#f7f8fa')).toBe('#2c68df')
+    // Mid-grey background: white text cannot reach AA (≈3.9:1), black can.
+    const mid = nudgeToContrast('#777777', '#808080', AA_NORMAL)
+    expect(meetsAA(mid, '#808080', AA_NORMAL)).toBe(true)
   })
 
   it('exposes the floor and a display string', () => {
