@@ -14,6 +14,7 @@
 - `cargo test --workspace` 全绿(xssh-core 72 通过;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净 —— 本轮 Rust 未改,复核确认。
 - Kotlin 改动本机未编译(无 Android SDK / gradle;CI 也不构建 Android UI,见 `ci.yml:44`):逐行复核 + 审查代理确认 API 用法(`weight(1f, fill = false)` 在 ColumnScope 内、`return@FormAction`、outbox 的 `Channel.trySend` 线程安全、`saving` 在 `HostSheet` 作用域内)。
 - 真机回归未做(480dp 卡片、保存中删除、背压 + 终端应答)。
+- `main` CI `52343973172`(`66af38d`)成功:rust-core / test-build / release 成功,release-mac 按设计 skipped。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ---
@@ -29,6 +30,7 @@
 ## 验证
 
 - `cargo test --workspace` 全绿(xssh-core 72 通过;live_ssh 7 项按设计 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净 —— 与 CI `rust-core` job 同一命令。
+- `main` CI `52333431321`(`900d3a0`)成功:rust-core / test-build / release 成功,release-mac 按设计 skipped。
 - 两把锁的状态不相交是逐字段核对的:`runtime` / `tx`(通道写半)只有 write / resize / eof / close 碰;`rx`(队列 + `gone`)只有 `poll_msg` 碰;`block_on` 里的 future 不碰任何一把锁,跨 `block_on` 持 std `Mutex` 不会互卡。
 - 真机回归未做(本机无 Android SDK);"喷满 256 条的同时来一次需要会话推进的写"这条触发路径只能在真机 / 真实服务器上构造,与 M3.260 的背压修复一样留给下次真机验证。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
