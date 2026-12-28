@@ -54,7 +54,7 @@
 - 复跑:`vue-tsc` 通过;vitest 129 文件 1150 通过 | 2 skip;`electron-vite build` 通过。
 - iOS 复核(只读代理审 Swift diff):`setDrawer` 的 dip 收尾正确;挑出 1 条本轮引入的回归并已修 —— 弹层打开时 `presentedViewController` 守卫直接放弃拿焦点,弹层关掉后视图不会再收到 `updateUIView`,键盘 / 实体键盘快捷键回不来。现在 `CaptureField.takeFocusIfWanted()` 在弹层(含收场动画)期间每 0.4 秒重试、收掉即聚焦,`updateUIView` 与 `resignFirstResponder` 重取闭包都走它;顺带补上 `syncSidebarWidth` 任务体开头的 `Task.isCancelled` 检查(任务开跑前被取消仍会 `dip = true`)。复核代理确认 follow-up 无残留缺陷。
 - 主进程小模块复核(只读代理审 diff):`parseKeygenInfo` / `.pub` 优先 / `delete` 回滚与代理口令 / `forget` 回滚 / `importAll` 校验 / `Host *` 判定均确认;挑出 2 条并已修:(1) 首次加载 Promise 被拒后会永久缓存(`load()` 在 mkdir 等失败后所有调用都返回同一拒绝)—— 改为失败时清空以便重试;(2) `Include` 拆分器不认引号拼接(`"a b"c`)与行内 `#` 注释 —— 改为按 OpenSSH 规则逐字符扫描(引号任意位置切换、`\"` / `\\` 转义、未加引号的 `#` 截断),加测试。
-- `main` CI `52399112586`(`57a259c`)成功;后续小修(加载失败重试 + Include 扫描器)见下一次提交。
+- `main` CI `52399112586`(`57a259c`)、`52401687291`(`557466f`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
