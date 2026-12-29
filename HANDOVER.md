@@ -1,15 +1,15 @@
-# 会话记录:M3.266(2026-12-29,全面审查项目:桌面终端 / IME 深审 + Rust 核心二轮审查 + 修复 14 条)
+# 会话记录:M3.266(2026-12-29,全面审查项目:桌面终端 / IME 深审 + Rust 核心二轮审查 + 修复 13 条)
 
 ## 审查方式
 
-- 2 个只读审查代理:一个深审桌面终端面(`TerminalView.vue`、`imeBridge.ts`、`imeSync.ts`、`webglAtlasPatch.ts`、`terminalBuffer.ts`、`terminalLinks.ts`、`osc52.ts`),一个二轮审 Rust 核心(`terminal.rs`、`ssh.rs`、`sftp.rs`、`forward.rs`、`xssh-ffi/lib.rs`)。共确认 16 条(终端 7 + Rust 9;P2 5 / P3 11),14 条修复,2 条(Rust FFI 两处结构性限制)记录为已知问题 / 契约说明;另派只读复核代理审本轮 diff。
+- 2 个只读审查代理:一个深审桌面终端面(`TerminalView.vue`、`imeBridge.ts`、`imeSync.ts`、`webglAtlasPatch.ts`、`terminalBuffer.ts`、`terminalLinks.ts`、`osc52.ts`),一个二轮审 Rust 核心(`terminal.rs`、`ssh.rs`、`sftp.rs`、`forward.rs`、`xssh-ffi/lib.rs`)。共确认 16 条(终端 7 + Rust 9;P2 5 / P3 11),13 条修复,1 条(CRLF 归一化)经复核撤回,2 条(Rust FFI 两处结构性限制)记录为已知问题 / 契约说明;另派只读复核代理审本轮 diff。
 
 ## 改动
 
 ### 桌面终端(`TerminalView.vue`、`lib/terminalModes.ts`、`lib/imeBridge.ts`、`main/ssh.ts`、`preload`)
 - **重挂载回放丢失终端模式**(P2):分屏 / 合屏会拆掉重建 `TerminalView`,新实例拿到的是 256 KiB 截断后的历史回放 —— 头部被裁掉后,`\x1b[?1049h`(备用屏)、`\x1b[?2004h`(bracketed paste)、`\x1b[?1h` 等模式序列不在回放里,tmux / vim 输入在分屏后失效。现在卸载前用 xterm 的 `term.modes` / 缓冲区类型生成模式前导(`lib/terminalModes.ts`,按会话存、取一次即删),经 `ssh.attach(sessionId, preamble)` 由主进程拼在回放前;`sendData` 的历史裁剪改在换行边界切(不再从行中 / 转义序列中 / 代理对中间开始回放)。鼠标上报编码(1006)不在 xterm `IModes` 里,未含。
 - **`scanCwd` 丢掉末尾不完整 OSC 7**(P3):同一块里既有完整 OSC 7 又有下一个的半个前缀时,原来 `oscTail = ''` 把后者丢了;改为保留最后一个完整序列之后的部分。
-- **bracketed paste 里的 CRLF**(P3,`imeBridge.ts` `bracketMultiline`):Windows IME 多行提交带 `\r\n`,原来原样塞进 bracketed paste;改为 `\r\n` → `\n`(仅括号粘贴路径,非括号路径的 1:1 长度规则不变);加测试。
+- **bracketed paste 里的 CRLF**(P3,`imeBridge.ts` `bracketMultiline`):Windows IME 多行提交带 `\r\n` 原样进 bracketed paste —— 复核指出归一化会让镜像(按 textarea 的 UTF-16 单元 1:1 追踪)与线上字节差一个单元,后续改字会多删一个字符;该条本身依赖 shell 行为(推测),按复核意见**撤回**,保持 1:1。
 - **搜索框在 IME 组字中就跑搜索**(P3):`@input` 直接 `runSearch`,拼音组字每步都全屏扫描并滚动视口;加 `compositionstart` / `compositionend` 守卫,提交后再搜。
 - **搜索重开残留旧查询 / 0/0**(P3):`openSearch` 重开后不重跑查询;现在有查询时重跑一次。
 - **`openLink` 未处理拒绝**(P3):`openExternal` 被拒时无提示 + 未处理拒绝;补 `.catch` 弹同一 toast。
@@ -28,9 +28,17 @@
 
 ## 验证
 
-- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **130 文件 1164 通过 | 2 skip**(新增 5 项:`terminalModes` 4 项、`bracketMultiline` CRLF 1 项);`electron-vite build` 通过。
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **130 文件 1163 通过 | 2 skip**(新增 4 项:`terminalModes`);`electron-vite build` 通过。
 - Rust:`cargo test --workspace` 77 通过(live_ssh 7 ignored;新增断言在既有测试内);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+## 复核结果(只读复核代理审本轮 diff)
+
+- 终端 / Rust 改动逐项核对:`sendData` 换行裁剪、`scanCwd` 尾保留、`openLink` / `observeCanvases`、Rust `parent` / `read_link` / 租约 / 改名超时 / `marker_is_ours`、`terminal.rs` 两处、`ssh.rs` 通道恢复均无回归。挑出 2 条并已处理:
+  1. **备用屏前导把普通屏冲掉**:回放本身还含 `\x1b[?1049h` 时再在前面加一次,普通屏输出会画进备用屏并被回放自己的 `?1049h` 清掉,退出全屏后普通屏空白;现在回放里已含 alt 进入(`?1049h` / `?1047h` / `?47h`)时不再前置 `?1049h`。
+  2. **bracketed paste 的 CRLF→LF 让 IME 镜像错位**:镜像按 textarea 的 UTF-16 单元 1:1 追踪,线上少一个单元会让后续改字多删一个字符;该条本身是推测(shell 相关),已撤回,保持原样。
+  - 另按复核推测清理:关搜索时重置 `searchComposing`。
+- 复跑:`tsc` / `vue-tsc` 通过;vitest 130 文件 1163 通过 | 2 skip;`cargo test --workspace` 77 通过、clippy 干净。
 
 ---
 

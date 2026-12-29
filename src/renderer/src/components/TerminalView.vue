@@ -497,6 +497,7 @@ function onSearchCompositionEnd(): void {
 function closeSearch(): void {
   searchBar.open = false
   searchBar.invalid = false
+  searchComposing.value = false
   search?.clearDecorations?.()
   searchHits.index = 0
   searchHits.count = 0

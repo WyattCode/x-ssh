@@ -288,7 +288,14 @@ export class SshManager {
       // output may no longer contain the sequences that set those modes).
       const h = session.history
       const text = h ? h.chunks.slice(h.head).join('') : ''
-      const data = preamble + text
+      // Re-assert the alternate screen only when the replay itself no longer
+      // contains the switch into it. Prepending ?1049h while the replay still
+      // has its own would draw the normal-screen output into the alt buffer and
+      // then erase it (the replay's ?1049h clears) — the normal screen would be
+      // gone when the app exits.
+      const hasAltEnter = /\x1b\[\?(?:1049|1047|47)h/.test(text)
+      const pre = hasAltEnter ? preamble.replace('\x1b[?1049h', '') : preamble
+      const data = pre + text
       if (data && !this.sender.isDestroyed()) this.sender.send(IPC.sshData, { sessionId, data })
       return
     }

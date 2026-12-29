@@ -80,11 +80,11 @@ export function bracketMultiline(out: string, bracketed: boolean): string {
   if (!bracketed) return out.replace(/\r?\n/g, (m) => ' '.repeat(m.length))
   const m = /^(\x7f*)([\s\S]*)$/.exec(out)
   if (!m || !/[^\x00-\x1f\x7f]/.test(m[2])) return out
-  // CRLF inside the paste becomes LF: a literal CR is inserted as a carriage
-  // return by line-oriented readers instead of a clean newline. (The 1:1
-  // length rule only matters for the non-bracketed path above, which is what
-  // the mirror erases by counting.)
-  return m[1] + BRACKETED_PASTE_START + m[2].replace(/\r\n/g, '\n') + BRACKETED_PASTE_END
+  // CRLF stays as-is inside the paste: the mirror tracks the textarea's UTF-16
+  // units 1:1 (a shorter wire string would make every later correction erase
+  // one character too many per newline), and whether a shell's bracketed-paste
+  // handler minds a CR is shell-dependent.
+  return m[1] + BRACKETED_PASTE_START + m[2] + BRACKETED_PASTE_END
 }
 
 export interface ImeBridge {
