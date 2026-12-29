@@ -34,7 +34,9 @@ export function snapPercent(pct: number): number {
  *  as 1.5 = 131 %). Returns the level to apply. */
 export function snapLevel(level: number): number {
   if (typeof level !== 'number' || !Number.isFinite(level)) return percentToLevel(ZOOM_DEFAULT_PCT)
-  return percentToLevel(snapPercent(levelToPercent(level)))
+  // Snap from the unrounded factor: rounding to a whole percent first turned
+  // 124.6 % into 125 → 130 instead of the nearer 120.
+  return percentToLevel(snapPercent(levelToFactor(level) * 100))
 }
 
 /** One step up (+1) or down (-1) from the current percentage. */

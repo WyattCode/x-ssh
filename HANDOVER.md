@@ -1,3 +1,34 @@
+# 会话记录:M3.269(2026-12-30,全面审查项目:桌面 preload / shared 模块审查 + M3.268 diff 复核 + 修复 10 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) `src/preload/index.ts` 与 `src/shared/*` 未深审模块(`backup` / `compare` / `dim` / `fsUtils` / `hostOs` / `hostTiming` / `ipc` / `launchTarget` / `publicKey` / `settingsKeys` / `sshConfigExport` / `uploadPlan` / `zoom` / `types`);2) 复核 M3.268 提交(`753a8fd..1ee031e`)的 diff。共确认 9 条(共享模块 8 + 复核 1),另复核提到 1 条既有问题(导入覆盖不可读保险库前不留副本),一并修复。
+
+## 改动
+
+### 共享模块(`src/shared`)/ preload
+- **导出 ssh config 时反斜杠不转义,整份配置可能被 ssh 拒绝**(P1/P2,`sshConfigExport.ts` `quoteConfigValue`):OpenSSH 在双引号内把 `\` 当转义 —— `User "a\"` 报 `invalid quotes` 整份配置作废,`"\\server\share"` 被解析成 `\server\share`(单反斜杠被吃掉)。实测 `ssh -G -F` 复现;现在先 `\\` 再 `\"`;更新测试期望。
+- **主机别名里的引号 / 反斜杠直接写进 `Host` 行**(P1/P2,`sshConfigExport.ts` `aliasBase`):`Host web'` / `Host web"` 报 `invalid quotes` 整份配置作废,`Host "web"` 被 ssh 归一成 `web` 与真 `web` 撞名。`aliasBase` 把 `"'\\` 也换成 `-`;加测试。
+- **`.tar` 用 `tar xzf` 解压失败**(P2,`fsUtils.ts` `buildExtractCommand`):上传解压对话框允许选 `.tar`,原来一律 `tar xzf`(报 not in gzip format);现在只有 `.tar.gz` / `.tgz` / `.gz` 用 `xzf`,其余 `xf`;加测试。
+- **发布公钥时 `authorized_keys` 末尾没换行会把两把钥匙粘成一行**(P2,`publicKey.ts` `publishKeyCommand`):追加前先检查文件非空且最后一个字节不是换行,是则补 `\n`。
+- **`x-ssh://` URL 的用户名没解码**(P2,`launchTarget.ts` `targetFromUrl`):WHATWG URL 的 `username` 仍是百分号编码(`john%20doe`),连接会用编码后的字面用户名;改 `decodeURIComponent`(非法转义抛错被 catch → null);加测试。
+- **`snapLevel` 双重取整把 124.6% 吸到 130%**(P3,`zoom.ts`):先 `levelToPercent` 取整到 125 再 `snapPercent` → 130;改为直接从 `levelToFactor(level) * 100` 取整;加测试。
+- **`validatePublicKey` 接受非 4 倍数的 base64**(P3,`publicKey.ts`):`ssh-ed25519 A` 能通过;补 `length % 4 === 0`;加测试。
+- **preload 仍暴露已作废的 `connLog.push`**(P3,`preload/index.ts` / `shared/ipc.ts` / `main/index.ts`):主进程 B12 起一律拒绝渲染层写审计日志(`{ok:false}`),渲染层也不调用;删掉 preload 方法、IPC 通道 / handler 与 `connLogIpc.ts`(+ 它的测试)。
+- **`importJson` 覆盖不可读保险库前不留副本**(复核提到,`store.ts`):和 `resetSecrets` 一致,`secretsLoadFailed` 时先拷一份 `secrets.bin.unreadable-<时间>` 再覆盖;加测试。
+
+### Android(复核 M3.268 引入的回归)
+- **Duo 内屏抽屉点分组标题折叠不了**(`HomeScreen.kt` / `Duo.kt`):`HostListPane` 的 `collapsed` 提到上层后,第三个调用点(Duo)没传,落到默认空实现。`Duo.kt` 自己持有 `collapsed` 并传入;`HostListPane` 的 `collapsed` / `onCollapsedChange` 去掉默认值,漏传会编译报错。
+
+## 验证
+
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1174 通过 | 2 skip**(新增 6 项、删 connLogIpc 1 项);`lint:i18n` / `lint:i18n-main` / `check:contrast` / `check-esm-imports` 通过;`electron-vite build` 通过。
+- `ssh -G -F` 实测确认引号 / 反斜杠行为。
+- Android 无法本机编译:逐行核对 + diff 复核代理确认其余 M3.268 改动无缺陷。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.268(2026-12-30,全面审查项目:桌面主进程剩余模块 + Android Compose UI 层审查 + 修复 17 条)
 
 ## 审查方式
@@ -32,6 +63,7 @@
 - 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **1169 通过 | 2 skip**(新增 6 项);`lint:i18n` / `lint:i18n-main` / `lint:i18n-mobile` / `check:contrast` / `check-esm-imports` 通过;`electron-vite build` 通过。
 - Android 本机无法编译(无 Android SDK / gradle):逐行核对 + 只读审查代理静态审。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52574836084`(`1ee031e`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

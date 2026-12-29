@@ -51,7 +51,25 @@ describe('buildSshConfig', () => {
       host({ username: 'John Smith', keyPath: 'C:\\Users\\John Smith\\.ssh\\id_rsa', auth: 'key' })
     ])
     expect(cfg).toContain('User "John Smith"')
-    expect(cfg).toContain('IdentityFile "C:\\Users\\John Smith\\.ssh\\id_rsa"')
+    // Inside double quotes OpenSSH treats `\\` as an escape: a single backslash
+    // would be eaten (`C:\Users` → `C:Users`) and a trailing one would swallow
+    // the closing quote. Backslashes must be doubled.
+    expect(cfg).toContain('IdentityFile "C:\\\\Users\\\\John Smith\\\\.ssh\\\\id_rsa"')
+  })
+
+  it('quotes values ending in a backslash without breaking the config', () => {
+    expect(quoteConfigValue('C:\\Users\\John Smith\\')).toBe('"C:\\\\Users\\\\John Smith\\\\"')
+  })
+
+  it('strips quotes and backslashes from aliases so Host lines stay parseable', () => {
+    const cfg = buildSshConfig([
+      host({ id: 'a', label: "Bob's server" }),
+      host({ id: 'b', label: 'web"' }),
+      host({ id: 'c', label: 'web' })
+    ])
+    for (const l of hostLines(cfg)) expect(l).not.toMatch(/["'\\]/)
+    // 3 distinct aliases, none normalized to the same token by ssh.
+    expect(new Set(hostLines(cfg)).size).toBe(3)
   })
 
   it('omits an empty User instead of emitting a syntax error', () => {

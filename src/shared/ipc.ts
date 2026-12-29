@@ -131,7 +131,6 @@ export const IPC = {
   // Connection audit log (invoke/handle)
   connLogList: 'connLog:list',
   connLogClear: 'connLog:clear',
-  connLogPush: 'connLog:push', // renderer -> main : record a transfer/forward event
   sftpDiffDirs: 'sftp:diffDirs', // compare a local & remote directory tree
   keysRevoke: 'keys:revoke', // remove a managed key's pub line from hosts
 

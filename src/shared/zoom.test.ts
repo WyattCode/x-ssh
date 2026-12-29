@@ -36,6 +36,10 @@ describe('zoom ladder', () => {
     expect(levelToPercent(snapLevel(-0.5))).toBe(90)
     expect(levelToPercent(snapLevel(0))).toBe(100)
   })
+  it('snaps from the unrounded percentage (124.6 % → 120, not 130)', () => {
+    expect(levelToPercent(snapLevel(percentToLevel(124.6)))).toBe(120)
+    expect(levelToPercent(snapLevel(percentToLevel(114.6)))).toBe(110)
+  })
   it('clamps and survives garbage', () => {
     expect(snapPercent(9999)).toBe(ZOOM_MAX_PCT)
     expect(snapPercent(-5)).toBe(ZOOM_MIN_PCT)

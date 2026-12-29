@@ -39,3 +39,6 @@ service-account*.json
 # ime-e2e (real-Chromium IME test)
 scripts/ime-e2e/.out
 release-trace
+
+# TypeScript incremental build cache
+*.tsbuildinfo

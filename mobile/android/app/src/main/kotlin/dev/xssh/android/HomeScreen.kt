@@ -545,9 +545,9 @@ internal fun HostListPane(
     hostStatus: Map<String, DuoStatus> = emptyMap(),
     /** 取某台主机会话的建立时间(毫秒);没有就回退到 [sessions]。内屏抽屉不传 sessions,用它给行显示「运行中 · 时长」。 */
     startedAtOf: ((String) -> Long?)? = null,
-    /** 折叠的分组(由上层持有,见 HomeScreen 的 collapsed)。 */
-    collapsed: Set<String> = emptySet(),
-    onCollapsedChange: (Set<String>) -> Unit = {},
+    /** 折叠的分组(由上层持有:两栏 ↑↓ 键要按屏幕上真正显示的顺序走;三个调用方都要传)。 */
+    collapsed: Set<String>,
+    onCollapsedChange: (Set<String>) -> Unit,
 ) {
     val p = LocalXssh.current
     val scope = rememberCoroutineScope()

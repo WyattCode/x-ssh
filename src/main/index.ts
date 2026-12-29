@@ -1,5 +1,4 @@
 import { publishKeyCommand } from '../shared/publicKey'
-import { rendererConnLogPush } from './connLogIpc'
 import { renameNoReplace } from './localRename'
 import { LocalAccess } from './localAccess'
 import { app, shell, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, screen, Menu, Notification, Tray, globalShortcut, powerMonitor, clipboard, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
@@ -3139,7 +3138,6 @@ function registerIpc(): void {
     return { ok: true as const, dark: nativeTheme.shouldUseDarkColors }
   })
   handle(IPC.connLogList, async () => (await settings.get<ConnLogEntry[]>('connectionLog')) ?? [])
-  handle(IPC.connLogPush, (_e, entry: ConnLogEntry) => rendererConnLogPush(entry, pushConnLog))
   handle(IPC.connLogClear, async () => {
     try {
       await settings.set('connectionLog', [])

@@ -12,6 +12,10 @@ describe('targetFromUrl', () => {
   it('parses user + host + port', () => {
     expect(targetFromUrl('x-ssh://root@example.com:2222')).toBe('root@example.com:2222')
   })
+  it('decodes a percent-encoded username', () => {
+    expect(targetFromUrl('x-ssh://john%20doe@example.com')).toBe('john doe@example.com')
+    expect(targetFromUrl('x-ssh://user%40domain@example.com:22')).toBe('user@domain@example.com:22')
+  })
   it('rejects non-x-ssh schemes', () => {
     expect(targetFromUrl('https://example.com')).toBeNull()
   })

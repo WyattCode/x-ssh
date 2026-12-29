@@ -158,6 +158,10 @@ describe('buildExtractCommand', () => {
     expect(buildExtractCommand('/home/u', 'a.tgz')).toBe("cd '/home/u' && tar xzf './a.tgz'")
   })
 
+  it('extracts a plain .tar without the gzip flag', () => {
+    expect(buildExtractCommand('/home/u', 'a.tar')).toBe("cd '/home/u' && tar xf './a.tar'")
+  })
+
   it('prefixes the archive with ./ so a leading - is a file name', () => {
     expect(buildExtractCommand('/home/u', '-x.tar.gz')).toBe("cd '/home/u' && tar xzf './-x.tar.gz'")
     expect(buildExtractCommand('/home/u', '-d.zip')).toBe("cd '/home/u' && unzip -o './-d.zip'")

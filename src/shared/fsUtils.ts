@@ -74,7 +74,9 @@ export function buildExtractCommand(remoteDir: string, archiveFileName: string):
   // sees it.
   const file = shellQuoteName(`./${archiveFileName}`)
   if (lower.endsWith('.zip')) return `cd ${shellQuoteName(remoteDir)} && unzip -o ${file}`
-  return `cd ${shellQuoteName(remoteDir)} && tar xzf ${file}`
+  // A plain `.tar` is not gzip-compressed: `tar xzf` fails with "not in gzip format".
+  const compressed = /\.(?:tar\.gz|tgz|gz)$/.test(lower)
+  return `cd ${shellQuoteName(remoteDir)} && tar ${compressed ? 'xzf' : 'xf'} ${file}`
 }
 
 /** Removes terminal C0/C1 control characters from pasted text so a pasted blob

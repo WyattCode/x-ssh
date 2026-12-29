@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Host } from '../shared/types'
@@ -183,6 +183,30 @@ describe('HostStore: failed writes must roll back in-memory state', () => {
     expect(onDisk.map((h) => h.id)).toEqual(['z'])
     // 保险库写失败:密码不能假装存进去了。
     expect(await store.getPassword('z')).toBeUndefined()
+  })
+
+  it('importJson(): overwriting an unreadable vault keeps a recoverable copy', async () => {
+    const seed = new HostStore()
+    await seed.save(host('a', 'alpha'), 'keep-me')
+    const originalVault = await readFile(vaultFile())
+
+    decryptFails = true
+    const store = new HostStore()
+    expect(await store.secretsStatus()).toBe('bad')
+    decryptFails = false
+
+    await store.importJson(
+      JSON.stringify({
+        app: 'x-ssh',
+        version: 1,
+        hosts: [{ ...host('z', 'zeta'), password: 'new-secret' }]
+      })
+    )
+    const files = await readdir(dir)
+    const bak = files.find((f) => f.startsWith('secrets.bin.unreadable-'))
+    expect(bak).toBeTruthy()
+    expect((await readFile(join(dir, bak!))).equals(originalVault)).toBe(true)
+    expect(await store.getPassword('z')).toBe('new-secret')
   })
 
   it('setOs(): a vault failure after hosts.json landed keeps the OS in memory', async () => {

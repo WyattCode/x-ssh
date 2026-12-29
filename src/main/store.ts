@@ -552,6 +552,15 @@ export class HostStore {
     const secretsUnreadableBefore = this.secretsLoadFailed
     this.hosts = imported
     this.secrets = newSecrets
+    // An unreadable vault is about to be replaced by the imported set: keep a
+    // copy first (same as resetSecrets) — it may still be decryptable on the
+    // machine it came from.
+    if (secretsUnreadableBefore) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+      await copyFile(this.secretsFile, `${this.secretsFile}.unreadable-${stamp}`).catch(
+        () => undefined
+      )
+    }
     this.secretsLoadFailed = false
     try {
       await this.persist()

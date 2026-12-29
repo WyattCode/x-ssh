@@ -18,7 +18,9 @@ export function targetFromUrl(url: string): string | null {
     const u = new URL(url)
     if (u.protocol !== `${PROTOCOL}:`) return null
     // Rebuild the familiar `user@host:port` form from the URL's parts.
-    const username = u.username ? `${u.username}@` : ''
+    // WHATWG URL keeps the username percent-encoded; decode it (a malformed
+    // escape throws and is caught below, returning null).
+    const username = u.username ? `${decodeURIComponent(u.username)}@` : ''
     return `${username}${u.hostname}${u.port ? `:${u.port}` : ''}`
   } catch {
     return null

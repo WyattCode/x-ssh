@@ -15,5 +15,8 @@ it('F7 accepts tabs/multiple spaces, certificates and ssh-dss while rejecting ba
   expect(validatePublicKey(`ssh-dss ${blob}`)).toContain('ssh-dss')
   expect(() => validatePublicKey(`not-a-key ${blob}`)).toThrow('invalid-key')
   expect(() => validatePublicKey('ssh-ed25519')).toThrow('invalid-key')
+  // Not a multiple of 4: never valid base64.
+  expect(() => validatePublicKey('ssh-ed25519 A')).toThrow('invalid-key')
+  expect(() => validatePublicKey('ssh-ed25519 AAAAA')).toThrow('invalid-key')
   expect(validatePublicKey(`ssh-ed25519\t${blob}   comment`)).toBe(`ssh-ed25519 ${blob} comment`)
 })

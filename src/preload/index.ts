@@ -108,9 +108,7 @@ const api = {
   connLog: {
     list: (): Promise<{ at: number; event: string; host: string; port: number; username: string; detail?: string; bytes?: number }[]> =>
       ipcRenderer.invoke(IPC.connLogList),
-    clear: (): Promise<{ ok: boolean }> => ipcRenderer.invoke(IPC.connLogClear),
-    push: (entry: { at: number; event: string; host: string; port: number; username: string; detail?: string; bytes?: number }): Promise<{ ok: boolean }> =>
-      ipcRenderer.invoke(IPC.connLogPush, entry)
+    clear: (): Promise<{ ok: boolean }> => ipcRenderer.invoke(IPC.connLogClear)
   },
   lock: {
     status: (): Promise<{ enabled: boolean; locked: boolean }> =>

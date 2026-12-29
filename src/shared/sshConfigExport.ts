@@ -26,6 +26,10 @@ function aliasBase(h: Host): string {
     // A newline would start a new directive; a tab would split the pattern.
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[*?!]/g, '-')
+    // Quotes and backslashes are OpenSSH's quoting characters: `Host web"` or
+    // `Host web'` aborts the whole config ("invalid quotes"), and `Host "web"`
+    // silently normalizes to `web` (colliding with a real `web`).
+    .replace(/["'\\]/g, '-')
     // OpenSSH Host patterns are space-separated, so spaces cannot survive.
     .replace(/\s+/g, '-')
     .replace(/^-+|-+$/g, '')
@@ -50,16 +54,18 @@ function uniqueAlias(base: string, used: Set<string>): string {
 /**
  * Quotes a config value when it would otherwise be split.
  *
- * OpenSSH accepts `"..."` around a value with spaces. Backslashes are left
- * alone on purpose: inside double quotes ssh only treats `\"` and `\\` as
- * escapes, so a Windows path keeps its single separators.
+ * OpenSSH accepts `"..."` around a value with spaces, and inside double quotes
+ * it treats `\\` and `\"` as escapes: a trailing backslash (`User "a\"`) makes
+ * the closing quote disappear ("invalid quotes", the whole file is rejected)
+ * and a single `\` before a letter is dropped (`"\\server\share"` parses as
+ * `\server\share`). So backslashes must be doubled before quotes are escaped.
  */
 export function quoteConfigValue(value: string): string {
   // A newline or CR would terminate the directive and start a new one.
   const clean = value.replace(/[\r\n]+/g, ' ').trim()
   if (!clean) return ''
   if (!UNQUOTED_UNSAFE.test(clean)) return clean
-  return `"${clean.replace(/"/g, '\\"')}"`
+  return `"${clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
 /** A line `\tKey value`, or nothing when the value is empty. */

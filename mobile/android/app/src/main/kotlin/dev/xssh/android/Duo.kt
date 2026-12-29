@@ -143,6 +143,9 @@ fun DuoApp(
     var deleting by remember { mutableStateOf<Host?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
+    // 折叠的分组由这里持有(HostListPane 的 onCollapsedChange 是必传,别用默认空实现 ——
+    // 那样点组标题折叠不了)。
+    var collapsed by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var filesOpen by remember { mutableStateOf(false) }
     // 每台主机最后一份活着的会话 + 从文件页断线退回时要交给 TerminalScreen 的已断会话(见 Tablet)。
     var lastSessions by remember { mutableStateOf(emptyMap<String, TerminalSession>()) }
@@ -477,6 +480,8 @@ fun DuoApp(
                     bottomClearance = 84.dp,
                     selectionFill = false,
                     hostStatus = rowStatus,
+                    collapsed = collapsed,
+                    onCollapsedChange = { collapsed = it },
                 )
             }
         }
