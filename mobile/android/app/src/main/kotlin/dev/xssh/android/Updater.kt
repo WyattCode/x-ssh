@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -299,8 +301,9 @@ object AppUpdater {
             } catch (e: CancellationException) {
                 // 已经被新一次下载取代的旧任务不许再碰文件 / 状态。
                 if (downloadJob === self) {
-                    part.delete()
-                    dest.delete()
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { part.delete(); dest.delete() }
+                    }
                     if (_state.value is UpdateState.Downloading) {
                         val available = UpdateState.Available(release, cur)
                         lastAvailable = available
@@ -310,8 +313,9 @@ object AppUpdater {
                 throw e
             } catch (e: UpdateFailure) {
                 if (downloadJob !== self) return@launch
-                part.delete()
-                dest.delete()
+                withContext(Dispatchers.IO) {
+                    runCatching { part.delete(); dest.delete() }
+                }
                 if (!currentCoroutineContext().isActive) {
                     if (_state.value is UpdateState.Downloading) {
                         val available = UpdateState.Available(release, cur)
@@ -324,8 +328,9 @@ object AppUpdater {
                 _state.value = UpdateState.Failed(e.code, duringDownload = true, release = release)
             } catch (e: Exception) {
                 if (downloadJob !== self) return@launch
-                part.delete()
-                dest.delete()
+                withContext(Dispatchers.IO) {
+                    runCatching { part.delete(); dest.delete() }
+                }
                 if (!currentCoroutineContext().isActive) {
                     if (_state.value is UpdateState.Downloading) {
                         val available = UpdateState.Available(release, cur)

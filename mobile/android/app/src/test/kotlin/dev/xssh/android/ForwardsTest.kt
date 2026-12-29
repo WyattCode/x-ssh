@@ -44,6 +44,14 @@ class ForwardsTest {
             validateForward(HostForward(ForwardMode.LOCAL, 8080, "db", 0)),
         )
         assertEquals(
+            ForwardValidation.BadHost,
+            validateForward(HostForward(ForwardMode.LOCAL, 8080, "", 5432)),
+        )
+        assertEquals(
+            ForwardValidation.BadHost,
+            validateForward(HostForward(ForwardMode.REMOTE, 9000, "a b", 3000)),
+        )
+        assertEquals(
             ForwardValidation.Ok,
             validateForward(HostForward(ForwardMode.DYNAMIC, 1080, "", 0)),
         )

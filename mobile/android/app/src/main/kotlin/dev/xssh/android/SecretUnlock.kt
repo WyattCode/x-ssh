@@ -31,7 +31,8 @@ private val authMutex = Mutex()
  */
 suspend fun unlockSecret(activity: Activity, sealed: String): String? {
     if (sealed.isEmpty()) return ""
-    if (!Secrets.isLocked(sealed)) return Secrets.open(sealed)
+    // 普通密钥的密文也要走 IO:plainKey() 可能要加载 / 首次生成密钥库密钥。
+    if (!Secrets.isLocked(sealed)) return withContext(Dispatchers.IO) { Secrets.open(sealed) }
     // 先直接读一次:解锁窗口还开着(刚验证过、或者几秒内连第二台)时它就成了,
     // 不用打扰用户。窗口过了会抛 UserNotAuthenticatedException,那才去弹框。
     // 调用方在主线程的协程里:Keystore 解密走 IO,别卡界面(进场动画正在跑)。

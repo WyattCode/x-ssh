@@ -87,6 +87,7 @@ fun ruleLabel(rule: HostForward): String {
 sealed class ForwardValidation {
     data object Ok : ForwardValidation()
     data object BadPort : ForwardValidation()
+    data object BadHost : ForwardValidation()
     data object Duplicate : ForwardValidation()
 }
 
@@ -94,7 +95,12 @@ sealed class ForwardValidation {
 fun validateForward(rule: HostForward, existing: List<HostForward> = emptyList()): ForwardValidation {
     if (rule.localPort !in 1..65535) return ForwardValidation.BadPort
     when (rule.mode) {
-        ForwardMode.LOCAL, ForwardMode.REMOTE -> if (rule.remotePort !in 1..65535) return ForwardValidation.BadPort
+        ForwardMode.LOCAL, ForwardMode.REMOTE -> {
+            if (rule.remotePort !in 1..65535) return ForwardValidation.BadPort
+            // 空主机 / 带空白的主机:ruleLabel 会显示成 127.0.0.1 的假象,而 toFfi 送的是空串。
+            val h = rule.remoteHost.trim()
+            if (h.isEmpty() || h.any { it.isWhitespace() }) return ForwardValidation.BadHost
+        }
         ForwardMode.DYNAMIC -> Unit
     }
     val key = forwardKey(rule)
@@ -352,6 +358,7 @@ private fun ForwardRuleForm(
                     when (validateForward(rule, existing)) {
                         ForwardValidation.Ok -> onSave(rule)
                         ForwardValidation.BadPort -> error = R.string.fwd_err_bad_port
+                        ForwardValidation.BadHost -> error = R.string.fwd_err_bad_host
                         ForwardValidation.Duplicate -> error = R.string.fwd_err_already
                     }
                 },
@@ -467,7 +474,7 @@ fun ForwardSheet(
         onDismiss = onDismiss,
         trailing = {
             Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(enabled = !busy) { adding = true },
+                Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(enabled = !busy) { adding = true; toast = null },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(XIcons.Plus, contentDescription = stringResource(R.string.fwd_add_live), tint = p.accent)
@@ -520,8 +527,10 @@ fun ForwardSheet(
                         val err = withContext(Dispatchers.IO) {
                             runCatching { session.removeForward(id) }.exceptionOrNull()
                         }
-                        if (err == null) refresh()
-                        else toast = forwardErrorText(context, err.message)
+                        if (err == null) {
+                            toast = null
+                            refresh()
+                        } else toast = forwardErrorText(context, err.message)
                         busy = false
                     }
                 },
@@ -543,6 +552,7 @@ fun ForwardSheet(
                         runCatching { session.addForward(rule.toFfi()) }
                     }
                     result.onSuccess {
+                        toast = null
                         refresh()
                         // 临时规则不写入主机;用户要持久化去编辑页。
                     }.onFailure { toast = forwardErrorText(context, it.message) }

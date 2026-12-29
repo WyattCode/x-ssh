@@ -547,8 +547,14 @@ class HostDraft(private val initial: Host?) {
                 }
             }
         }
+        val newPort = port.toIntOrNull()
+        if (newPort == null || newPort !in 1..65535) {
+            // Don't silently clamp 0 / 65536+ to 1 / 65535: the user would
+            // connect to a port they never typed.
+            error = UiText(R.string.fwd_err_bad_port)
+            return null
+        }
         error = null
-        val newPort = (port.toIntOrNull() ?: 22).coerceIn(1, 65535)
         // 已信任的指纹绑在「地址:端口」上:改了目标就是另一台机器,旧指纹不能跟着走;
         // 没改就必须留下,否则编辑一下备注就把信任关系抹了。
         // 跳板机也算在「目标」里:`127.0.0.1:22` 经不同的跳板机是不同的机器。
@@ -726,6 +732,28 @@ suspend fun buildHostForSave(activity: android.app.Activity, draft: HostDraft): 
     // 原来这里一律 `password = ""`,于是"改密码 + 同时关锁"一起做时,
     // 新密码被旧的顶掉了,而界面还说保存成功(改私钥同理)。
     val keepPlain = !wantsLock
+    if (keepPlain) {
+        // 关锁:disableLock 交回来的是普通密钥的密文。解回明文放回明文字段
+        // (用户这次新打的值优先),`locked*` 一律清空 —— 把普通密文留在 locked* 里,
+        // 下一次连接 unlockCredentials 会优先它(旧密码),清空密码保存时
+        // HostStore.writeSecret 还会把旧密文原样写回磁盘(旧密码复活)。
+        val plain = withContext(Dispatchers.IO) {
+            listOf(
+                host.password.ifEmpty { Secrets.open(sealed[0]) },
+                host.keyData.ifEmpty { Secrets.open(sealed[1]) },
+                host.keyPassphrase.ifEmpty { Secrets.open(sealed[2]) },
+            )
+        }
+        return host.copy(
+            lockSecrets = false,
+            password = plain[0],
+            keyData = plain[1],
+            keyPassphrase = plain[2],
+            lockedPassword = null,
+            lockedKeyData = null,
+            lockedKeyPassphrase = null,
+        )
+    }
     return host.copy(
         lockSecrets = wantsLock,
         password = if (keepPlain) host.password else "",

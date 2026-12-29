@@ -874,8 +874,6 @@ async function listSnippets(): Promise<Snippet[]> {
   return (await settings.get<Snippet[]>('snippets')) ?? []
 }
 async function saveSnippet(snippet: Snippet): Promise<Snippet[]> {
-  const all = await listSnippets()
-  const i = all.findIndex((s) => s.id === snippet.id)
   const clean: Snippet = {
     id: snippet.id,
     title: snippet.title,
@@ -885,15 +883,27 @@ async function saveSnippet(snippet: Snippet): Promise<Snippet[]> {
     ...(snippet.defaultVars && Object.keys(snippet.defaultVars).length ? { defaultVars: snippet.defaultVars } : {}),
     ...(snippet.hostId ? { hostId: snippet.hostId } : {})
   }
-  if (i >= 0) all[i] = clean
-  else all.unshift(clean)
-  await settings.set('snippets', all)
-  return all
+  // Read-modify-write inside the settings write queue: two overlapping saves
+  // used to read the same old list and drop one of the changes.
+  let result: Snippet[] = []
+  await settings.update<Snippet[]>('snippets', (cur) => {
+    const all = [...(cur ?? [])]
+    const i = all.findIndex((s) => s.id === snippet.id)
+    if (i >= 0) all[i] = clean
+    else all.unshift(clean)
+    result = all
+    return all
+  })
+  return result
 }
 async function deleteSnippet(id: string): Promise<Snippet[]> {
-  const all = (await listSnippets()).filter((s) => s.id !== id)
-  await settings.set('snippets', all)
-  return all
+  let result: Snippet[] = []
+  await settings.update<Snippet[]>('snippets', (cur) => {
+    const all = (cur ?? []).filter((s) => s.id !== id)
+    result = all
+    return all
+  })
+  return result
 }
 
 // ---- OpenSSH ~/.ssh/config import ----
@@ -2531,13 +2541,16 @@ function registerIpc(): void {
         properties: ['openDirectory']
       })
       if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
-      await localAccess.grantDirectory(res.filePaths[0])
-      await localAccess.assertTree(res.filePaths[0])
-      // Confirmation before overwriting existing local files in the target dir.
-      if (!overwriteLocal && !(await confirmOverwriteLocal(items.map((it) => join(res.filePaths[0], it.name))))) {
-        return { ok: false, canceled: true }
-      }
       try {
+        // Inside the try: assertTree throws on symlinks escaping the grant /
+        // unreadable subdirs, and that used to reject the invoke instead of
+        // answering {ok:false} like every sibling handler.
+        await localAccess.grantDirectory(res.filePaths[0])
+        await localAccess.assertTree(res.filePaths[0])
+        // Confirmation before overwriting existing local files in the target dir.
+        if (!overwriteLocal && !(await confirmOverwriteLocal(items.map((it) => join(res.filePaths[0], it.name))))) {
+          return { ok: false, canceled: true }
+        }
         const r = await sshManager.downloadJob(sessionId, items, res.filePaths[0], randomUUID(), concurrency, await defaultTransferRate(), await verifyChecksumsEnabled())
         if (r.cancelled) return { ok: false, canceled: true }
         if (r.failures) return { ok: false, error: `files-failed:${r.failures}` }
@@ -2720,6 +2733,8 @@ function registerIpc(): void {
       archiveName?: string
     ) => {
       if (!sshManager) return { ok: false, error: 'window-not-ready' }
+      if (!validDownloadItems(items)) return { ok: false, error: 'bad-input' }
+      if (archiveName !== undefined && !isSafeEntryName(archiveName).ok) return { ok: false, error: 'bad-input' }
       const res = await dialog.showOpenDialog({
         title: await dl('pickPackDir'),
         properties: ['openDirectory']
@@ -2910,7 +2925,13 @@ function registerIpc(): void {
         }
         const dir = await mkdtemp(join(tmpdir(), 'xssh-edit-'))
         const local = join(dir, name)
-        await requireSshManager().downloadTree(sessionId, remotePath, dir, name, false)
+        try {
+          await requireSshManager().downloadTree(sessionId, remotePath, dir, name, false)
+        } catch (e) {
+          // Don't leave a half-downloaded temp dir behind on a failed download.
+          await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+          throw e
+        }
 
         // Launch exactly ONCE. Both a raw `.unref()` spawn and the guarded
         // spawnDetached were in here, so the editor opened the same temp file
@@ -2931,7 +2952,8 @@ function registerIpc(): void {
           }
         }
 
-        const remoteDir = remotePath.slice(0, remotePath.lastIndexOf('/')) || '/'
+        const slash = remotePath.lastIndexOf('/')
+        const remoteDir = slash > 0 ? remotePath.slice(0, slash) : '/'
         const mtimeNow = async (): Promise<number> =>
           (await stat(local).catch(() => null))?.mtimeMs ?? 0
         let debounce: NodeJS.Timeout | null = null
@@ -3036,7 +3058,12 @@ function registerIpc(): void {
       }
       const dir = await mkdtemp(join(tmpdir(), 'xssh-open-'))
       const local = join(dir, name)
-      await requireSshManager().downloadTree(sessionId, remotePath, dir, name, false)
+      try {
+        await requireSshManager().downloadTree(sessionId, remotePath, dir, name, false)
+      } catch (e) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+        throw e
+      }
       // One launch. The raw `.unref()` spawn that used to sit next to these two
       // calls opened the same file a second time (and, for an invalid binary,
       // emitted an unobserved 'error' on the ChildProcess).
@@ -3539,11 +3566,18 @@ app.whenReady().then(async () => {
     // Re-read: the theme / language and the window bounds may have changed
     // since launch (macOS keeps the app alive with no window; bounds are saved
     // on close, so the startup snapshot would reopen the old size / position).
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void Promise.all([settings.get<SavedBounds>('windowBounds'), readUiPrefs()]).then(([bounds, p]) =>
-        createWindow(bounds, p)
-      )
+    const existing = BrowserWindow.getAllWindows()[0]
+    if (existing && !existing.isDestroyed()) {
+      // Hidden by "minimize to tray" close or minimized: bring it back instead
+      // of doing nothing (a Dock click on a hidden window used to look dead).
+      if (existing.isMinimized()) existing.restore()
+      if (!existing.isVisible()) existing.show()
+      existing.focus()
+      return
     }
+    void Promise.all([settings.get<SavedBounds>('windowBounds'), readUiPrefs()]).then(([bounds, p]) =>
+      createWindow(bounds, p)
+    )
   })
 })
 

@@ -492,6 +492,7 @@
     <string name="fwd_err_port_in_use">That local port is already in use.</string>
     <string name="fwd_err_already">That rule is already open.</string>
     <string name="fwd_err_bad_port">Enter a port between 1 and 65535.</string>
+    <string name="fwd_err_bad_host">Enter a target host.</string>
     <string name="fwd_err_denied">The server refused this forward.</string>
     <string name="fwd_hint_local">Listen on this device and tunnel to a host as seen from the server.</string>
     <string name="fwd_hint_remote">Listen on the server and connect back to a host on this device.</string>

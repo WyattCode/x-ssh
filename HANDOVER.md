@@ -1,3 +1,36 @@
+# 会话记录:M3.273(2026-12-30,全面审查项目:桌面 index.ts 二轮 + Android UI 状态层二轮 + 修复 12 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `src/main/index.ts` 二轮审(窗口生命周期、IPC 处理器、菜单 / 托盘 / 快捷键、更新 / 备份 / 锁定);2) Android `HostEditorScreen` / `Snippets` / `Updater` / `Forwards` / `DualTerminal` / `DualPanes` / `ConnectGate` / `UpdateSettings` 等二轮审(UI 状态 / 异步竞态)。共确认 13 条(桌面 6 + Android 7;P2 3 / P3 10),修复 12 条,1 条(保存中仍可编辑表单)记录为已知问题。
+
+## 改动
+
+### 桌面(`src/main/index.ts`)
+- **`sftpDownloadMany` 的授权 / 校验在 try 之外**(P2):`grantDirectory` / `assertTree` / `confirmOverwriteLocal` 抛错时 IPC 直接拒绝(渲染层没有 catch → 无提示、未处理拒绝);挪进 try,和其它 handler 一样回 `{ok:false,error}`。
+- **macOS 点 Dock 图标不恢复隐藏 / 最小化的窗口**(P3,`activate`):原来只在 0 个窗口时新建 —— 开了「关闭时最小化到托盘」后隐藏的窗口点 Dock 没反应。现在有窗口就 restore/show/focus。
+- **片段的保存 / 删除是队列外读-改-写**(P3,`saveSnippet` / `deleteSnippet`):并发保存互相覆盖;改走 `settings.update('snippets', …)`(和 M3.265 的连接日志 / 会话历史一致)。
+- **编辑 / 打开外部程序失败时临时目录残留**(P3,`sftpEditExternal` / `sftpOpenWith`):`downloadTree` 失败时 `rm(dir)`。
+- **`sftpEditExternal` 相对路径的 remoteDir 算错**(P3):`slice(0, -1)` 得到 `file.tx`;改 `lastIndexOf('/') > 0` 才切,否则 `/`。
+- **`sftpPackDownload` 没校验 items / archiveName**(P3):补 `validDownloadItems` 与 `isSafeEntryName(archiveName)`。
+
+### Android(`mobile/android/app/src/main/kotlin/dev/xssh/android`)
+- **关掉生物识别锁后内存里的 `locked*` 还留着旧密文**(P2,`HostEditorScreen.kt` `buildHostForSave`):`disableLock` 产出的是普通密钥密文,原来放进 `lockedPassword` 等字段 —— `unlockCredentials` 优先 `locked*`,下一次连接用的是**旧密码**;清空密码保存时 `writeSecret` 还会把旧密文原样写回磁盘。现在关锁后把密文解回明文放回明文字段(用户新输入优先)、`locked*` 清空。
+- **端口填 0 / 65536+ 被静默夹成 1 / 65535**(P3,`HostEditorScreen.kt` `HostDraft.build`):改为校验失败报「端口要在 1 到 65535 之间」(复用 `fwd_err_bad_port`)。
+- **转发表单允许空远端主机**(P3,`Forwards.kt`):`validateForward` 加 `BadHost`(LOCAL / REMOTE 的主机不能为空或带空白),界面报新字符串 `fwd_err_bad_host`(三种语言);加 2 项单测。
+- **`unlockSecret` 的普通密文分支在调用线程上解密**(P3,`SecretUnlock.kt`):`Secrets.open` 可能加载 / 首次生成密钥库密钥;挪到 `Dispatchers.IO`。
+- **ForwardSheet 成功后旧错误还在**(P3,`Forwards.kt`):成功 remove / add 与打开添加表单时清 `toast`。
+- **更新下载取消 / 失败在主线程删文件**(P3,`Updater.kt`):删除挪到 `Dispatchers.IO`(取消路径 `NonCancellable + Dispatchers.IO`)。
+- 未改(记录):保存进行中表单字段 / 密钥导入生成仍可操作(之后的编辑会被快照丢弃,极端下与草稿交错)—— 要改得给整张表单 / 导入生成加 `enabled` 门控,留作已知问题。
+
+## 验证
+
+- 桌面:`tsc`(node)通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint:i18n-mobile` 通过;`git diff --check` 干净。
+- Android 本机无法编译:逐行核对 + 只读审查代理静态审;新增单测(无法本机跑)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.272(2026-12-30,全面审查项目:桌面渲染层状态层二轮 + Rust 核心三审 + 修复 12 条)
 
 ## 审查方式
