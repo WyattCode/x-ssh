@@ -140,9 +140,11 @@ fun parsePortForwards(array: JSONArray?): List<HostForward> {
         }
         val remotePort = item.optInt("remotePort", 0)
         if (mode != ForwardMode.DYNAMIC && remotePort !in 1..65535) continue
-        val host = item.optString("remoteHost").trim()
-        // 和 validateForward 一致:LOCAL / REMOTE 的目标主机不能为空或带空白。
-        if (mode != ForwardMode.DYNAMIC && (host.isEmpty() || host.any { it.isWhitespace() })) continue
+        val rawHost = item.optString("remoteHost").trim()
+        // 带空白的主机拒绝(和 validateForward 一致)。空主机的老数据不能丢:核心的
+        // dest_host 和 ruleLabel 都按 127.0.0.1 处理,下一次保存就把这条规则抹掉了。
+        if (mode != ForwardMode.DYNAMIC && rawHost.any { it.isWhitespace() }) continue
+        val host = if (mode != ForwardMode.DYNAMIC && rawHost.isEmpty()) "127.0.0.1" else rawHost
         out += HostForward(
             mode = mode,
             localPort = local,

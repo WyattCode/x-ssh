@@ -75,14 +75,18 @@ class ForwardsTest {
         val junk = JSONArray(
             """[{"mode":"local","localPort":0,"remoteHost":"x","remotePort":1},
                 {"mode":"nope","localPort":22,"remoteHost":"db","remotePort":22},
-                {"mode":"local","localPort":23,"remoteHost":" ","remotePort":22},
-                {"mode":"local","localPort":24,"remoteHost":" db ","remotePort":2222}]""",
+                {"mode":"local","localPort":23,"remoteHost":"a b","remotePort":22},
+                {"mode":"local","localPort":24,"remoteHost":" db ","remotePort":2222},
+                {"mode":"local","localPort":25,"remoteHost":"","remotePort":22}]""",
         )
         val parsed = parsePortForwards(junk)
-        assertEquals(1, parsed.size)
+        assertEquals(2, parsed.size)
         assertEquals(ForwardMode.LOCAL, parsed[0].mode)
         assertEquals(24, parsed[0].localPort)
         assertEquals("db", parsed[0].remoteHost)
+        // 老数据的空主机归一成 127.0.0.1(核心约定),不把规则静默丢掉。
+        assertEquals(25, parsed[1].localPort)
+        assertEquals("127.0.0.1", parsed[1].remoteHost)
     }
 
     @Test

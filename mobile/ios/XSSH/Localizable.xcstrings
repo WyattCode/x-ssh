@@ -2600,6 +2600,29 @@
         }
       }
     },
+    "Timed out. The connection may have dropped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timed out. The connection may have dropped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超时了，连接可能已经断了。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逾時了，連線可能已經斷了。"
+          }
+        }
+      }
+    },
     "Couldn't set up the forward.": {
       "extractionState": "manual",
       "localizations": {

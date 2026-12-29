@@ -244,13 +244,20 @@ class HostStore(context: Context) {
     private fun diskRecords(): Map<String, JSONObject> = runCatching {
         val array = JSONArray(prefs.getString(KEY_LIST, "[]"))
         val out = HashMap<String, JSONObject>()
+        val dup = HashSet<String>()
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val id = obj.optString("id")
-            // 空 / 重复 id 的磁盘表:按 id 取旧密文会张冠李戴(把另一台的密文抄过来),
-            // 整张表都不按 id 兜底,只靠 Host 自己带着的 locked* / unreadableSecrets。
-            if (id.isBlank() || id == "null" || out.containsKey(id)) return emptyMap()
-            out[id] = obj
+            if (id.isBlank() || id == "null") continue
+            if (out.containsKey(id)) {
+                // 重复 id:谁是谁分不清 —— 只把这一个 id 从兜底里去掉(把别台的密文抄过来
+                // 更糟);其余唯一 id 的记录照常兜底,不能整表清空(那会让别的不可读密文
+                // 在下一次保存时丢)。
+                out.remove(id)
+                dup.add(id)
+            } else if (id !in dup) {
+                out[id] = obj
+            }
         }
         out
     }.getOrDefault(emptyMap())

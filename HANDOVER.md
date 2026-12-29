@@ -32,6 +32,15 @@
 - iOS:`swiftc -parse *.swift` 通过。
 - Android:本机无法编译;逐行核对 + 审查代理静态审。
 - 未改桌面;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52627432229`(`3b95743`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+
+## 复核结果(只读复核代理审 M3.274 diff)
+
+- 挑出 3 条并已修(复核代理还用 kotlinc 2.4.20 编过改动的 Kotlin 片段,确认语法/推断无误):
+  1. `parsePortForwards` 把老数据里空 `remoteHost` 的 LOCAL/REMOTE 规则直接丢掉(核心 `dest_host` / `ruleLabel` 本来就按 `127.0.0.1` 处理),下一次保存就永久没了 —— 改为空主机归一成 `127.0.0.1`,只拒绝带空白的主机;测试更新。
+  2. iOS 新文案 `Timed out. The connection may have dropped.` 没进 `Localizable.xcstrings`(中文会回退英文)—— 补 en / zh-Hans / zh-Hant 三条。
+  3. `diskRecords()` 遇到重复 / 空 id 整表返回空,其它唯一 id 主机的不可读密文(明文为空、靠磁盘兜底)会在下一次保存时丢 —— 改为只去掉重复 id 的兜底,其余唯一 id 照常兜底。
+- 复跑:xcstrings JSON 合法;`swiftc -parse` 通过;`git diff --check` 干净。
 
 ---
 
