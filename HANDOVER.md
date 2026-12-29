@@ -1,3 +1,35 @@
+# 会话记录:M3.272(2026-12-30,全面审查项目:桌面渲染层状态层二轮 + Rust 核心三审 + 修复 12 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 渲染层状态层二轮审(`stores/sessions.ts`、`composables/*`、`lib/*`、`App.vue` 快捷键 / 焦点);2) Rust 核心三审(`ssh.rs` / `terminal.rs` / `sftp.rs` / `forward.rs` / `xssh-ffi/src/lib.rs`)。共确认 12 条(渲染层 8 + Rust 4;P2 2 / P3 10),全部修复。
+
+## 改动
+
+### 桌面渲染层(`src/renderer/src`)
+- **并排主机选择器不被全局快捷键 / 焦点守卫当成模态**(P2,`lib/modals.ts`):`.picker-overlay` 漏在 `MODAL_ROOTS` 外 —— 选择器开着时 `Mod+K` 在它下面开命令面板、`Mod+W` 关标签、关闭会话横幅会抢焦点。加进 `MODAL_ROOTS`。
+- **传输面板遮罩不计入 Windows 标题栏变暗**(P3,`composables/captionDim.ts`):`.tpanel-backdrop` 加进 `SCRIM_ROOTS`(不进 `MODAL_ROOTS`,面板本来就不锁焦点)。
+- **命令面板打开时再按面板快捷键关不掉**(P2,`App.vue`):`inEditable` 早退在面板快捷键例外之前 —— 面板搜索框有焦点,快捷键永远到不了。把「面板是唯一模态 + 匹配 palette/palette2 → `togglePalette(false)`」挪到 `inEditable` 之前。
+- **`reorderGroup` 写盘失败不回滚 / 无提示**(P3,`stores/sessions.ts`):检查 `ok === false` 与拒绝,回滚 `groupOrder` 并 toast(保持 `settings.set(` 同行,`settingsKeys` 白名单扫描靠它)。
+- **`setTransferQueue` 写盘失败不回滚**(P3,`stores/sessions.ts`):照 `setDownloadQueue` 加 try/catch + `ok` 检查 + 回滚 + toast。
+- **`splitWithHost` 把 `host_key_changed` 当失败并抢回焦点**(P3,`stores/sessions.ts`):`waitingForTrust` 同时认 `host_key_unknown` / `host_key_changed`。
+- **同步失败通知显示原始 `sync-items-failed:N`**(P3,`lib/transferFormat.ts`):补该 code 的本地化映射;删掉未使用的 `xferErr`。
+- **数字跳转 / 侧栏快捷键不拒绝另一平台的修饰键**(P3,`App.vue`):macOS 上 `Ctrl+⌘+1`、Windows 上 `Ctrl+Win+B` 也触发了快捷键(本该留给 shell);加 `!wrongMod`。
+
+### Rust 核心(`mobile/core/xssh-core/src`)
+- **失败的 `open_channel` 把死通道的残留消息留给下一条 shell**(P3,`ssh.rs`):`request_pty` / `request_shell` 失败或超时恢复 `events` 前没排空共享接收端 —— 下一条 shell 可能立刻读到 `Close` / `ExitStatus` 或垃圾数据。恢复前排空(`try_recv` 清空;真断线由 `poll_msg` 的通道关闭分支兜底)。
+- **转发连接(SOCKS / 本地 `-L`)的 `channel_open_direct_tcpip` 没有超时**(P3,`ssh.rs` `pipe_direct` / `pipe_socks`):连接悄悄死掉时挂到保活放弃(30-45 秒);包 `STEP_TIMEOUT`,SOCKS 超时回 0x05。
+- **SFTP 文件句柄不显式关闭,泄漏 russh-sftp 的句柄计数**(P3,`sftp.rs`):`File::drop` 只 `close_nowait` 不扣 `handles` —— 服务端声明 `max_open_handles` 时,下载到上限后每次 open 都失败。下载(成功 / 取消 / 出错)末尾 `file.shutdown().await`;上传错误路径在删 marker 前也 `lease.shutdown()`(Windows OpenSSH 不能删打开中的文件)。
+- **`screen_lines()` 把行尾真实的 NBSP / 全角空格也裁掉**(P3,`terminal.rs`):`trim_end()` 改成 `trim_end_matches(' ')`(和 `screen_runs` 一致);加 1 项测试。
+
+## 验证
+
+- 桌面:`vue-tsc`(web)通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
+- Rust:`cargo test --workspace` 78 通过(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- 未改 iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.271(2026-12-30,全面审查项目:桌面 ssh.ts 二轮 + iOS UI 层三审 + 修复 14 条)
 
 ## 审查方式
@@ -39,6 +71,7 @@
   2. 会话释放时清理 `partialDownloads` 漏掉「正在流式下载」的那条(它的表项是在 catch 里才写的,释放时还不存在)—— catch 里若 `!sessions.has(sessionId)` 直接删暂存文件、不入表;加 1 项测试(B8b),B8 测试补上活会话。
   3. 500 条淘汰可能删掉「正在续传」的下载的暂存文件(续传开始时条目仍在表里,写完才删)—— 下载开始即把旧条目从表里取出(失败再写回),表里只留真正中断的。
 - 复跑:`tsc`(node)通过;vitest **1175 通过 | 2 skip**(新增 1 项);`git diff --check` 干净。
+- `main` CI `52601921264`(`36a27ee`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

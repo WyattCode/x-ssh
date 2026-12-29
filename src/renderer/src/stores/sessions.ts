@@ -65,13 +65,6 @@ const { confirm } = useConfirm()
 let counter = 0
 const uid = (p: string): string => `${p}-${Date.now()}-${counter++}`
 
-/** Maps a machine transfer-error code from main to UI text (else passes it on). */
-function xferErr(err: string): string {
-  const sm = /^sync-items-failed:(\d+)$/.exec(err)
-  if (sm) return t('sfp.syncItemsFailed', { n: Number(sm[1]) })
-  return err
-}
-
 /** A live port-forward failure, in the UI language. */
 function forwardError(r: { error?: string; code?: ForwardErrorCode }): string {
   switch (r.code) {
@@ -1360,8 +1353,18 @@ export const useSessions = defineStore('sessions', {
     /** Rewrites the upload queue minus the ops a resume consumed; failed ops
      *  stay so a later resume can retry (same policy as setDownloadQueue). */
     async setTransferQueue(ops: TransferOp[]): Promise<void> {
+      const prev = this.transferQueue
       this.transferQueue = ops.slice(0, 20)
-      await window.api.settings.set('transferQueue', toPlain(this.transferQueue))
+      try {
+        const r = await window.api.settings.set('transferQueue', toPlain(this.transferQueue))
+        if (r && r.ok === false) {
+          this.transferQueue = prev
+          toast(t('sfp.persistFail'), 'error')
+        }
+      } catch {
+        this.transferQueue = prev
+        toast(t('sfp.persistFail'), 'error')
+      }
     },
     /** Records an interrupted download so it can be resumed into its local dir. */
     async queueDownload(
@@ -1850,8 +1853,17 @@ export const useSessions = defineStore('sessions', {
     /** Drag a group heading before another (null = last); only the hand-made order reads this. */
     reorderGroup(name: string, beforeName: string | null): void {
       const shown = this.railGroups().map((g) => g.name).filter((n) => n !== t('app.ungrouped'))
+      const prev = this.groupOrder
       this.groupOrder = reorderGroupNames(shown, name, beforeName)
-      void window.api.settings.set('groupOrder', [...this.groupOrder])
+      void window.api.settings.set('groupOrder', [...this.groupOrder]).then((r) => {
+        if (r && r.ok === false) {
+          this.groupOrder = prev
+          toast(t('set.gen.writeFail'), 'error')
+        }
+      }).catch(() => {
+        this.groupOrder = prev
+        toast(t('set.gen.writeFail'), 'error')
+      })
       if (this.hostsSort !== 'custom') this.setHostsSort('custom')
     },
     /** Drop cached probe results so the UI shows unknown until a fresh probe lands. */
@@ -2133,9 +2145,10 @@ export const useSessions = defineStore('sessions', {
       const t = this.tabs.find((x) => x.id === tabId)
       const p = t?.panes.find((x) => x.id === paneId)
       const failed = p?.status === 'error'
-      // An unknown host key is not a failure yet: the pane waits for the user's
-      // trust, and keeps the keyboard so the connection lands focused.
-      const waitingForTrust = failed && p?.errorCode === 'host_key_unknown'
+      // An unknown / changed host key is not a failure yet: the pane waits for
+      // the user's trust, and keeps the keyboard so the connection lands focused.
+      const waitingForTrust =
+        failed && (p?.errorCode === 'host_key_unknown' || p?.errorCode === 'host_key_changed')
       if (t && failed && !waitingForTrust && t.activePaneId === paneId && t.panes.some((x) => x.id === src.id)) t.activePaneId = src.id
       this.persistTabs()
       return failed && !waitingForTrust ? 'failed' : 'connected'

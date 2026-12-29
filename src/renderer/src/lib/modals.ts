@@ -23,7 +23,8 @@ const MODAL_ROOTS = [
   '.kp-overlay',
   '.fw-overlay',
   '.dlg-layer',
-  '.sv-backdrop'
+  '.sv-backdrop',
+  '.picker-overlay'
 ].join(',')
 
 /** How many modal surfaces are up; the palette uses `1` to mean "only me". */

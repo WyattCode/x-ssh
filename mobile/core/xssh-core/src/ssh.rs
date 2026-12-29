@@ -871,7 +871,7 @@ impl Ssh {
         term: &str,
         command: Option<&str>,
     ) -> Result<Shell, SshError> {
-        let events = self.events.take().ok_or(SshError::ChannelInUse)?;
+        let mut events = self.events.take().ok_or(SshError::ChannelInUse)?;
         let shell_channel = self.shell_channel.clone();
         let previous_channel = shell_channel.lock().ok().and_then(|slot| *slot);
         let channel = self.runtime.block_on(async {
@@ -898,16 +898,20 @@ impl Ssh {
             // channel 随 drop 留给服务端按通道超时收尾。)
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
-                self.events = Some(events);
                 // The failed channel was registered before request_pty/request_shell:
                 // restore the previous one so late data/exit-status for that dead
-                // channel is not routed into the next shell's queue.
+                // channel is not routed into the next shell's queue — and drop
+                // whatever the dead channel already queued there (a real disconnect
+                // is still reported by the closed-channel branch in poll_msg).
+                while events.try_recv().is_ok() {}
+                self.events = Some(events);
                 if let Ok(mut slot) = shell_channel.lock() {
                     *slot = previous_channel;
                 }
                 return Err(e.into());
             }
             Err(_) => {
+                while events.try_recv().is_ok() {}
                 self.events = Some(events);
                 if let Ok(mut slot) = shell_channel.lock() {
                     *slot = previous_channel;
@@ -1148,10 +1152,13 @@ async fn pipe_direct(
     dest_port: u32,
     origin_port: u32,
 ) -> Result<(), ()> {
-    let channel = handle
-        .channel_open_direct_tcpip(dest_host, dest_port, "127.0.0.1", origin_port)
-        .await
-        .map_err(|_| ())?;
+    let channel = tokio::time::timeout(
+        STEP_TIMEOUT,
+        handle.channel_open_direct_tcpip(dest_host, dest_port, "127.0.0.1", origin_port),
+    )
+    .await
+    .map_err(|_| ())?
+    .map_err(|_| ())?;
     let mut stream = channel.into_stream();
     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
     Ok(())
@@ -1237,12 +1244,14 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
     let (host, port) = tokio::time::timeout(SOCKS_HANDSHAKE_TIMEOUT, socks_handshake(&mut tcp))
         .await
         .map_err(|_| ())??;
-    let channel = match handle
-        .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0)
-        .await
+    let channel = match tokio::time::timeout(
+        STEP_TIMEOUT,
+        handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0),
+    )
+    .await
     {
-        Ok(c) => c,
-        Err(_) => {
+        Ok(Ok(c)) => c,
+        Ok(Err(_)) | Err(_) => {
             let _ = tcp.write_all(&socks5_fail_reply(0x05)).await;
             return Err(());
         }

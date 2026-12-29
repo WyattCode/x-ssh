@@ -319,22 +319,30 @@ impl Sftp {
                 .map_err(sftp_err)?;
             let mut buffer = vec![0u8; CHUNK];
             let mut done = 0u64;
-            loop {
-                let n = tokio::time::timeout(CHUNK_TIMEOUT, file.read(&mut buffer))
-                    .await
-                    .map_err(|_| SshError::Timeout)?
-                    .map_err(sftp_err)?;
-                if n == 0 {
-                    break;
+            let outcome: Result<u64, SshError> = async {
+                loop {
+                    let n = tokio::time::timeout(CHUNK_TIMEOUT, file.read(&mut buffer))
+                        .await
+                        .map_err(|_| SshError::Timeout)?
+                        .map_err(sftp_err)?;
+                    if n == 0 {
+                        break;
+                    }
+                    out.write_all(&buffer[..n])?;
+                    done += n as u64;
+                    if !progress(done, total) {
+                        return Err(SshError::Cancelled);
+                    }
                 }
-                out.write_all(&buffer[..n])?;
-                done += n as u64;
-                if !progress(done, total) {
-                    return Err(SshError::Cancelled);
-                }
+                out.flush()?;
+                Ok(done)
             }
-            out.flush()?;
-            Ok(done)
+            .await;
+            // Close the handle explicitly: dropping it only sends close_nowait,
+            // which never decrements russh-sftp's open-handle counter — a server
+            // advertising max_open_handles would refuse every open once reached.
+            let _ = step_timeout(file.shutdown()).await;
+            outcome
         })
     }
 
@@ -494,6 +502,10 @@ impl Sftp {
                 Err(err) => {
                     // 取消、写失败、读本地失败:只收拾自己的临时文件,目标不动。
                     let _ = step_timeout(file.shutdown()).await;
+                    // Close the marker handle before deleting it: servers that
+                    // refuse to delete an open file (Windows OpenSSH) would leave
+                    // the marker behind, and a plain drop leaks the handle slot.
+                    let _ = step_timeout(lease.shutdown()).await;
                     if matches!(step_timeout(self.session.remove_file(temp.clone())).await, Ok(Ok(()))) {
                         let _ = step_timeout(self.session.remove_file(marker.clone())).await;
                     }

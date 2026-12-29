@@ -5,7 +5,8 @@
 /** The backdrop root of every dialog in the app (see lib/modals.ts, plus the centered dialog shell). */
 const SCRIM_ROOTS = [
   '.overlay', '.layer', '.modal-layer', '.key-layer', '.pm-overlay', '.fd-overlay',
-  '.tm-overlay', '.rp-overlay', '.kp-overlay', '.fw-overlay', '.dlg-layer', '.sv-backdrop'
+  '.tm-overlay', '.rp-overlay', '.kp-overlay', '.fw-overlay', '.dlg-layer', '.sv-backdrop',
+  '.picker-overlay', '.tpanel-backdrop'
 ].join(',')
 
 /** Alpha of a computed `rgb()` / `rgba()` colour (1 when it has none, 0 when it is not a colour). */

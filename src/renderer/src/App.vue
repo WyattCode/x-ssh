@@ -265,10 +265,22 @@ function onGlobalKey(e: KeyboardEvent): void {
   const inEditable =
     !inTerminal &&
     (t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA' || t?.isContentEditable === true)
+  const effective = (id: string): string => store.keybindings[id] ?? DEFAULT_BINDINGS[id as RebindableAction]
+
+  // The palette's own chord closes it again — its search box has focus while
+  // it is open, so this has to run before the "typing in a field" guard (the
+  // early return below made the chord a no-op inside the palette).
+  if (
+    store.paletteOpen &&
+    modalCount() === 1 &&
+    (chordMatches(e, effective('palette')) || chordMatches(e, effective('palette2')))
+  ) {
+    e.preventDefault()
+    store.togglePalette(false)
+    return
+  }
   // Don't hijack typing in form fields (editors, rename, search…).
   if (inEditable) return
-
-  const effective = (id: string): string => store.keybindings[id] ?? DEFAULT_BINDINGS[id as RebindableAction]
 
   // A dialog owns the keyboard while it is up: firing a shortcut behind it acts
   // on something the user cannot see (the palette opens *under* the editor, so
@@ -283,9 +295,12 @@ function onGlobalKey(e: KeyboardEvent): void {
   // Number-jump and terminal copy/paste are hard-wired (not rebindable).
   // ⌘ on macOS, Ctrl elsewhere — leaves Ctrl+1..9 free for the shell on macOS.
   const mod = appMod(e)
+  // The opposite platform modifier must not be held either: on macOS Ctrl+⌘+1
+  // belongs to the shell, on Windows Ctrl+Win+B is not our chord.
+  const wrongMod = isMac ? e.ctrlKey : e.metaKey
   // Behind a sheet (settings / forwards) only the sheet chords are allowed;
   // jumping tabs there would close the sheet the user is looking at.
-  if (mod && !e.shiftKey && !e.altKey && !store.sheet && e.key >= '1' && e.key <= '9') {
+  if (mod && !wrongMod && !e.shiftKey && !e.altKey && !store.sheet && e.key >= '1' && e.key <= '9') {
     e.preventDefault()
     const n = Number(e.key)
     const tab = n === 9 ? store.tabs[store.tabs.length - 1] : store.tabs[n - 1]
@@ -298,7 +313,7 @@ function onGlobalKey(e: KeyboardEvent): void {
 
   // Ctrl/⌘+B folds the host rail on the terminal page. Hard-wired: Ctrl+B is
   // tmux's prefix, so inside a live terminal it still goes to the shell.
-  if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !store.sheet) {
+  if (mod && !wrongMod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !store.sheet) {
     if (!(inTerminal && store.activePane?.status === 'connected')) {
       e.preventDefault()
       store.setTermSidebarHidden(!store.termSidebarHidden)

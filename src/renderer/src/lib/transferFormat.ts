@@ -128,6 +128,8 @@ export function formatTransferError(
   if (ff) return translate('sfp.filesFailed', { n: Number(ff[1]) })
   const cm = /^checksum-mismatch:(\d+)$/.exec(err)
   if (cm) return translate('sfp.checksumMismatch', { n: Number(cm[1]) })
+  const sm = /^sync-items-failed:(\d+)$/.exec(err)
+  if (sm) return translate('sfp.syncItemsFailed', { n: Number(sm[1]) })
   return err
 }
 

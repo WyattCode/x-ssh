@@ -757,7 +757,9 @@ impl Terminal {
         }
 
         for line in &mut lines {
-            let trimmed_len = line.trim_end().len();
+            // Only the ASCII space cell is trailing filler (same as screen_runs);
+            // trim_end() would also eat real NBSP / ideographic spaces.
+            let trimmed_len = line.trim_end_matches(' ').len();
             line.truncate(trimmed_len);
         }
         lines
@@ -1128,6 +1130,15 @@ mod tests {
         assert_eq!(t.cursor().row, 1);
         assert_eq!(t.cursor().col, 3);
         assert_eq!(t.screen_lines()[1], "  X");
+    }
+
+    #[test]
+    fn screen_lines_keeps_trailing_non_ascii_spaces() {
+        let mut t = Terminal::new(10, 2);
+        // U+00A0 in a cell is real content, not trailing filler (only the
+        // ASCII space cell is trimmed).
+        t.feed("a\u{00a0}".as_bytes());
+        assert_eq!(t.screen_lines()[0], "a\u{00a0}");
     }
 
     #[test]
