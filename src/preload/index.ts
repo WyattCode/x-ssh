@@ -199,8 +199,10 @@ const api = {
     resize: (sessionId: string, cols: number, rows: number): void =>
       ipcRenderer.send(IPC.sshResize, sessionId, cols, rows),
     /** Call right after onData(): main flushes the output buffered since the
-     *  shell opened, which would otherwise have been dropped. */
-    attach: (sessionId: string): void => ipcRenderer.send(IPC.sshAttach, sessionId),
+     *  shell opened, which would otherwise have been dropped. `preamble` is
+     *  prepended to a replayed history (terminal modes saved on unmount). */
+    attach: (sessionId: string, preamble?: string): void =>
+      ipcRenderer.send(IPC.sshAttach, sessionId, preamble),
     startLog: (sessionId: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }> =>
       ipcRenderer.invoke(IPC.sessionLogStart, sessionId),
     stopLog: (sessionId: string): void => ipcRenderer.send(IPC.sessionLogStop, sessionId),

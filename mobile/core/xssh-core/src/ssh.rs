@@ -873,6 +873,7 @@ impl Ssh {
     ) -> Result<Shell, SshError> {
         let events = self.events.take().ok_or(SshError::ChannelInUse)?;
         let shell_channel = self.shell_channel.clone();
+        let previous_channel = shell_channel.lock().ok().and_then(|slot| *slot);
         let channel = self.runtime.block_on(async {
             tokio::time::timeout(STEP_TIMEOUT, async {
                 let channel = self.handle.channel_open_session().await?;
@@ -898,10 +899,19 @@ impl Ssh {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
                 self.events = Some(events);
+                // The failed channel was registered before request_pty/request_shell:
+                // restore the previous one so late data/exit-status for that dead
+                // channel is not routed into the next shell's queue.
+                if let Ok(mut slot) = shell_channel.lock() {
+                    *slot = previous_channel;
+                }
                 return Err(e.into());
             }
             Err(_) => {
                 self.events = Some(events);
+                if let Ok(mut slot) = shell_channel.lock() {
+                    *slot = previous_channel;
+                }
                 return Err(SshError::Timeout);
             }
         };

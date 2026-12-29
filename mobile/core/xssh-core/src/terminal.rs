@@ -444,6 +444,9 @@ impl Terminal {
         match self.parser.sync_timeout().sync_timeout() {
             Some(deadline) if Instant::now() >= deadline => {
                 self.parser.stop_sync(&mut self.term);
+                // `stop_sync` replays up to SYNC_BUFFER_SIZE of buffered bytes in one
+                // go, bypassing the per-slice combining-mark cap `feed` applies.
+                self.trim_cursor_cells();
                 true
             }
             _ => false,
@@ -731,6 +734,12 @@ impl Terminal {
                 current_row = Some(point.line.0);
             }
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                // A concealed wide character hides both of its columns: its spacer
+                // cell carries HIDDEN too, and skipping it shifted the rest of the
+                // line left by one column (screen_runs keeps both columns).
+                if cell.flags.contains(Flags::HIDDEN) {
+                    current.push(' ');
+                }
                 continue;
             }
             // 隐藏单元(conceal)与前置宽字符占位仍占一列,补空格以保持列对齐。
@@ -1143,6 +1152,10 @@ mod tests {
         let mut t = Terminal::new(20, 4);
         t.feed(b"a\x1b[8mb\x1b[0mc");
         assert_eq!(t.text(), "a c");
+        // A concealed wide character hides two columns, not one.
+        let mut w = Terminal::new(20, 4);
+        w.feed("x\x1b[8m中\x1b[0my".as_bytes());
+        assert_eq!(w.text(), "x  y");
     }
 
     #[test]

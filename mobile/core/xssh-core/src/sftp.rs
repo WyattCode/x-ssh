@@ -90,8 +90,15 @@ fn owned_names(marker: &str) -> Option<OwnedNames> {
     })
 }
 
+/// The full owner magic, or a prefix of it: a marker whose writer was killed /
+/// timed out between CREATE and the magic write is 0 bytes (or partial) and
+/// would otherwise never be swept — permanent litter in the user's directory.
+fn marker_is_ours(magic: &[u8]) -> bool {
+    magic == OWNER_MAGIC || (magic.len() < OWNER_MAGIC.len() && OWNER_MAGIC.starts_with(magic))
+}
+
 fn expired_owned(magic: &[u8], lease_mtime: u64, artifact_mtime: u64, server_now: u64, active: bool) -> bool {
-    magic == OWNER_MAGIC && !active && lease_mtime > 0 && artifact_mtime > 0
+    marker_is_ours(magic) && !active && lease_mtime > 0 && artifact_mtime > 0
         && server_now.saturating_sub(lease_mtime.max(artifact_mtime)) > STAGING_TTL
 }
 
@@ -140,12 +147,21 @@ pub fn join(dir: &str, name: &str) -> String {
     }
 }
 
-/// 上一级目录(根目录的上一级还是根目录)。
+/// 上一级目录(根目录的上一级还是根目录;裸相对路径的上一级是 `.`,不是根)。
 pub fn parent(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     match trimmed.rfind('/') {
-        Some(0) | None => "/".to_owned(),
+        Some(0) => "/".to_owned(),
         Some(i) => trimmed[..i].to_owned(),
+        None => {
+            if path.starts_with('/') {
+                "/".to_owned()
+            } else {
+                // `parent("link")` was "/" — joining a dangling relative symlink's
+                // target to it resolved to `/target` instead of `./target`.
+                ".".to_owned()
+            }
+        }
     }
 }
 
@@ -229,7 +245,9 @@ impl Sftp {
             let Some(names) = owned_names(&owner.name) else { continue; };
             let marker = join(dir, &names.marker);
             let active = active_uploads().lock().unwrap_or_else(|e| e.into_inner()).contains(&marker);
-            if active || owner.size != OWNER_MAGIC.len() as u64 { continue; }
+            // A marker left by an interrupted create_temp may be shorter than the
+            // magic (even 0 bytes); anything longer than the magic is not ours.
+            if active || owner.size > OWNER_MAGIC.len() as u64 { continue; }
             // Re-stat without following symlinks, then read a bounded marker.
             let Ok(meta) = self.session.symlink_metadata(marker.clone()).await else { continue; };
             if !meta.file_type().is_file() || meta.file_type().is_symlink() { continue; }
@@ -398,7 +416,11 @@ impl Sftp {
                     match step_timeout(self.session.read_link(path)).await {
                         Ok(Ok(link)) if link.starts_with('/') => link,
                         Ok(Ok(link)) => join(&parent(path), &link),
-                        _ => path.to_owned(),
+                        // Only a definite answer from the server ("not a link") falls
+                        // back to the path itself; a timeout must not proceed against
+                        // the link and replace it with a regular file.
+                        Ok(Err(_)) => path.to_owned(),
+                        Err(err) => return Err(err),
                     }
                 }
                 Err(err) => return Err(err),
@@ -453,13 +475,21 @@ impl Sftp {
             }
             .await;
 
-            // Refresh the server-side lease before entering the backup/rename window.
-            let refreshed = async {
-                step_timeout(lease.rewind()).await?.map_err(sftp_err)?;
-                step_timeout(lease.write_all(OWNER_MAGIC)).await?.map_err(sftp_err)?;
-                step_timeout(lease.shutdown()).await?.map_err(sftp_err)
-            }.await;
-            let done = match outcome.and_then(|done| refreshed.map(|_| done)) {
+            let done = match outcome {
+                Ok(done) => {
+                    // Refresh the server-side lease before entering the backup/rename
+                    // window. Skipped on the error path: a cancelled / failed upload
+                    // must not wait out another few timeouts before its cleanup runs.
+                    let refreshed = async {
+                        step_timeout(lease.rewind()).await?.map_err(sftp_err)?;
+                        step_timeout(lease.write_all(OWNER_MAGIC)).await?.map_err(sftp_err)?;
+                        step_timeout(lease.shutdown()).await?.map_err(sftp_err)
+                    }.await;
+                    refreshed.map(|_| done)
+                }
+                Err(err) => Err(err),
+            };
+            let done = match done {
                 Ok(done) => done,
                 Err(err) => {
                     // 取消、写失败、读本地失败:只收拾自己的临时文件,目标不动。
@@ -477,8 +507,17 @@ impl Sftp {
             // 新文件没能就位就把备份改回来,原文件任何时候都找得回。
             let backup = format!("{target}.xssh-old-{}", marker.rsplit_once(".xssh-owner-").unwrap().1);
             let had_target = previous.is_some();
-            let moved_aside = had_target && matches!(step_timeout(self.session.rename(target.clone(), backup.clone())).await, Ok(Ok(())));
+            let moved = step_timeout(self.session.rename(target.clone(), backup.clone())).await;
+            let moved_aside = matches!(moved, Ok(Ok(())));
             if had_target && !moved_aside {
+                // A step timeout does not prove the server did not rename: russh-sftp
+                // keeps waiting up to 35 s after we stop, and the original may already
+                // sit at `backup`. Deleting the marker would orphan it for good (only
+                // the marker lets sweep_owned restore `backup` → target), so leave temp
+                // and marker in place and report the timeout.
+                if moved.is_err() {
+                    return Err(SshError::Timeout);
+                }
                 if matches!(step_timeout(self.session.remove_file(temp.clone())).await, Ok(Ok(()))) {
                     let _ = step_timeout(self.session.remove_file(marker.clone())).await;
                 }
@@ -583,6 +622,11 @@ mod tests {
         assert!(!expired_owned(OWNER_MAGIC, 0, 1, 90000, false));
         assert!(!expired_owned(OWNER_MAGIC, 90000, 90000, 1, false));
         assert!(!expired_owned(OWNER_MAGIC, 1, 1, 86401, false));
+        // A marker whose writer died before writing the magic (0 bytes / prefix) is
+        // still ours and must be swept once it is old enough.
+        assert!(expired_owned(b"", 1, 1, 90000, false));
+        assert!(expired_owned(&OWNER_MAGIC[..4], 1, 1, 90000, false));
+        assert!(!expired_owned(b"XSSH-STAGING-V2\n", 1, 1, 90000, false));
         assert!(owned_names("report.xssh-part-0123456789abcdef0123456789abcdef").is_none());
         assert!(owned_names("report.xssh-part-deadbeef").is_none());
         assert!(owned_names("report.xssh-old-deadbeef").is_none());
@@ -617,5 +661,7 @@ mod tests {
         assert_eq!(parent("/"), "/");
         // Windows OpenSSH 的 SFTP 路径长这样。
         assert_eq!(parent("/C:/Users/user"), "/C:/Users");
+        // A bare relative path's parent is the current directory, not the root.
+        assert_eq!(parent("link"), ".");
     }
 }

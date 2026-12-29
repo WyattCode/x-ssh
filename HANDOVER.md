@@ -1,3 +1,39 @@
+# 会话记录:M3.266(2026-12-29,全面审查项目:桌面终端 / IME 深审 + Rust 核心二轮审查 + 修复 14 条)
+
+## 审查方式
+
+- 2 个只读审查代理:一个深审桌面终端面(`TerminalView.vue`、`imeBridge.ts`、`imeSync.ts`、`webglAtlasPatch.ts`、`terminalBuffer.ts`、`terminalLinks.ts`、`osc52.ts`),一个二轮审 Rust 核心(`terminal.rs`、`ssh.rs`、`sftp.rs`、`forward.rs`、`xssh-ffi/lib.rs`)。共确认 16 条(终端 7 + Rust 9;P2 5 / P3 11),14 条修复,2 条(Rust FFI 两处结构性限制)记录为已知问题 / 契约说明;另派只读复核代理审本轮 diff。
+
+## 改动
+
+### 桌面终端(`TerminalView.vue`、`lib/terminalModes.ts`、`lib/imeBridge.ts`、`main/ssh.ts`、`preload`)
+- **重挂载回放丢失终端模式**(P2):分屏 / 合屏会拆掉重建 `TerminalView`,新实例拿到的是 256 KiB 截断后的历史回放 —— 头部被裁掉后,`\x1b[?1049h`(备用屏)、`\x1b[?2004h`(bracketed paste)、`\x1b[?1h` 等模式序列不在回放里,tmux / vim 输入在分屏后失效。现在卸载前用 xterm 的 `term.modes` / 缓冲区类型生成模式前导(`lib/terminalModes.ts`,按会话存、取一次即删),经 `ssh.attach(sessionId, preamble)` 由主进程拼在回放前;`sendData` 的历史裁剪改在换行边界切(不再从行中 / 转义序列中 / 代理对中间开始回放)。鼠标上报编码(1006)不在 xterm `IModes` 里,未含。
+- **`scanCwd` 丢掉末尾不完整 OSC 7**(P3):同一块里既有完整 OSC 7 又有下一个的半个前缀时,原来 `oscTail = ''` 把后者丢了;改为保留最后一个完整序列之后的部分。
+- **bracketed paste 里的 CRLF**(P3,`imeBridge.ts` `bracketMultiline`):Windows IME 多行提交带 `\r\n`,原来原样塞进 bracketed paste;改为 `\r\n` → `\n`(仅括号粘贴路径,非括号路径的 1:1 长度规则不变);加测试。
+- **搜索框在 IME 组字中就跑搜索**(P3):`@input` 直接 `runSearch`,拼音组字每步都全屏扫描并滚动视口;加 `compositionstart` / `compositionend` 守卫,提交后再搜。
+- **搜索重开残留旧查询 / 0/0**(P3):`openSearch` 重开后不重跑查询;现在有查询时重跑一次。
+- **`openLink` 未处理拒绝**(P3):`openExternal` 被拒时无提示 + 未处理拒绝;补 `.catch` 弹同一 toast。
+- **WebGL 上下文丢失后不再观察回退画布**(P3):`canvasRo` 只在挂载时观察一次,上下文丢失后 xterm 换新 canvas 不再被观察;抽出 `observeCanvases()`,丢失回调里下一拍重观察。
+
+### Rust 核心(`mobile/core/xssh-core`、`xssh-ffi`)
+- **改名超时被当成"没搬走"并删掉恢复标记**(P2,`sftp.rs` `upload`):覆盖上传时 `rename(target → backup)` 超时(10s)但服务端可能仍在 35s 内执行 —— 原来删临时文件和 `.xssh-owner-<id>` 标记,原文件成了无标记的 `.xssh-old-<id>`,永远不被恢复。现在超时保留临时文件和标记并返回 `SshError::Timeout`;只有服务端明确拒绝(`Ok(Err)`)才清理。
+- **悬空相对符号链接解析到根 / 吞掉 `read_link` 超时**(P2,`sftp.rs` `parent` / `upload`):`parent("link")` 原来返回 `/`,`join("/", "target")` 变成 `/target`;`read_link` 超时落到 `_ => path` 会直接覆盖链接本身。现在裸相对路径的上一级是 `.`;超时上抛(`Ok(Err)` 才回退原路径);加测试。
+- **取消 / 出错后仍等租约刷新**(P2,`sftp.rs` `upload`):`refreshed`(`rewind` + `write_all` + `shutdown`,各 10s)原来无条件 await,取消后清理前还多等最多 30s;只在 `outcome` 为 `Ok` 时刷新。
+- **`tick()` 的 `stop_sync` 绕过组合字符上限**(P3,`terminal.rs`):`CSI ?2026h` 缓冲最多 2 MiB 在 150ms 超时时一次性回放,不经过 `trim_cursor_cells`;补一次调用。
+- **`open_channel` 失败留下旧的 `shell_channel` 登记**(P3,`ssh.rs`):`request_pty` / `request_shell` 失败或超时后,之前登记的通道 id 没恢复 —— 死通道迟到的数据 / 关闭会被当成下一个 shell 的;失败路径恢复原值。
+- **中断的 `create_temp` 留下 0 字节标记永不清理**(P3,`sftp.rs`):`sweep_owned` 只认完整 `OWNER_MAGIC`;现在前缀(含空)也算自己的、超过 TTL 照样清;加测试。
+- **隐藏宽字符在 `screen_lines()` 少一列**(P3,`terminal.rs`):conceal 的宽字符只补一个空格、占位单元被跳过;占位单元带 `HIDDEN` 时也补空格;加测试。
+- **`TransferListener::progress` 重入契约**(P2,`xssh-ffi/lib.rs`):回调在运行时内部同步调用,同线程再进阻塞 FFI 会 panic;Kotlin 侧回调只写 StateFlow + 读原子布尔,不触发;补契约注释(不在这里调阻塞 FFI / 不抛异常)。
+- 考虑未改:`Session::disconnect` 持 `Mutex<Ssh>` 跨网络等待(最长 ~9s),并发 `open_shell` / `forwards` 会被挡住;改法要把 FFI 层 `Mutex<Ssh>` 拆成共享访问,风险大,现有客户端都在工作线程调用,记入 `mobile/HANDOVER` 已知问题。
+
+## 验证
+
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **130 文件 1164 通过 | 2 skip**(新增 5 项:`terminalModes` 4 项、`bracketMultiline` CRLF 1 项);`electron-vite build` 通过。
+- Rust:`cargo test --workspace` 77 通过(live_ssh 7 ignored;新增断言在既有测试内);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.265(2026-12-29,全面审查项目:桌面主进程 index.ts / ssh.ts 全量审查 + 修复 19 条已确认缺陷)
 
 ## 审查方式

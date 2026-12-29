@@ -299,6 +299,10 @@ impl From<xssh_core::sftp::RemoteEntry> for RemoteEntry {
 }
 
 /// 传输进度(宿主实现)。返回 false = 取消。
+///
+/// 回调在核心的传输线程上、且**在运行时内部**同步调用:不要在这里调会阻塞的 FFI 方法
+/// (`Session::disconnect` / `Sftp` 的其它操作)—— 同一线程再进 `block_on` 会 panic;
+/// 也**不要抛异常**(uniffi 会把回调异常变成 panic,越过上传的临时文件清理)。
 #[uniffi::export(with_foreign)]
 pub trait TransferListener: Send + Sync {
     fn progress(&self, done: u64, total: u64) -> bool;

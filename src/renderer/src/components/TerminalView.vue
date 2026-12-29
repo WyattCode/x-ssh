@@ -18,6 +18,7 @@ import { TERMINAL_URL_REGEX } from '../lib/terminalLinks'
 import { terminalBufferText } from '../lib/terminalBuffer'
 import { createReleaseCopy } from '../lib/releaseCopy'
 import { patchWebglAddon } from '../lib/webglAtlasPatch'
+import { saveTerminalModes, takeTerminalModes } from '../lib/terminalModes'
 import { useSessions } from '../stores/sessions'
 import {
   DEFAULT_BINDINGS,
@@ -85,9 +86,15 @@ function scanCwd(data: string): void {
   const re = /\x1b\]7;([^\x07\x1b]*)(?:\x07|\x1b\\)/g
   let m: RegExpExecArray | null
   let last: string | undefined
-  while ((m = re.exec(oscTail))) last = m[1]
+  let lastEnd = 0
+  while ((m = re.exec(oscTail))) {
+    last = m[1]
+    lastEnd = m.index + m[0].length
+  }
   if (last === undefined) return
-  oscTail = ''
+  // Keep what follows the last complete sequence: it may be the start of
+  // another OSC 7 split across chunks that the next chunk completes.
+  oscTail = oscTail.slice(lastEnd)
   let p = last
   if (p.startsWith('file://')) {
     const slash = p.indexOf('/', 7)
@@ -469,7 +476,23 @@ function onSearchEsc(e: KeyboardEvent): void {
 }
 function openSearch(): void {
   searchBar.open = true
-  nextTick(() => searchEl.value?.select())
+  nextTick(() => {
+    searchEl.value?.select()
+    // Reopening keeps the last query: run it again so the highlights and the
+    // count match what the box shows instead of staying at 0/0.
+    if (searchBar.query) runSearch(true)
+  })
+}
+/** Search input: skip the half-composed IME draft (pinyin etc.); the commit
+ *  runs the search once. */
+const searchComposing = ref(false)
+function onSearchInput(e: Event): void {
+  if (searchComposing.value || (e as InputEvent).isComposing) return
+  runSearch(true)
+}
+function onSearchCompositionEnd(): void {
+  searchComposing.value = false
+  runSearch(true)
 }
 function closeSearch(): void {
   searchBar.open = false
@@ -668,9 +691,12 @@ function onDprChange(): void {
  *  URL the remote host printed can't launch a local protocol handler. A refusal
  *  (bad scheme / no OS handler) is surfaced instead of silently doing nothing. */
 function openLink(uri: string): void {
-  void window.api.openExternal(uri).then((ok) => {
-    if (!ok) toast(t('term.linkOpenFail'), 'error')
-  })
+  void window.api
+    .openExternal(uri)
+    .then((ok) => {
+      if (!ok) toast(t('term.linkOpenFail'), 'error')
+    })
+    .catch(() => toast(t('term.linkOpenFail'), 'error'))
 }
 
 onMounted(() => {
@@ -783,25 +809,13 @@ onMounted(() => {
     { capture: true, signal: imeAbort.signal }
   )
 
-  try {
-    webgl = new WebglAddon()
-    term.loadAddon(webgl)
-    patchWebglAddon(webgl) // glyph-atlas workarounds for addon-webgl 0.18, see lib/webglAtlasPatch
-    webgl.onContextLoss(() => {
-      webgl?.dispose()
-      webgl = null
-    })
-  } catch {
-    webgl = null
-    /* WebGL unavailable — falls back to canvas/DOM renderer */
-  }
   // The WebGL renderer sizes its canvas from its own device-pixel ResizeObserver and then
   // asks for a redraw on the NEXT frame — resizing a canvas clears it, so one black frame
   // was presented in between (folding the host rail made the whole terminal blink). This
   // observer is created after xterm's, so it runs after it in the same delivery, and it
   // repaints before the frame is shown.
-  try {
-    canvasRo = new ResizeObserver(() => paintNow())
+  const observeCanvases = (): void => {
+    if (!canvasRo || !el.value) return
     for (const c of el.value.querySelectorAll('.xterm-screen canvas')) {
       try {
         canvasRo.observe(c, { box: 'device-pixel-content-box' })
@@ -809,6 +823,27 @@ onMounted(() => {
         canvasRo.observe(c)
       }
     }
+  }
+  try {
+    webgl = new WebglAddon()
+    term.loadAddon(webgl)
+    patchWebglAddon(webgl) // glyph-atlas workarounds for addon-webgl 0.18, see lib/webglAtlasPatch
+    webgl.onContextLoss(() => {
+      webgl?.dispose()
+      webgl = null
+      // xterm falls back to its DOM/canvas renderer with a fresh canvas: observe
+      // it too, or the one-frame black flash comes back for the rest of the session.
+      setTimeout(() => {
+        if (!unmounted) observeCanvases()
+      }, 0)
+    })
+  } catch {
+    webgl = null
+    /* WebGL unavailable — falls back to canvas/DOM renderer */
+  }
+  try {
+    canvasRo = new ResizeObserver(() => paintNow())
+    observeCanvases()
   } catch {
     canvasRo = null
   }
@@ -1004,8 +1039,9 @@ onMounted(() => {
   // can pause while they read (and show a "jump to bottom" pill).
   term.onScroll(() => updateScrollState())
   // Now that the listener exists, let main release what the shell printed
-  // before this component mounted (MOTD, first prompt).
-  window.api.ssh.attach(props.sessionId)
+  // before this component mounted (MOTD, first prompt). On a remount (pane
+  // split) the modes saved by the previous instance are re-asserted first.
+  window.api.ssh.attach(props.sessionId, takeTerminalModes(props.sessionId))
 
   ro = new ResizeObserver(() => scheduleFit())
   ro.observe(el.value)
@@ -1123,6 +1159,9 @@ defineExpose({
 
 onBeforeUnmount(() => {
   unmounted = true
+  // Remember the terminal modes so a remounted terminal (pane split) can
+  // re-assert them on top of the replayed history.
+  if (term) saveTerminalModes(props.sessionId, term)
   if (fitTimer) clearTimeout(fitTimer)
   dprMql?.removeEventListener('change', onDprChange)
   dprMql = null
@@ -1161,7 +1200,9 @@ onBeforeUnmount(() => {
         @keydown.enter.exact="onSearchEnter($event, true)"
         @keydown.shift.enter="onSearchEnter($event, false)"
         @keydown.esc="onSearchEsc($event)"
-        @input="runSearch(true)"
+        @compositionstart="searchComposing = true"
+        @compositionend="onSearchCompositionEnd"
+        @input="onSearchInput"
       />
       <span v-if="searchBar.query" class="sb-count" :class="{ none: searchHits.count === 0 }" role="status" aria-live="polite">
         {{

@@ -2414,8 +2414,8 @@ function registerIpc(): void {
   on(IPC.sshResize, (_e, sessionId: string, cols: number, rows: number) => {
     sshManager?.resize(sessionId, cols, rows)
   })
-  on(IPC.sshAttach, (_e, sessionId: string) => {
-    sshManager?.attach(sessionId)
+  on(IPC.sshAttach, (_e, sessionId: string, preamble?: unknown) => {
+    sshManager?.attach(sessionId, typeof preamble === 'string' ? preamble.slice(0, 256) : undefined)
   })
   handle(IPC.sshPing, async (_e, sessionId: unknown) => {
     if (!sshManager || typeof sessionId !== 'string') return null

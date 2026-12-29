@@ -245,7 +245,14 @@ export class SshManager {
         const excess = h.size - SshManager.HISTORY_MAX
         const first = h.chunks[h.head]
         if (first.length <= excess) { h.size -= first.length; h.chunks[h.head++] = '' }
-        else { h.chunks[h.head] = first.slice(excess); h.size -= excess }
+        else {
+          // Cut at a line boundary: a replay (attach after a pane remount) that
+          // starts mid-line / mid-escape-sequence / mid-surrogate showed garbage.
+          const nl = first.indexOf('\n', excess)
+          const cut = nl >= 0 && nl - excess < 4096 ? nl + 1 : excess
+          h.chunks[h.head] = first.slice(cut)
+          h.size -= cut
+        }
       }
       if (h.head > 1024) { h.chunks = h.chunks.slice(h.head); h.head = 0 }
     }
@@ -270,18 +277,19 @@ export class SshManager {
 
   /** The renderer's terminal for this session is now listening: stop parking
    *  output and flush what arrived since the shell opened. */
-  attach(sessionId: string): void {
+  attach(sessionId: string, preamble = ''): void {
     const session = this.sessions.get(sessionId)
     if (!session) return
     if (session.attached) {
       // A terminal was mounted again for a live session (its tab went side by side,
       // so the pane tree changed shape and the old terminal was torn down). Give the
-      // new one what the old was showing: the retained output, replayed in order.
-      // Only the screen state matters, and the app's own startup clears the screen
-      // once, so the replay lands on the same picture.
+      // new one what the old was showing: the retained output, replayed in order,
+      // after the mode preamble the old terminal saved (the head of the retained
+      // output may no longer contain the sequences that set those modes).
       const h = session.history
       const text = h ? h.chunks.slice(h.head).join('') : ''
-      if (text && !this.sender.isDestroyed()) this.sender.send(IPC.sshData, { sessionId, data: text })
+      const data = preamble + text
+      if (data && !this.sender.isDestroyed()) this.sender.send(IPC.sshData, { sessionId, data })
       return
     }
     session.attached = true

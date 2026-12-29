@@ -2519,6 +2519,8 @@ adb shell input swipe 2134 113 2134 113 80   # 80ms 的零长度 swipe
 - [ ] iOS `Backend` 仍是单条串行队列(`send` / `tick` / `resize` / 转发共用):写卡住(最长 10 秒)时 `tick` 也停,背压 + 写的停顿和 Android 修 M3.262 前一样(超时后自愈)。要修得拆出写队列;本机无 `Core/XSSHCore.xcframework`,没动 Swift。
 - [ ] 平板 / Duo 在文件页时会话断了会立刻自动重连(手机端 M3.263 已修:退回终端摆「已断开 · 重新连接」)。平板 / Duo 只摘掉了文件页标记;要一致得同样把已断会话带进 TerminalScreen。
 - [ ] `Shell::write` 超时会泄漏 russh 通道窗口额度(russh 0.63.3 在 `reserve_owned` 完成前就扣了 `window_size`,超时取消不还;反复超时会把发送窗口越缩越小)。上游问题,要修得避开取消点或换新版 russh。
+- [ ] FFI `Session::disconnect` 持 `Mutex<Ssh>` 跨网络等待(`close_all_forwards` + 目标 / 跳板断开,最坏 ~9s):并发 `open_shell` / `open_sftp` / `forwards` 会被挡住。现有客户端都在工作线程调用(不会 ANR),要修得把 FFI 层 `Mutex<Ssh>` 拆成共享访问,风险大,暂缓。
+- [ ] FFI `TransferListener::progress` 在运行时内部同步调用:宿主回调里不能调阻塞 FFI(同线程再进 `block_on` 会 panic)、不能抛异常(uniffi 变 panic)。Kotlin 回调只写 StateFlow + 读原子布尔,不触发;契约已写在 trait 注释里。
 - [x] ~~窗口高度压到 ~480dp(直板机横屏更矮)时,「连接失败」这类居中卡片的按钮一进来是被切掉一半的~~ 已修(M3.262):平板 / 横屏卡片的正文可滚,按钮钉在卡片底部不再跟着滚出屏幕。
 - [x] ~~M3.55 六条只做过编译 + 单测~~ 已在真机逐条复核(M3.56);折痕那条只到"现象上没问题",
       缺阴性对照。复核中揪出并修掉 `FLAG_SECURE` 摘不掉。

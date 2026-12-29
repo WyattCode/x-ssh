@@ -38,6 +38,10 @@ describe('bracketMultiline', () => {
   it('handles a tail-only commit that starts with a line break', () => {
     expect(bracketMultiline('\n3. 水饺', true)).toBe('\x1b[200~\n3. 水饺\x1b[201~')
   })
+
+  it('normalizes CRLF inside a bracketed paste', () => {
+    expect(bracketMultiline('a\r\nb', true)).toBe('\x1b[200~a\nb\x1b[201~')
+  })
 })
 
 describe('redactForTrace', () => {
