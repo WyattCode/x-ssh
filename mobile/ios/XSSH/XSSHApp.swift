@@ -288,7 +288,7 @@ struct RootView: View {
                 pokeClock.lastTouch = point
                 pokeClock.lastTouchAt = Date()
                 // 抽屉展开时只有碰会话区域(分界线右边)才算;收起时碰屏幕任何地方都让左边缘的小把手出来。
-                guard sizeClass == .regular, !listVisible || x > sidebarWidth else { return }
+                guard sizeClass == .regular, !listVisible || x > CGFloat(shownSidebarWidth) else { return }
                 if !handleShown || Date().timeIntervalSince(pokeClock.last) > 0.5 { pokeHandle() }
             }
             .frame(width: 0, height: 0)
@@ -517,7 +517,15 @@ struct RootView: View {
         let collapse = sizeClass == .regular && drawerOpen && !halfFolded
         // 点的就是正在跑的那台:直接回到它,别断了重连。已经被用户断开的不算(退出后收场动画的那一小段里它还在 `active` 里,
         // 这时再点同一台,以前会「回到」一条已经断掉的会话,连不上也退不出;现在新连一条)。
-        if let current = active, current.host.id == host.id, !current.isEnded, !current.userDisconnected {
+        // 连接目标(地址 / 端口 / 用户名 / 认证 / 凭据)改过了就不算「同一台」:
+        // 复用旧会话等于编辑没生效(和 Android 的 connectKey 一样)。
+        let wantedKey = [
+            host.address, String(host.port), host.username, host.authKind.rawValue,
+            hosts.credentials(for: host).password, hosts.credentials(for: host).privateKey,
+            hosts.credentials(for: host).passphrase,
+        ].joined(separator: "\u{0}")
+        if let current = active, current.host.id == host.id, current.connectKey == wantedKey,
+           !current.isEnded, !current.userDisconnected {
             compactColumn = .detail
             if collapse { setDrawer(false) }
             return

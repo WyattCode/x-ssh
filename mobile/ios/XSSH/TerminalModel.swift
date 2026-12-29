@@ -28,6 +28,10 @@ final class TerminalModel: Identifiable {
     private let credentials: Credentials
     private(set) var knownKey: String?
 
+    /// 建这条会话时的连接目标(地址 / 端口 / 用户名 / 认证方式 / 凭据)。编辑主机后
+    /// 和新的配置比:不一样就不复用旧会话(和 Android 的 connectKey 一致)。
+    let connectKey: String
+
     private(set) var state: State = .idle {
         didSet {
             if state == .connected, oldValue != .connected { connectedAt = Date() }
@@ -39,6 +43,8 @@ final class TerminalModel: Identifiable {
                 if oldValue == .connected { connEpoch += 1 }
                 forwardError = nil
                 forwardBusy = false
+                // 会话没了,端口转发面板也关掉(留着只会对着「已结束」报未连接)。
+                showsForwards = false
             }
         }
     }
@@ -154,6 +160,10 @@ final class TerminalModel: Identifiable {
         self.host = host
         self.credentials = credentials
         self.knownKey = knownKey
+        connectKey = [
+            host.address, String(host.port), host.username, host.authKind.rawValue,
+            credentials.password, credentials.privateKey, credentials.passphrase,
+        ].joined(separator: "\u{0}")
         // 接着外接键盘时系统本来就不弹软键盘,但隐形输入框得是第一响应者,实体键盘的字才进得来:
         // 默认不弹软键盘不能连带让外接键盘打不了字。外接键盘接上就当作「要键盘」,拔掉就收回。
         #if targetEnvironment(simulator)
@@ -251,6 +261,17 @@ final class TerminalModel: Identifiable {
         let size = measured ?? (80, 24)
         connectedSize = size
         connectedCell = cell
+        // 重连是一台新后端:上一次会话的标题不会自己回来,选区 / 光标 / 滚动位置也不能
+        // 带到空画面上(原来只清了 rows,旧标题一直挂在导航栏上)。
+        title = ""
+        rows = []
+        selection = nil
+        cursor = CursorState(col: 0, row: 0, visible: true)
+        scrollOffset = 0
+        historyLen = 0
+        onAltScreen = false
+        resetAltScroll()
+        pendingBarOffset = nil
         state = .connecting
         let config = HostConfig(
             host: host.address, port: UInt16(clamping: host.port), username: host.username,
@@ -354,6 +375,8 @@ final class TerminalModel: Identifiable {
             historyLen = Int(view.history)
             onAltScreen = view.altScreen
             selection = view.selection
+            // 拖滚动条记下的目标位置:帧追上来了就清掉。
+            if let pending = pendingBarOffset, !onAltScreen, scrollOffset == pending { pendingBarOffset = nil }
             backend.ackFrame()
         case .title(let t): title = t
         case .closed(let status): if state == .connected { state = .closed(exitStatus: status) }
@@ -489,18 +512,30 @@ final class TerminalModel: Identifiable {
         return true
     }
 
+    /// 拖滚动条时已经命令到的位置:barOffset(普通屏)要等下一帧才更新,快速拖动时
+    /// 两次事件之间它还是旧值,差值会重复叠加(滑块冲过头)。帧追上来时清掉。
+    private var pendingBarOffset: Int?
+
     /// 拖滚动条:直接滚到离底部 `offset` 行的位置(0 = 贴底)。
     func scrollTo(offset: Int) {
         let target = max(0, min(offset, barHistory))
-        let delta = target - barOffset
+        // 备用屏的 barOffset(altPos)是同步记账的;普通屏用记下的目标当基准。
+        let current = onAltScreen ? barOffset : (pendingBarOffset ?? barOffset)
+        let delta = target - current
         guard delta != 0 else { return }
-        if onAltScreen { scroll(lines: delta, maxEvents: 40) } else { backend.scroll(lines: Int32(delta)) }
+        if onAltScreen {
+            scroll(lines: delta, maxEvents: 40)
+        } else {
+            pendingBarOffset = target
+            backend.scroll(lines: Int32(delta))
+        }
     }
 
     /// 拖动滚动:普通屏滚回滚历史;备用屏(vim / less)开了 alternateScroll 就发方向键。
     func scroll(lines: Int, maxEvents: Int = 10) {
         guard lines != 0 else { return }
         userActive = true
+        pendingBarOffset = nil
         let term = backend.currentTerm
         let modes = term.inputModes()
         guard modes.altScreen else {

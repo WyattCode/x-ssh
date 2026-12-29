@@ -70,6 +70,10 @@ struct TerminalScreen: View {
             pressStart = nil
             selecting = false
             menuAnchor = nil
+            scrolling = false
+            dragLast = 0
+            barDragging = false
+            pinchBase = nil
         }
     }
 
@@ -344,6 +348,17 @@ struct TerminalScreen: View {
         return DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { v in
                 let p = v.location
+                // 新手势(上一次可能被系统手势打断、没走 onEnded):从头记账 ——
+                // 否则 pressStart 卡在旧值,下一次触摸滚动会按旧 dragLast 跳、长按选择也起不来。
+                if pressStart != nil && v.startLocation != pressStart {
+                    pressTask?.cancel()
+                    pressTask = nil
+                    pressStart = nil
+                    scrolling = false
+                    dragLast = 0
+                    selecting = false
+                    menuAnchor = nil
+                }
                 if selecting {
                     let c = cell(p)
                     model.selectUpdate(row: c.row, col: c.col, rightHalf: c.right)
@@ -352,6 +367,7 @@ struct TerminalScreen: View {
                 if pressStart == nil {
                     pressStart = v.startLocation
                     scrolling = false
+                    dragLast = 0
                     pressTask = Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(400))
                         guard !Task.isCancelled, !scrolling, let start = pressStart else { return }

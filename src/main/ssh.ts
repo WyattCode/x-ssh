@@ -120,7 +120,19 @@ export class KeyError extends Error {
   key?: string
   keyHost?: string
   keyPort?: number
-  constructor(message: string, opts?: { code?: string; key?: string; keyHost?: string; keyPort?: number }) {
+  transient?: boolean
+  retryDelayMs?: number
+  constructor(
+    message: string,
+    opts?: {
+      code?: string
+      key?: string
+      keyHost?: string
+      keyPort?: number
+      transient?: boolean
+      retryDelayMs?: number
+    }
+  ) {
     super(message)
     Object.assign(this, opts)
   }
@@ -516,7 +528,14 @@ export class SshManager {
       let settled = false
       const fail = (
         msg: string,
-        keyErr?: { code?: string; key?: string; keyHost?: string; keyPort?: number }
+        keyErr?: {
+          code?: string
+          key?: string
+          keyHost?: string
+          keyPort?: number
+          transient?: boolean
+          retryDelayMs?: number
+        }
       ): void => {
         if (settled) return
         settled = true
@@ -531,14 +550,25 @@ export class SshManager {
         .catch((e) => {
           const raw = (e as Error).message
           fail(friendlyError(raw), {
-            code: passphraseConnectCode(raw, !!jump.passphrase)
+            code: raw === 'no-private-key'
+              ? 'no-private-key'
+              : (passphraseConnectCode(raw, !!jump.passphrase) ??
+                (isAuthConnectError(raw) ? 'auth_failed' : undefined))
           })
         })
+      client.on('close', () => {
+        // Closed before ready / before the tunnel opened with no 'error' event:
+        // settle instead of hanging until the outer connect timeout.
+        fail('jump-connect-failed', { code: 'jump-connect-failed' })
+      })
       client.on('error', (err) => {
         if (!keyRejected) {
           const raw = err.message
           return fail(friendlyError(raw), {
-            code: passphraseConnectCode(raw, !!jump.passphrase)
+            code: passphraseConnectCode(raw, !!jump.passphrase) ??
+              (isAuthConnectError(raw) ? 'auth_failed' : undefined),
+            transient: isTransientConnectError(raw),
+            retryDelayMs: penaltyRetryDelayMs(raw)
           })
         }
         const jumpKeyCode = keyUnknown ? 'host_key_unknown' : 'host_key_changed'
@@ -691,11 +721,20 @@ export class SshManager {
           const atyp = buf[3]
           let hdrLen = 4
           if (atyp === 1) hdrLen += 4
-          else if (atyp === 3) hdrLen += 1 + buf[4]
-          else if (atyp === 4) hdrLen += 16
+          else if (atyp === 3) {
+            // The domain length byte itself may not have arrived yet (a 4-byte
+            // chunk): reading buf[4] would be undefined → NaN header length.
+            if (buf.length < 5) return
+            hdrLen += 1 + buf[4]
+          } else if (atyp === 4) hdrLen += 16
           else return fail('socks5-addr-type')
           if (buf.length < hdrLen + 2) return
           const leftover = buf.slice(hdrLen + 2)
+          // Pause before detaching the only 'data' listener: removing the last
+          // listener does not pause the socket, so bytes arriving in the gap
+          // before ssh2 attaches its own listener would be lost. ssh2 resumes
+          // the socket once it is listening.
+          sock.pause()
           cleanup()
           if (leftover.length) sock.unshift(leftover)
           res()
@@ -734,6 +773,9 @@ export class SshManager {
         if (idx < 0) return
         const head = buf.slice(0, idx + 4).toString('utf8')
         const leftover = buf.slice(idx + 4)
+        // Same as the SOCKS5 handshake: pause so no tunneled bytes are lost
+        // between detaching our listener and ssh2 resuming the socket.
+        sock.pause()
         cleanup()
         const status = /^HTTP\/1\.[01]\s+(\d+)/.exec(head)
         const code = status ? Number(status[1]) : 0
@@ -1299,6 +1341,12 @@ export class SshManager {
    *  stream, forwards, suppression timer, sync watchers and sftp. Idempotent —
    *  a close handler racing disconnect() must not double-free. */
   private releaseSessionResources(sessionId: string): void {
+    // 握手期间 disconnect() 的代理 socket:别让它等到 15 秒握手超时。
+    const pending = this.handshakeSockets.get(sessionId)
+    if (pending) {
+      this.handshakeSockets.delete(sessionId)
+      for (const sock of pending) sock.destroy()
+    }
     const s = this.sessions.get(sessionId)
     if (!s) return
     if (s.suppressTimer) {
@@ -1635,8 +1683,24 @@ export class SshManager {
         jumpClient = jc
       } catch (err) {
         this.sessions.delete(id)
-        const e = err as Error & { code?: string; key?: string; keyHost?: string; keyPort?: number }
-        return { ok: false, error: e.message, code: e.code, key: e.key, keyHost: e.keyHost, keyPort: e.keyPort }
+        const e = err as Error & {
+          code?: string
+          key?: string
+          keyHost?: string
+          keyPort?: number
+          transient?: boolean
+          retryDelayMs?: number
+        }
+        return {
+          ok: false,
+          error: e.message,
+          code: e.code,
+          key: e.key,
+          keyHost: e.keyHost,
+          keyPort: e.keyPort,
+          transient: e.transient,
+          retryDelayMs: e.retryDelayMs
+        }
       }
     }
 
@@ -1644,7 +1708,9 @@ export class SshManager {
     // through the proxy so the target reachable only via it can be connected.
     if (params.proxy && !config.sock) {
       try {
-        const psock = await this.connectProxy(params.proxy, params.host, port)
+        // Track the handshake socket so disconnect() destroys it at once
+        // instead of waiting out the 15 s proxy handshake timeout.
+        const psock = await this.connectProxy(params.proxy, params.host, port, (s) => this.trackHandshakeSocket(id, s))
         if (!stillWanted()) {
           psock.destroy()
           return { ok: false, error: 'session-missing' }
@@ -1717,8 +1783,11 @@ export class SshManager {
       }
 
       const connectTimer = setTimeout(() => {
-        this.disconnect(id)
+        // Settle first: disconnect() ends the client, whose 'close' handler
+        // would otherwise settle this promise as session-missing before the
+        // timeout result is recorded.
         settle({ ok: false, error: 'connect-timeout', transient: true })
+        this.disconnect(id)
       }, params.readyTimeoutMs ?? 60_000)
       connectTimer.unref?.()
       this.emit({ sessionId: id, status: 'connecting' })
@@ -1946,14 +2015,36 @@ export class SshManager {
         // (a lingering listener kept its local port busy for the next connect).
         this.releaseSessionResources(id)
         this.sessions.delete(id)
+        // Closed before the handshake finished (disconnect() during auth, or
+        // the server sent SSH_MSG_DISCONNECT with no error): settle now —
+        // waiting for the 60 s connectTimer used to report a cancelled connect
+        // as a transient connect-timeout (and auto-retry it).
+        if (!settled) {
+          settle(
+            session
+              ? { ok: false, error: 'connection-lost', transient: true }
+              : { ok: false, error: 'session-missing' }
+          )
+        }
       })
 
       try {
         client.connect(config)
       } catch (err) {
+        const raw = (err as Error).message
         if (jumpClient) jumpClient.end()
+        ;(config.sock as Duplex | Socket | undefined)?.destroy()
         this.sessions.delete(id)
-        settle({ ok: false, error: friendlyError((err as Error).message) })
+        // ssh2 parses the key synchronously inside connect(): an encrypted key
+        // with no / wrong passphrase throws here, so this path needs the same
+        // machine code as the authConfig catch — otherwise the renderer never
+        // prompts for the passphrase and keeps retrying a key that can't load.
+        settle({
+          ok: false,
+          error: friendlyError(raw),
+          code: passphraseConnectCode(raw, !!params.passphrase) ??
+            (isAuthConnectError(raw) ? 'auth_failed' : undefined)
+        })
       }
     })
   }
@@ -1972,8 +2063,11 @@ export class SshManager {
         resolve(r)
       }
       const connectTimer = setTimeout(() => {
-        this.disconnect(id)
+        // Settle first: disconnect() ends the client, whose 'close' handler
+        // would otherwise settle this promise as session-missing before the
+        // timeout result is recorded.
         settle({ ok: false, error: 'connect-timeout', transient: true })
+        this.disconnect(id)
       }, params.readyTimeoutMs ?? 60_000)
       connectTimer.unref?.()
       this.emit({ sessionId: id, status: 'connecting' })
@@ -2342,6 +2436,25 @@ export class SshManager {
     string,
     { localSize: number; remoteSize: number; remoteMtimeMs: number; path?: string }
   >()
+
+  /** 连接握手期间开出来的 socket(代理):会话还没有自己的 client 时,
+   *  disconnect() 要能立刻把它们关掉(否则要等 15 秒代理握手超时)。 */
+  private handshakeSockets = new Map<string, Set<Socket>>()
+
+  private trackHandshakeSocket(id: string, sock: Socket): void {
+    let set = this.handshakeSockets.get(id)
+    if (!set) {
+      set = new Set()
+      this.handshakeSockets.set(id, set)
+    }
+    set.add(sock)
+    sock.once('close', () => {
+      const cur = this.handshakeSockets.get(id)
+      if (!cur) return
+      cur.delete(sock)
+      if (!cur.size) this.handshakeSockets.delete(id)
+    })
+  }
 
   private statSize(sftp: SFTPWrapper, path: string): Promise<number> {
     return new Promise((res, rej) =>

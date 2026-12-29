@@ -1,3 +1,36 @@
+# 会话记录:M3.275(2026-12-30,全面审查项目:桌面 ssh.ts 连接半区三审 + iOS 模型/界面三审 + 修复 12 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `src/main/ssh.ts` 连接半区三审(`connect` / 跳板机 / 代理握手 / 主机密钥 / 认证 / `disconnect`);2) iOS `TerminalModel.swift` / `TerminalScreen.swift` / `XSSHApp.swift` 三审(状态机、滚动、手势、焦点、导航)。共确认 13 条(桌面 6 + iOS 7;P2 6 / P3 7),修复 12 条,1 条(iOS 侧栏手柄手势被取消后仍停在滑开态,平台无取消回调)记录。
+
+## 改动
+
+### 桌面(`src/main/ssh.ts`)
+- **代理握手摘掉唯一 data 监听后 socket 仍在流动,隧道首包可能丢**(P2,SOCKS5 / HTTP CONNECT 握手):`cleanup()` 后 `unshift(leftover)` / `res()`,在 ssh2 挂上自己的监听前到达的字节(SSH banner)被丢。现在 `cleanup()` 前 `sock.pause()`(ssh2 监听后自己 `resume()`)。
+- **SOCKS5 CONNECT 应答在 4 字节时读 `buf[4]`**(P2):`atyp === 3` 时域名长度字节还没到时 `buf[4]` 为 undefined → `hdrLen = NaN` → 提前 `res()` 并把头部当隧道数据。补 `buf.length < 5` 检查。
+- **握手未完成时客户端关闭不 settle**(P2,`connect` 的 `close` 处理):`disconnect()` 在认证中途调 `client.end()`、或服务端发 `SSH_MSG_DISCONNECT` 时只来 `close` 不来 `error` → Promise 挂到 60 秒 `connectTimer` 才以 `connect-timeout`(transient) 结算(用户取消的连接 60 秒后被自动重试)。`close` 处理里未结算时按 `session-missing`(已断开)/ `connection-lost`(transient) 结算;`connectTimer` 改为先 `settle` 再 `disconnect`(否则被 close 抢先成 session-missing,`connectTimeout.test.ts` 两项)。
+- **同步 `client.connect()` 抛错丢 machine code**(P2):ssh2 在 `connect()` 里同步解析私钥,带口令的密钥没给口令时抛在这里 —— 原来只回 `friendlyError`,没有 `passphraseConnectCode` / `auth_failed` 码,渲染层不弹口令框、还一直重试。补上同样的 code 计算并销毁 `config.sock`。
+- **跳板机失败丢分类**(P3,`connectJump` / `connect` 的 jump catch):`authConfig` 的 `no-private-key`、`error` 的 `auth_failed`、`transient` / `retryDelayMs` 都没传;`connectJump` 还没有 `close` 处理(没 error 的关闭挂到外层超时)。`KeyError` 加 `transient` / `retryDelayMs`,`connect` 的 jump catch 透传;补 `close` 处理。
+- **`connectProxy` 的 `track` 钩子没被 `connect()` 用**(P3):握手期间 `disconnect()` 要等 15 秒代理握手超时。新增 `handshakeSockets` 表 + `trackHandshakeSocket`,`releaseSessionResources` 开头销毁该会话的握手 socket。
+
+### iOS(`mobile/ios/XSSH`)
+- **快速拖滚动条时滚动量重复叠加**(P2,`TerminalModel.swift` `scrollTo` + `TerminalScreen` 滚动条):`barOffset`(普通屏)要等下一帧才更新,两次拖动事件之间按旧值算差值 → 滑块冲过头。记 `pendingBarOffset` 作基准,帧追上(或手势滚动 / 重连)时清。
+- **重连保留上一会话的标题 / 选区 / 光标 / 滚动位置**(P2,`TerminalModel.swift` `connect`):只清了 `rows` —— 旧标题一直挂在导航栏,旧选区 / 光标画在空画面上。进入 `.connecting` 时清标题、行、选区、光标、滚动位置、备用屏状态与 `pendingBarOffset`。
+- **手势被系统打断(没走 `onEnded`)留下粘滞状态**(P2,`TerminalScreen.swift` `terminalDrag`):`pressStart` 卡旧值 → 下一次触摸滚动按旧 `dragLast` 跳、长按选择起不来。`onChanged` 发现 `startLocation` 变了就当新手势重置;`onDisappear` 另清 `scrolling` / `dragLast` / `barDragging` / `pinchBase`。
+- **编辑正在连着的主机的连接参数后仍复用旧会话**(P2,`XSSHApp.swift` `open`):只比 `host.id` —— 改地址 / 端口 / 用户 / 认证 / 凭据后点回那台还是旧连接。`TerminalModel` 记 `connectKey`(地址 / 端口 / 用户 / 认证 / 凭据),`open` 要求 `connectKey` 一致才复用(同 Android)。
+- **会话断掉后端口转发面板还开着**(P3,`TerminalModel.swift` `state.didSet`):离开 `.connected` 时 `showsForwards = false`。
+- **TouchSpy 用固定侧栏宽度而不是实际宽度**(P3,`XSSHApp.swift`):半折 / 窄窗时点会话区域不显示手柄;改用 `shownSidebarWidth`。
+- 未改(记录):`SidebarHandle` 拖动手势被系统取消后 `slide` 停在滑开态(SwiftUI 无手势取消回调);下一次拖动会按新 translation 重算。
+
+## 验证
+
+- 桌面:`tsc`(node)通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
+- iOS:`swiftc -parse` 三个改动文件通过。
+- 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.274(2026-12-30,全面审查项目:Rust FFI/开发工具 + Android 数据/加密层二轮 + 修复 14 条)
 
 ## 审查方式
@@ -41,6 +74,7 @@
   2. iOS 新文案 `Timed out. The connection may have dropped.` 没进 `Localizable.xcstrings`(中文会回退英文)—— 补 en / zh-Hans / zh-Hant 三条。
   3. `diskRecords()` 遇到重复 / 空 id 整表返回空,其它唯一 id 主机的不可读密文(明文为空、靠磁盘兜底)会在下一次保存时丢 —— 改为只去掉重复 id 的兜底,其余唯一 id 照常兜底。
 - 复跑:xcstrings JSON 合法;`swiftc -parse` 通过;`git diff --check` 干净。
+- `main` CI `52630246193`(`70cdc04`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
