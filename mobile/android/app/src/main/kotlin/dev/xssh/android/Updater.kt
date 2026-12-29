@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -313,7 +312,9 @@ object AppUpdater {
                 throw e
             } catch (e: UpdateFailure) {
                 if (downloadJob !== self) return@launch
-                withContext(Dispatchers.IO) {
+                // NonCancellable: a cancel racing into this catch must not throw
+                // out of the cleanup and skip the state reset below.
+                withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { part.delete(); dest.delete() }
                 }
                 if (!currentCoroutineContext().isActive) {
@@ -328,7 +329,7 @@ object AppUpdater {
                 _state.value = UpdateState.Failed(e.code, duringDownload = true, release = release)
             } catch (e: Exception) {
                 if (downloadJob !== self) return@launch
-                withContext(Dispatchers.IO) {
+                withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { part.delete(); dest.delete() }
                 }
                 if (!currentCoroutineContext().isActive) {

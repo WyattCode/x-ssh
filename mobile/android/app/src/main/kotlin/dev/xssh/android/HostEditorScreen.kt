@@ -749,9 +749,10 @@ suspend fun buildHostForSave(activity: android.app.Activity, draft: HostDraft): 
             password = plain[0],
             keyData = plain[1],
             keyPassphrase = plain[2],
-            lockedPassword = null,
-            lockedKeyData = null,
-            lockedKeyPassphrase = null,
+            // 解不开(密钥库临时故障)时别丢:那一条留着普通密文兜底,下次保存 / 打开还能解。
+            lockedPassword = if (plain[0].isEmpty() && sealed[0].isNotEmpty()) sealed[0] else null,
+            lockedKeyData = if (plain[1].isEmpty() && sealed[1].isNotEmpty()) sealed[1] else null,
+            lockedKeyPassphrase = if (plain[2].isEmpty() && sealed[2].isNotEmpty()) sealed[2] else null,
         )
     }
     return host.copy(

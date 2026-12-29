@@ -28,6 +28,14 @@
 - 桌面:`tsc`(node)通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint:i18n-mobile` 通过;`git diff --check` 干净。
 - Android 本机无法编译:逐行核对 + 只读审查代理静态审;新增单测(无法本机跑)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52614757806`(`66759bc`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+
+## 复核结果(只读复核代理审 M3.273 diff)
+
+- 桌面改动无缺陷;Android 挑出 2 条并已修:
+  1. `Updater.kt` 的 `UpdateFailure` / `Exception` 清理块用普通 `withContext(Dispatchers.IO)` —— 取消竞态进入时直接抛 `CancellationException`,清理与下面的状态复位都被跳过,`_state` 停在 `Downloading` 后下载再也起不来。三处清理统一 `NonCancellable + Dispatchers.IO`;删掉重复的 `withContext` import。
+  2. `HostEditorScreen.kt` 关锁分支若 `Secrets.open` 失败(密钥库临时故障)返回空明文 + `locked* = null` 会把凭据永久丢掉 —— 解不开的那一条保留普通密文在 `locked*` 兜底(明文非空 / 解成功才清)。
+- 复跑:无桌面改动;逐行核对 Kotlin(本机无法编译)。
 
 ---
 
