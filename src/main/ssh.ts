@@ -636,6 +636,10 @@ export class SshManager {
         rej(new Error(msg))
       }
       sock.on('error', (e) => fail(friendlyError(e.message)))
+      // Proxy closed the connection mid-handshake without an error (or the
+      // caller destroyed the socket): settle now instead of leaving the promise
+      // to the 15 s handshake timer.
+      sock.on('close', () => fail('conn-closed'))
       sock.on('connect', () => {
         const ok = (): void => {
           if (settled) return
@@ -1717,9 +1721,14 @@ export class SshManager {
         }
         psock.on('error', () => undefined)
         config.sock = psock
+        // Handshake done, socket handed to ssh2: no longer a handshake socket.
+        // disconnect() then goes through client.end() (graceful, and does not
+        // destroy a transport shared by other multiplexed sessions).
+        this.untrackHandshakeSocket(id, psock)
       } catch (err) {
         this.sessions.delete(id)
         const msg = (err as Error).message
+        if (!stillWanted()) return { ok: false, error: 'session-missing' }
         const proxyCodes = new Set([
           'proxy-handshake-timeout',
           'socks5-version',
@@ -2448,12 +2457,14 @@ export class SshManager {
       this.handshakeSockets.set(id, set)
     }
     set.add(sock)
-    sock.once('close', () => {
-      const cur = this.handshakeSockets.get(id)
-      if (!cur) return
-      cur.delete(sock)
-      if (!cur.size) this.handshakeSockets.delete(id)
-    })
+    sock.once('close', () => this.untrackHandshakeSocket(id, sock))
+  }
+
+  private untrackHandshakeSocket(id: string, sock: Socket): void {
+    const set = this.handshakeSockets.get(id)
+    if (!set) return
+    set.delete(sock)
+    if (!set.size) this.handshakeSockets.delete(id)
   }
 
   private statSize(sftp: SFTPWrapper, path: string): Promise<number> {

@@ -519,10 +519,10 @@ struct RootView: View {
         // 这时再点同一台,以前会「回到」一条已经断掉的会话,连不上也退不出;现在新连一条)。
         // 连接目标(地址 / 端口 / 用户名 / 认证 / 凭据)改过了就不算「同一台」:
         // 复用旧会话等于编辑没生效(和 Android 的 connectKey 一样)。
+        let wantedCreds = hosts.credentials(for: host)
         let wantedKey = [
             host.address, String(host.port), host.username, host.authKind.rawValue,
-            hosts.credentials(for: host).password, hosts.credentials(for: host).privateKey,
-            hosts.credentials(for: host).passphrase,
+            wantedCreds.password, wantedCreds.privateKey, wantedCreds.passphrase,
         ].joined(separator: "\u{0}")
         if let current = active, current.host.id == host.id, current.connectKey == wantedKey,
            !current.isEnded, !current.userDisconnected {

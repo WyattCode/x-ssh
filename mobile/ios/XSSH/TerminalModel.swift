@@ -371,12 +371,18 @@ final class TerminalModel: Identifiable {
         case .frame(let rows, let cursor, let view):
             self.rows = rows
             self.cursor = cursor
+            let newHistory = Int(view.history)
+            let historyChanged = newHistory != historyLen
             scrollOffset = Int(view.scrollOffset)
-            historyLen = Int(view.history)
+            historyLen = newHistory
             onAltScreen = view.altScreen
             selection = view.selection
-            // 拖滚动条记下的目标位置:帧追上来了就清掉。
-            if let pending = pendingBarOffset, !onAltScreen, scrollOffset == pending { pendingBarOffset = nil }
+            // 拖滚动条记下的目标位置:帧追上来了、历史行数变了(新输出把目标挪走了)或切到了
+            // 备用屏,都作废 —— 否则下一次拖动会按旧目标算差值。
+            if let pending = pendingBarOffset,
+               onAltScreen || scrollOffset == pending || historyChanged {
+                pendingBarOffset = nil
+            }
             backend.ackFrame()
         case .title(let t): title = t
         case .closed(let status): if state == .connected { state = .closed(exitStatus: status) }

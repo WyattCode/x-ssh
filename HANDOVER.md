@@ -23,11 +23,19 @@
 - **TouchSpy 用固定侧栏宽度而不是实际宽度**(P3,`XSSHApp.swift`):半折 / 窄窗时点会话区域不显示手柄;改用 `shownSidebarWidth`。
 - 未改(记录):`SidebarHandle` 拖动手势被系统取消后 `slide` 停在滑开态(SwiftUI 无手势取消回调);下一次拖动会按新 translation 重算。
 
+## 复核后补修(差异复核 4 条,`749306a` 之上)
+
+- **握手完成后的代理 socket 仍留在 `handshakeSockets` 里**(高,`ssh.ts`):`releaseSessionResources` 在 `disconnect()` 时会 `destroy()` 已经交给 ssh2 的传输 socket —— 跳过 `SSH_MSG_DISCONNECT` 优雅断开,复用这条连接的其他多路复用会话被一起杀掉。`config.sock = psock` 后 `untrackHandshakeSocket`。
+- **`connectProxy` 没有 `close` 监听**(中,`ssh.ts`):socket 在握手中被关(对端关闭 / 调用方 destroy)时 Promise 要等 15 秒(未 unref)握手定时器。补 `sock.on('close', () => fail('conn-closed'))`;`connect()` 的代理 catch 里 `!stillWanted()` 时回 `session-missing`。
+- **`pendingBarOffset` 只在帧精确相等时清**(中,`TerminalModel.swift`):新输出改变历史行数 / 切备用屏后目标过期,后续拖动按旧目标算差值。`apply(.frame)` 里帧追上、`historyLen` 变化或切到备用屏都作废。
+- **`open` 里 `hosts.credentials(for:)` 调 3 次**(低,`XSSHApp.swift`):每次读钥匙串;只读一次。
+
 ## 验证
 
 - 桌面:`tsc`(node)通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
 - iOS:`swiftc -parse` 三个改动文件通过。
 - 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52634990999`(`749306a`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
