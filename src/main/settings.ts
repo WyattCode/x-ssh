@@ -105,12 +105,35 @@ export class SettingsStore {
     return op
   }
 
+  /**
+   * Read-modify-write inside the write queue: `fn` sees the value on disk (plus
+   * every earlier queued write), so two concurrent appenders (audit log,
+   * session history) cannot drop each other's change the way get()+set() does.
+   * Returning undefined / null / '' deletes the key.
+   */
+  update<T>(key: string, fn: (cur: T | undefined) => T | undefined): Promise<void> {
+    const op = this.writes
+      .catch(() => undefined)
+      .then(async () => {
+        await this.ensure()
+        await this.write(key, undefined, (cur) => fn(cur as T | undefined))
+      })
+    this.writes = op.catch((e) => {
+      console.error('settings write failed:', key, (e as Error).message)
+    })
+    return op
+  }
+
   /** Resolves once every write queued so far is on disk (call before quitting). */
   flush(): Promise<void> {
     return this.writes
   }
 
-  private async write(key: string, value: unknown): Promise<void> {
+  private async write(
+    key: string,
+    value: unknown,
+    apply?: (cur: unknown) => unknown
+  ): Promise<void> {
     // Instances run side by side and share this file, so re-read it first: a
     // stale in-memory copy would silently revert whatever another instance
     // changed since we loaded.
@@ -122,8 +145,9 @@ export class SettingsStore {
       throw new Error('settings.json unreadable — refusing to overwrite')
     }
     if (fresh.status === 'ok') this.data = fresh.data
-    if (value === undefined || value === null || value === '') delete this.data[key]
-    else this.data[key] = value
+    const next = apply ? apply(this.data[key]) : value
+    if (next === undefined || next === null || next === '') delete this.data[key]
+    else this.data[key] = next
     await mkdir(this.dir, { recursive: true })
     await writeDurable(this.file, JSON.stringify(this.data, null, 2))
     this.loadFailed = false

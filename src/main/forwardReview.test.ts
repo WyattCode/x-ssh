@@ -85,6 +85,33 @@ it('B5 reserves an in-flight remote port so concurrent requests cannot replace e
   expect(await second).toBe(false)
   expect(client.forwardIn).toHaveBeenCalledTimes(1)
 })
+it('answers unsupported SOCKS5 requests and refuses a greeting without NOAUTH', async () => {
+  const { parseSocksRequest } = await import('./ssh')
+  // BIND / UDP ASSOCIATE / unknown ATYP are "unsupported" with the reply code
+  // (not "wait for more bytes", which left the client hanging forever).
+  expect(parseSocksRequest(Buffer.from([5, 2, 0, 1, 127, 0, 0, 1, 0, 22]))).toEqual({ status: 'unsupported', reply: 0x07 })
+  expect(parseSocksRequest(Buffer.from([5, 1, 0, 9]))).toEqual({ status: 'unsupported', reply: 0x08 })
+  expect(parseSocksRequest(Buffer.from([4, 1]))).toEqual({ status: 'unsupported', reply: 0x01 })
+  expect(parseSocksRequest(Buffer.from([5, 1]))).toEqual({ status: 'incomplete' })
+  expect(parseSocksRequest(Buffer.from([5, 1, 0, 1, 10, 0, 0, 5, 0, 22]))).toEqual({ status: 'request', host: '10.0.0.5', port: 22 })
+
+  const mgr = new SshManager({} as never, {} as never) as any
+  const socket = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn(), destroy: vi.fn() })
+  mgr.handleSocks({ client: {} }, socket)
+  // Greeting offering only USER/PASS (0x02): answer "no acceptable methods".
+  socket.emit('data', Buffer.from([5, 1, 2]))
+  expect(socket.write).toHaveBeenCalledWith(Buffer.from([5, 0xff]))
+  expect(socket.end).toHaveBeenCalled()
+})
+it('answers a SOCKS5 BIND request with 0x07 instead of leaving the client waiting', () => {
+  const mgr = new SshManager({} as never, {} as never) as any
+  const socket = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn(), destroy: vi.fn() })
+  mgr.handleSocks({ client: {} }, socket)
+  socket.emit('data', Buffer.from([5, 1, 0]))
+  socket.emit('data', Buffer.from([5, 2, 0, 1, 1, 2, 3, 4, 0, 80]))
+  expect(socket.write).toHaveBeenLastCalledWith(Buffer.from([5, 0x07, 0, 1, 0, 0, 0, 0, 0, 0]))
+  expect(socket.end).toHaveBeenCalled()
+})
 it('B16 tears down SOCKS clients even while their handshake is pending', () => {
   const mgr = new SshManager({} as never, {} as never) as any
   const socket = Object.assign(new EventEmitter(), { destroy: vi.fn() })

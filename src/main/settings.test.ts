@@ -145,4 +145,15 @@ describe('SettingsStore', () => {
     await s.set('externalEditor', '')
     expect(await readJson(file())).toEqual({})
   })
+
+  // 审计日志 / 会话历史都是「读-改-写」:两个并发事件各自 get 到同一份旧列表,
+  // 后写的会把先写的那条丢掉。update() 在写队列里做合并。
+  it('queued update() merges concurrent read-modify-writes instead of dropping one', async () => {
+    const s = new SettingsStore(dir)
+    await Promise.all([
+      s.update<string[]>('connectionLog', (cur) => ['a', ...(cur ?? [])]),
+      s.update<string[]>('connectionLog', (cur) => ['b', ...(cur ?? [])])
+    ])
+    expect(await readJson(file())).toEqual({ connectionLog: ['b', 'a'] })
+  })
 })

@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, readFile, writeFile, rm, access, readdir, utimes } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, rm, access, readdir, utimes, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseJson, readDurable, sweepTemps, writeDurable } from './durableFile'
+import { parseJson, readDurable, sweepTemps, writeDurable, writeFileAtomic } from './durableFile'
 
 let dir: string
 let file: string
@@ -67,5 +67,19 @@ describe('durable file', () => {
     expect(left).not.toContain('data.json.1234.tmp')
     expect(left).toContain('data.json.5678.tmp')
     expect(left).toContain('other.json.1234.tmp')
+  })
+
+  it('writeFileAtomic replaces an existing file and leaves no temp behind', async () => {
+    await writeFile(file, 'old content', 'utf8')
+    await writeFileAtomic(file, 'new content')
+    expect(await readFile(file, 'utf8')).toBe('new content')
+    expect((await readdir(dir)).filter((n) => n.endsWith('.tmp'))).toEqual([])
+  })
+
+  // 导出 / 备份里有明文凭据:覆盖已有文件时不能把 0600 放宽成默认的 0644。
+  it.skipIf(process.platform === 'win32')('writeFileAtomic keeps an existing file mode', async () => {
+    await writeFile(file, 'old', { encoding: 'utf8', mode: 0o600 })
+    await writeFileAtomic(file, 'new')
+    expect((await stat(file)).mode & 0o777).toBe(0o600)
   })
 })

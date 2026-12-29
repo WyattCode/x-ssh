@@ -20,7 +20,7 @@ import type { ConnectParams, Host, HostForward, ForwardMode, JumpConfig, KeyErro
 import { readLaunchTarget, targetFromUrl, PROTOCOL } from '../shared/launchTarget'
 import { isRendererSettableKey, isRendererReadableKey } from '../shared/settingsKeys'
 import { resolveLang, type LangPref, type UiLang } from '../shared/lang'
-import { resolveDir, resolveInside } from '../shared/localPaths'
+import { isSafeEntryName, resolveDir, resolveInside } from '../shared/localPaths'
 import { extractBackupHosts } from '../shared/backup'
 import { parseSshConfig, type SshConfigHost } from './sshConfigParse'
 import { expandIncludes } from './sshConfigInclude'
@@ -29,6 +29,7 @@ import { createImeTrace } from './imeTrace'
 import { probeHosts } from './reachability'
 import { isTrustedFrame } from './ipcGuard'
 import { OS_PROBE_COMMAND, parseOsProbe } from '../shared/hostOs'
+import { writeFileAtomic } from './durableFile'
 import { HostStore } from './store'
 import { KnownHosts, KnownHostsCorruptError } from './knownHosts'
 import { parseKnownHosts } from './knownHostsImport'
@@ -516,6 +517,23 @@ function isWebUrl(url: string): boolean {
  * Only existing regular files trigger (a target folder merges its children, so
  * it isn't a destructive overwrite and shouldn't prompt).
  */
+/** Shape check for the renderer-supplied download list. `name` must be one
+ *  path segment: the overwrite probe stats `join(dir, name)`, so a `../x` name
+ *  would reach outside the granted directory before downloadJob rejects it. */
+function validDownloadItems(items: unknown): items is { path: string; name: string; isDir: boolean }[] {
+  return (
+    Array.isArray(items) &&
+    items.every(
+      (it) =>
+        !!it &&
+        typeof it === 'object' &&
+        typeof (it as { path?: unknown }).path === 'string' &&
+        typeof (it as { name?: unknown }).name === 'string' &&
+        isSafeEntryName((it as { name: string }).name).ok
+    )
+  )
+}
+
 async function confirmOverwriteLocal(targets: string[]): Promise<boolean> {
   const existing = (await Promise.all(
     targets.map((p) =>
@@ -674,7 +692,7 @@ export async function writeAutoBackupSync(): Promise<AutoBackupResult> {
     await mkdir(dir, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
     const target = join(dir, `x-ssh-backup-${stamp}.json`)
-    await writeFile(target, await buildBackupPayload(), 'utf8')
+    await writeFileAtomic(target, await buildBackupPayload())
     return { ok: true }
   } catch (e) {
     // Distinguish a lock that raced the check above from a real write failure.
@@ -713,8 +731,9 @@ interface ConnLogEntry {
   bytes?: number
 }
 async function pushConnLog(e: ConnLogEntry): Promise<void> {
-  const all = (await settings.get<ConnLogEntry[]>('connectionLog')) ?? []
-  await settings.set('connectionLog', [e, ...all].slice(0, 200))
+  // One queued read-modify-write: two audit events in quick succession used to
+  // read the same list and each write `[e, ...old]`, dropping the other's entry.
+  await settings.update<ConnLogEntry[]>('connectionLog', (cur) => [e, ...(cur ?? [])].slice(0, 200))
 }
 
 /** Global timing defaults with any per-host override applied. */
@@ -1431,15 +1450,15 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
     // "保存失败" in the host editor even though the host itself saved.
     const live = closedManager?.historyList() ?? []
     if (live.length) {
+      // Queued synchronously (will-quit's flush() then waits for it) and
+      // merged in place: the old get().then(set) joined the write queue only
+      // after a microtask, so the final write missed the quit flush and the
+      // last session's output never reached disk.
       void settings
-        .get<{ label: string; text: string }[]>('sessionHistory')
-        .then((existing) => {
-          const merged = [
-            ...(existing ?? []),
-            ...live.map((s) => ({ label: s.label, text: s.text }))
-          ]
-          void settings.set('sessionHistory', capHistory(merged)).catch(() => undefined)
-        })
+        .update<{ label: string; text: string }[]>('sessionHistory', (existing) =>
+          capHistory([...(existing ?? []), ...live.map((s) => ({ label: s.label, text: s.text }))])
+        )
+        .catch(() => undefined)
     }
     const stops = [...editCleanups.values()]
     editCleanups.clear()
@@ -1633,7 +1652,7 @@ function registerIpc(): void {
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
     try {
       const json = await store.exportJson()
-      await writeFile(res.filePath, json, 'utf8')
+      await writeFileAtomic(res.filePath, json)
       return { ok: true }
     } catch (e) {
       return { ok: false, error: friendlyError((e as Error).message) }
@@ -1648,7 +1667,7 @@ function registerIpc(): void {
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
     try {
       const text = await store.exportSshConfig()
-      await writeFile(res.filePath, text, 'utf8')
+      await writeFileAtomic(res.filePath, text)
       return { ok: true }
     } catch (e) {
       return { ok: false, error: friendlyError((e as Error).message) }
@@ -1689,7 +1708,7 @@ function registerIpc(): void {
         transferHistory: (await settings.get<unknown[]>('sftpTransferHistory')) ?? [],
         knownHosts: await knownHosts.list()
       }
-      await writeFile(res.filePath, JSON.stringify(data, null, 2), 'utf8')
+      await writeFileAtomic(res.filePath, JSON.stringify(data, null, 2))
       return { ok: true }
     } catch (e) {
       return { ok: false, error: friendlyError((e as Error).message) }
@@ -1745,6 +1764,9 @@ function registerIpc(): void {
     if (!enabled || !dir) return { ok: false, error: 'backup-not-configured' }
     const r = await writeAutoBackupSync()
     if (r.ok) return { ok: true }
+    // A lock that raced the check above is not "auto-backup disabled" — the
+    // renderer maps 'app-locked' to its own lock message.
+    if (r.reason === 'locked') return { ok: false, error: 'app-locked' }
     const key =
       r.reason === 'write'
         ? 'backupWriteFail'
@@ -1831,7 +1853,7 @@ function registerIpc(): void {
     })
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
     try {
-      await writeFile(res.filePath, text, 'utf8')
+      await writeFileAtomic(res.filePath, text)
       return { ok: true }
     } catch (e) {
       return { ok: false, error: friendlyError((e as Error).message) }
@@ -2103,7 +2125,20 @@ function registerIpc(): void {
     if (store.isLocked && !params.password && !params.passphrase) {
       return { ok: false, code: 'locked', error: 'locked' }
     }
-    if (params.hostId && params.auth === 'password' && !params.password) {
+    // Vault secrets belong to the saved profile they were stored for: look the
+    // profile up first and only hand its password / passphrase out when the
+    // connection really targets that host. A renderer that sends a saved
+    // `hostId` with its own `host` / `port` / `username` (or `proxy`) would
+    // otherwise have the stored password — or the stored proxy password — sent
+    // to a server of its own.
+    const allHosts = params.hostId ? await store.list() : []
+    const savedHost = params.hostId ? allHosts.find((x) => x.id === params.hostId) : undefined
+    const targetMatchesSaved =
+      !!savedHost &&
+      params.host === savedHost.host &&
+      (params.port ?? 22) === (savedHost.port ?? 22) &&
+      params.username === savedHost.username
+    if (savedHost && targetMatchesSaved && params.auth === 'password' && !params.password) {
       // Corrupt secrets.bin: don't dial with an empty password (looks like auth_failed).
       if ((await store.secretsStatus()) === 'bad') {
         return {
@@ -2112,9 +2147,15 @@ function registerIpc(): void {
           error: 'secrets_load_failed'
         }
       }
-      params.password = await store.getPassword(params.hostId)
+      params.password = await store.getPassword(savedHost.id)
     }
-    if (params.hostId && params.auth === 'key' && !params.passphrase) {
+    if (
+      savedHost &&
+      targetMatchesSaved &&
+      params.auth === 'key' &&
+      !params.passphrase &&
+      params.keyPath === savedHost.keyPath
+    ) {
       if ((await store.secretsStatus()) === 'bad') {
         return {
           ok: false,
@@ -2122,12 +2163,12 @@ function registerIpc(): void {
           error: 'secrets_load_failed'
         }
       }
-      params.passphrase = await store.getPassphrase(params.hostId)
+      params.passphrase = await store.getPassphrase(savedHost.id)
     }
     // Pull port-forwards and jump-host spec from the saved profile when the
     // renderer didn't already supply them (quick connect / palette).
     if (params.hostId) {
-      const h = (await store.list()).find((x) => x.id === params.hostId)
+      const h = savedHost
       if (h) {
         if (h.portForwards?.length) {
           const fk = (f: { mode?: string; localPort: number }): string => `${f.mode ?? 'local'}:${f.localPort}`
@@ -2138,11 +2179,13 @@ function registerIpc(): void {
         if (params.x11Forward === undefined) params.x11Forward = h.x11Forward
         if (params.onConnect === undefined) params.onConnect = h.onConnect
         if (params.onConnectDelayMs === undefined) params.onConnectDelayMs = h.onConnectDelayMs
-        if (!params.proxy && h.proxy) params.proxy = h.proxy
+        // A saved host's proxy always comes from the profile: a renderer-chosen
+        // proxy would receive the stored proxy password meant for the profile's.
+        params.proxy = h.proxy ? { ...h.proxy } : undefined
         // list() never returns the stored proxy password (it lives in the
         // vault), so fetch it here for the same reason as the SSH password.
         if (params.proxy && !params.proxy.password) {
-          params.proxy.password = await store.getProxyPassword(params.hostId)
+          params.proxy.password = await store.getProxyPassword(h.id)
         }
         if (params.multiplex === undefined) params.multiplex = (await settings.get<boolean>('connectionMultiplex')) === true
         // Per-host timing overrides win over the global values the renderer sent.
@@ -2150,7 +2193,7 @@ function registerIpc(): void {
         if (h.connectTimeoutSec !== undefined) params.readyTimeoutMs = resolveConnectTimeoutMs(h, params.readyTimeoutMs ?? 20_000)
         const jumpId = params.jumpHostId ?? h.jumpHostId
         if (jumpId) {
-          const jh = (await store.list()).find((x) => x.id === jumpId)
+          const jh = allHosts.find((x) => x.id === jumpId)
           if (!jh) {
             // Jump host was deleted (or never imported). Must NOT fall through to
             // a direct connect — that looks like a network failure on an
@@ -2352,7 +2395,7 @@ function registerIpc(): void {
     })
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
     try {
-      await writeFile(res.filePath, text, 'utf8')
+      await writeFileAtomic(res.filePath, text)
       return { ok: true }
     } catch (e) {
       return { ok: false, error: friendlyError((e as Error).message) }
@@ -2483,6 +2526,7 @@ function registerIpc(): void {
       overwriteLocal?: boolean
     ) => {
       if (!sshManager) return { ok: false, error: 'window-not-ready' }
+      if (!validDownloadItems(items)) return { ok: false, error: 'bad-input' }
       const res = await dialog.showOpenDialog({
         title: await dl('pickDownloadDir'),
         properties: ['openDirectory']
@@ -2537,6 +2581,7 @@ function registerIpc(): void {
       overwriteLocal?: boolean
     ) => {
       if (!sshManager) return { ok: false, error: 'window-not-ready' }
+      if (!validDownloadItems(items)) return { ok: false, error: 'bad-input' }
       try { await requireLocalDirectory(targetDir) } catch { return { ok: false, error: 'local-path-denied' } }
       // Confirmation before overwriting existing local files in the target dir.
       if (!overwriteLocal && !(await confirmOverwriteLocal(items.map((it) => join(targetDir, it.name))))) {
@@ -2681,10 +2726,17 @@ function registerIpc(): void {
         properties: ['openDirectory']
       })
       if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
-      // The chosen directory is a user grant like any other: downloadJob's
-      // assertLocal would otherwise reject every file with local-path-denied.
-      await localAccess.grantDirectory(res.filePaths[0])
-      return sshManager.packAndDownload(sessionId, items, res.filePaths[0], archiveName)
+      // Same contract as the sibling SFTP handlers: always resolve an
+      // SftpResult, never reject (a dropped session while packing used to
+      // surface as an IPC rejection and skip the drawer's error path).
+      try {
+        // The chosen directory is a user grant like any other: downloadJob's
+        // assertLocal would otherwise reject every file with local-path-denied.
+        await localAccess.grantDirectory(res.filePaths[0])
+        return await sshManager.packAndDownload(sessionId, items, res.filePaths[0], archiveName)
+      } catch (e) {
+        return { ok: false, error: friendlyError((e as Error).message) }
+      }
     }
   )
   handle(
@@ -3046,16 +3098,18 @@ function registerIpc(): void {
         }
       }
     }
-    if (key === 'minimizeToTray') minimizeToTray = Boolean(value)
     try {
       await settings.set(key, value)
-      return { ok: true }
     } catch {
       // A durable-write failure must reach the renderer: it optimistically
       // updated its copy, and "saved" that vanishes on the next launch is the
       // bug class this whole store exists to prevent.
       return { ok: false, error: 'settings-write-failed' }
     }
+    // Only after the write landed: the renderer reverts its toggle on failure,
+    // so main's behaviour must not change either.
+    if (key === 'minimizeToTray') minimizeToTray = Boolean(value)
+    return { ok: true }
   })
   handle(IPC.hostsProbe, async (_e, ids?: unknown) => {
     const all = await store.list()
@@ -3311,21 +3365,24 @@ function toggleMainWindow(): void {
 /** Registers (or clears, with '') the global show/hide accelerator. */
 function setGlobalShowHide(accel: string): { ok: boolean; error?: string } {
   const acc = accel.trim()
-  if (globalAccel) {
-    globalShortcut.unregister(globalAccel)
-    globalAccel = ''
+  if (acc === globalAccel) return { ok: true }
+  const prev = globalAccel
+  // Register the new accelerator before dropping the old one: a failed
+  // replacement (taken by another app, invalid chord) used to leave the
+  // previously working hotkey unregistered while the UI still showed it.
+  if (acc) {
+    try {
+      const okReg = globalShortcut.register(acc, toggleMainWindow)
+      // No message: the renderer has a translated one for exactly this case, and
+      // a hard-coded Chinese string here would override it for English users.
+      if (!okReg) return { ok: false }
+    } catch (e) {
+      return { ok: false, error: friendlyError((e as Error).message) }
+    }
   }
-  if (!acc) return { ok: true }
-  try {
-    const okReg = globalShortcut.register(acc, toggleMainWindow)
-    // No message: the renderer has a translated one for exactly this case, and
-    // a hard-coded Chinese string here would override it for English users.
-    if (!okReg) return { ok: false }
-    globalAccel = acc
-    return { ok: true }
-  } catch (e) {
-    return { ok: false, error: friendlyError((e as Error).message) }
-  }
+  if (prev) globalShortcut.unregister(prev)
+  globalAccel = acc
+  return { ok: true }
 }
 async function applyGlobalShowHideFromSettings(): Promise<void> {
   const accel = (await settings.get<string>('globalShowHideAccel')) ?? ''
@@ -3481,9 +3538,14 @@ app.whenReady().then(async () => {
   })
 
   app.on('activate', () => {
-    // Re-read: the theme / language may have changed since launch (macOS keeps
-    // the app alive with no window).
-    if (BrowserWindow.getAllWindows().length === 0) void readUiPrefs().then((p) => createWindow(saved, p))
+    // Re-read: the theme / language and the window bounds may have changed
+    // since launch (macOS keeps the app alive with no window; bounds are saved
+    // on close, so the startup snapshot would reopen the old size / position).
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void Promise.all([settings.get<SavedBounds>('windowBounds'), readUiPrefs()]).then(([bounds, p]) =>
+        createWindow(bounds, p)
+      )
+    }
   })
 })
 

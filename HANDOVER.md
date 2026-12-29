@@ -1,3 +1,50 @@
+# 会话记录:M3.265(2026-12-29,全面审查项目:桌面主进程 index.ts / ssh.ts 全量审查 + 修复 19 条已确认缺陷)
+
+## 审查方式
+
+- 2 个只读审查代理分别全量审 `src/main/index.ts`(3500 行:IPC / 窗口 / 托盘 / 备份 / 更新 / 锁)与 `src/main/ssh.ts`(4350 行:连接 / 跳板 / 代理 / 转发 / SFTP / 同步 / 执行)。共确认 20 条(index 10 + ssh 10;P1 3 / P2 10 / P3 7),19 条对照源码核实后按根因修复,1 条(quiet 同步仍写审计)意图不明未改;另派只读复核代理审本轮 diff。
+
+## 改动
+
+### `src/main/index.ts`
+- **已存密码 / 口令 / 代理口令只发给对应主机**(P1,`ssh:connect`):原来只要带 `hostId` 就把 vault 里的密码 / 口令 / 代理口令填进 `params` —— 被攻破的渲染层可传自己的 `host` / `proxy` 拿到这些密钥(代理口令甚至在任何主机密钥校验之前就发出去)。现在先查保存的主机,只有 `host` / `port` / `username` 与保存的一致才注入密码 / 口令(口令还要求 `keyPath` 一致);保存主机的代理一律取自 profile 本身(`params.proxy = h.proxy`),不再信任渲染层传的代理。
+- **设置读-改-写进写队列**(P2,`settings.ts` 新增 `update(key, fn)`):`pushConnLog` 与关窗时的会话历史合并原来 `get()` 后 `set()` —— 两个并发事件各自读到同一份旧列表,后写的丢掉先写的;关窗那次 `set` 还在微任务里才入队,`will-quit` 的 `flush()` 等不到它(最后一次会话输出丢失)。两处改用 `settings.update`。
+- **导出 / 自动备份改原子写**(P2,`durableFile.ts` 新增 `writeFileAtomic`):6 处 `writeFile`(自动备份、主机 JSON / ssh_config 导出、全部数据导出、历史日志导出、终端缓冲区保存)写盘失败时会把已有文件截断;改为同目录临时文件 + rename。
+- **`dataBackupNow` 的锁竞态**(P3):`r.reason === 'locked'` 原来落到 `backupDisabled` 文案;改为返回 `'app-locked'`,渲染层 `backupNow` 映射为 `app.locked`。
+- **下载列表校验**(P3):`sftpDownloadMany` / `sftpDownloadTo` 的 `items` 未校验 —— `it.name = '../x'` 让覆盖探测 `join(dir, name)` 走到授权目录外、非数组会让 IPC reject;新增 `validDownloadItems`(数组 + `name` 单段 `isSafeEntryName`)。
+- **`sftpPackDownload` 永不 reject**(P3):加 try/catch 返回 `{ok:false, error}`(与兄弟 handler 一致)。
+- **`minimizeToTray` 写成功后才改内存**(P2):原来写盘失败也改了缓存,渲染层回滚开关但主进程行为变了。
+- **全局快捷键替换失败保留旧键**(P2,`setGlobalShowHide`):原来先注销旧键再注册新键,新键被占用 / 非法时旧键也没了;改为先注册新键、成功后注销旧键。
+- **macOS `activate` 重读窗口位置**(P3):原来复用启动时的 `windowBounds`,关窗后点 Dock 图标回到旧尺寸 / 位置。
+
+### `src/main/ssh.ts`
+- **UTF-8 分块解码**(P1):shell stdout / stderr(`connect`、`openReuseShell`)、`execRemote`、`quietExec` 原来每块 `toString('utf8')` —— 多字节字符(CJK、制表符、emoji)跨 SSH 包被截断成 U+FFFD,终端、历史缓冲、日志都永久损坏。改用 `StringDecoder` 跨块解码,close 时 flush。
+- **连接等待期间取消不再泄漏连接**(P1,`connect`):`disconnect()` 发生在 `knownHosts.load` / `connectJump` / `connectProxy` / `authConfig` 等待期间时,原来照样 `client.connect()` 并开 shell,`!session` 分支只关 stream —— 留下一条没人能关的已认证连接(和跳板 / 代理)。现在每个 await 后检查会话仍在(`stillWanted()`),不在则销毁跳板 / 代理 / 客户端并返回 `session-missing`;shell 回调的 `!session || settled` 分支也 `client.end()` + 关跳板 / 代理;`openReuseShell` 的同一分支补 `releaseMaster`。
+- **"保留两者"不再可能覆盖已有文件**(P2,`uniqueRemote`):`stat` 任何错误都被当"名字可用" —— 权限 / 超时 / 符号链接环时会把已有文件经 `replaceRemote` 原子覆盖;现在只有 `code === 2`(NO_SUCH_FILE)算可用,其余错误上抛。
+- **`.xssh-old-<uuid>` 备份不再静默残留**(P2,`replaceRemote`):`unlink(old)` 原来吞掉所有错误;改为 reject + 重试 3 次,仍失败 `console.warn`(不把已完成的传输判失败)。
+- **SOCKS5 不支持请求给出应答**(P2,`handleSocks` / `parseSocksRequest`):BIND / UDP ASSOCIATE / 未知 ATYP 原来返回 null 当"等更多字节" —— 客户端永远等、socket 挂到会话结束;现在返回 `unsupported` + 应答码(0x07 / 0x08)并关闭。问候也校验 VER=5 且客户端提供 NOAUTH(否则回 0x05 0xFF 并关闭)。`parseSocksRequest` 导出并加 2 项测试。
+- **限速对在途传输立即生效**(P2,`pipeStream`):速率原来每次 pipeStream 捕获一次,`setTransferRate` 改 / 清限速只影响下一个文件;改为每块读 `jobRate`。
+- **`syncJob` 审计方向**(P3):`mode: 'down'` 原来登记成 `'up'`;按 mode 登记。
+- **下载续传不再静默截断**(P3,`downloadJob`):续传用 `flags: 'a'` 打开暂存文件 —— 暂存文件在 stat 与 open 之间消失时会新建空文件只写尾部再改名成目标;改为 `{ flags: 'r+', start: offset }`(文件不在则 ENOENT 报错)。
+- **信号杀死按失败处理**(P3,`remoteExec`):`exit` 事件 `code = null` + `signal` 原来当成功;现在记下 signal 并 reject `remote-exit:<signal>`。
+- 考虑未改:静默的持续同步仍写传输审计(是否故意不明)。
+
+## 验证
+
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1159 通过 | 2 skip**(新增 5 项:SOCKS 应答 2 项、`settings.update` 并发合并、`writeFileAtomic` 替换 / 保留权限);`lint:i18n` / `lint:i18n-main` / `check:contrast` / `check-esm-imports` 通过;`electron-vite build` 通过。
+- 未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+## 复核结果(只读复核代理审本轮 diff)
+
+- 19 条修复逐项核对:已存密钥门控与渲染层所有构造路径(`quickConnect` / `splitWithHost` / 调色板 / 恢复标签)一致;`settings.update` 同步入队、与 `set()` 合并、`''`/null 删除语义与失败传播均正确;StringDecoder 在 `releaseSessionResources` 之前 flush;`connect()` 各早退路径都释放跳板 / 代理 / 客户端;SOCKS5 问候与新测试一致;`r+` + `start` 对续传有效。挑出 4 条并已修:
+  1. `pipeStream` 每块读速率后,从无限速切到限速时窗口起点仍是传输开始 —— 会一次性放出 `rate × 已过时间` 的突发;速率变化时重置窗口(`lastRate`)。
+  2. `execRemote` 的 stdout / stderr 共用一个 StringDecoder(交错时半截多字节被拼到另一流)—— 拆成两个解码器。
+  3. `writeFileAtomic` 新建 inode 会丢掉已有文件的权限(0600 导出 / 备份被放宽成 0644)—— 存在时沿用原 mode。
+  4. `writeFileAtomic` 临时文件名固定(同路径并发写共用并互相截断)—— 加随机后缀。
+- 复跑:`tsc` / `vue-tsc` 通过;vitest 129 文件 1159 通过 | 2 skip;`electron-vite build` 通过。
+
+---
+
 # 会话记录:M3.264(2026-12-29,全面审查项目:桌面渲染层全量审查 + 修复 17 条已确认缺陷)
 
 ## 审查方式

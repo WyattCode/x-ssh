@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve, relative, isAbsolute } from 'node:pat
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import { createServer, createConnection, type Server, Socket } from 'node:net'
 import { Duplex, Readable } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
 import type { Writable } from 'node:stream'
 import type { WriteStream } from 'node:fs'
@@ -1158,15 +1159,41 @@ export class SshManager {
         if (buf.length < 2) return
         const nmethods = buf[1]
         if (buf.length < 2 + nmethods) return
+        const methods = buf.subarray(2, 2 + nmethods)
+        // Only NOAUTH is on offer; answer "no acceptable methods" (0xFF) when
+        // the client did not list it (or is not SOCKS5) instead of claiming
+        // NOAUTH and continuing with a client that cannot speak it.
+        if (buf[0] !== 0x05 || !methods.includes(0x00)) {
+          socket.removeListener('data', onData)
+          try {
+            socket.write(Buffer.from([0x05, 0xff]))
+          } catch {
+            /* socket already gone */
+          }
+          socket.end()
+          return
+        }
         socket.write(Buffer.from([0x05, 0x00]))
         greeted = true
         buf = buf.subarray(2 + nmethods)
       }
 
       // Request: VER CMD RSV ATYP ADDR PORT (CONNECT only).
-      const req = parseSocksRequest(buf)
-      if (!req) return
+      const parsed = parseSocksRequest(buf)
+      if (parsed.status === 'incomplete') return
       socket.removeListener('data', onData)
+      if (parsed.status === 'unsupported') {
+        // BIND / UDP ASSOCIATE / unknown ATYP: answer with the SOCKS5 failure
+        // code instead of leaving the client waiting forever.
+        try {
+          socket.write(Buffer.from([0x05, parsed.reply, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+        } catch {
+          /* socket already gone */
+        }
+        socket.end()
+        return
+      }
+      const req = parsed
       // Same channel-open timeout as the local (-L) forward: a remote that
       // silently drops the target must not leave the SOCKS client waiting.
       let settled = false
@@ -1524,6 +1551,12 @@ export class SshManager {
     // the user before the user's credential goes anywhere. A changed key does
     // the same with the 'host_key_changed' code.
     await this.knownHosts.load()
+    // disconnect() may arrive while we are still waiting on host keys, a jump
+    // tunnel, a proxy handshake or a key file: the session entry is gone then,
+    // and nothing may dial — a client that connects after that is never closed
+    // by disconnect()/disposeAll() (no session entry left to end it).
+    const stillWanted = (): boolean => this.sessions.get(id)?.client === client
+    if (!stillWanted()) return { ok: false, error: 'session-missing' }
     let keyRejected = false
     let keyUnknown = false
     let lastKey = ''
@@ -1556,6 +1589,11 @@ export class SshManager {
     if (params.jump) {
       try {
         const { sock, client: jc } = await this.connectJump(params.jump, params.host, port)
+        if (!stillWanted()) {
+          sock.destroy()
+          jc.end()
+          return { ok: false, error: 'session-missing' }
+        }
         config.sock = sock
         sock.on('error', () => undefined)
         jumpClient = jc
@@ -1571,6 +1609,10 @@ export class SshManager {
     if (params.proxy && !config.sock) {
       try {
         const psock = await this.connectProxy(params.proxy, params.host, port)
+        if (!stillWanted()) {
+          psock.destroy()
+          return { ok: false, error: 'session-missing' }
+        }
         psock.on('error', () => undefined)
         config.sock = psock
       } catch (err) {
@@ -1610,6 +1652,12 @@ export class SshManager {
         error: friendlyError(raw),
         code: passphraseConnectCode(raw, !!params.passphrase) ?? 'auth_failed'
       }
+    }
+
+    if (!stillWanted()) {
+      jumpClient?.end()
+      ;(config.sock as Duplex | Socket | undefined)?.destroy()
+      return { ok: false, error: 'session-missing' }
     }
 
     // -A: forward the local agent so the remote host (and any hosts it jumps
@@ -1669,7 +1717,16 @@ export class SshManager {
               return settle({ ok: false, error: message })
             }
             const session = this.sessions.get(id)
-            if (!session || settled) { stream.close(); return settle({ ok: false, error: 'session-missing' }) }
+            if (!session || settled) {
+              // Cancelled (disconnect) or timed out while the shell was opening:
+              // close the connection we just established — no session entry is
+              // left to end it, and the jump / proxy would stay open with it.
+              stream.close()
+              jumpClient?.end()
+              ;(config.sock as Duplex | Socket | undefined)?.destroy()
+              client.end()
+              return settle({ ok: false, error: 'session-missing' })
+            }
             // Shell establishment ends the connection watchdog; forwards have their own budgets.
             clearTimeout(connectTimer)
             session.stream = stream
@@ -1677,9 +1734,24 @@ export class SshManager {
             // without a listener that becomes an uncaught exception in main.
             stream.on('error', () => undefined)
 
-            stream.on('data', (data: Buffer) => this.emitData(id, data.toString('utf8')))
-            stream.stderr.on('data', (data: Buffer) => this.sendData(id, data.toString('utf8')))
+            // Decode across chunk boundaries: a multi-byte UTF-8 character
+            // (CJK, box drawing, emoji) split between two SSH packets used to
+            // become U+FFFD in the terminal, the history buffer and the log.
+            const outDec = new StringDecoder('utf8')
+            const errDec = new StringDecoder('utf8')
+            stream.on('data', (data: Buffer) => {
+              const text = outDec.write(data)
+              if (text) this.emitData(id, text)
+            })
+            stream.stderr.on('data', (data: Buffer) => {
+              const text = errDec.write(data)
+              if (text) this.sendData(id, text)
+            })
             stream.on('close', () => {
+              const tail = outDec.end()
+              if (tail) this.emitData(id, tail)
+              const errTail = errDec.end()
+              if (errTail) this.sendData(id, errTail)
               // Mark a clean shell close (the remote shell ended) so the client
               // 'close' that follows is treated as an intentional exit. The
               // actual status is emitted once, from client 'close', based on it.
@@ -1878,14 +1950,33 @@ export class SshManager {
             return settle({ ok: false, error: message })
           }
           const session = this.sessions.get(id)
-          if (!session || settled) { stream.close(); return settle({ ok: false, error: 'session-missing' }) }
+          if (!session || settled) {
+            stream.close()
+            // The session entry may already be gone (disconnect): drop our
+            // reference to the shared master so it can be released.
+            this.releaseMaster(key, id)
+            return settle({ ok: false, error: 'session-missing' })
+          }
           // Shell establishment ends the connection watchdog; forwards have their own budgets.
             clearTimeout(connectTimer)
             session.stream = stream
           stream.on('error', () => undefined)
-          stream.on('data', (d: Buffer) => this.emitData(id, d.toString('utf8')))
-          stream.stderr.on('data', (d: Buffer) => this.sendData(id, d.toString('utf8')))
+          // Same cross-chunk UTF-8 decoding as the fresh-connect path.
+          const outDec = new StringDecoder('utf8')
+          const errDec = new StringDecoder('utf8')
+          stream.on('data', (d: Buffer) => {
+            const text = outDec.write(d)
+            if (text) this.emitData(id, text)
+          })
+          stream.stderr.on('data', (d: Buffer) => {
+            const text = errDec.write(d)
+            if (text) this.sendData(id, text)
+          })
           stream.on('close', () => {
+            const tail = outDec.end()
+            if (tail) this.emitData(id, tail)
+            const errTail = errDec.end()
+            if (errTail) this.sendData(id, errTail)
             const sess = this.sessions.get(id)
             if (sess) {
               sess.shellExit = true
@@ -2235,8 +2326,16 @@ export class SshManager {
     const ext = dot > 0 ? base.slice(dot) : ''
     for (let i = 1; i < 1000; i++) {
       const candidate = this.posixJoin(dir, `${stem} (${i})${ext}`)
-      const size = await this.statSize(sftp, candidate).catch(() => -1)
-      if (size < 0) return candidate
+      // Only a "no such file" answer means the name is free. Any other stat
+      // error (permission, timeout, symlink loop) must NOT be read as free:
+      // the caller would then overwrite the existing file through replaceRemote
+      // — violating the "keep both" promise.
+      const err = await new Promise<(Error & { code?: number }) | null>((res) =>
+        sftp.stat(candidate, (e) => res((e as (Error & { code?: number }) | undefined) ?? null))
+      )
+      if (err === null) continue
+      if (err.code === 2) return candidate
+      throw err
     }
     return this.posixJoin(dir, `${stem} (${Date.now()})${ext}`)
   }
@@ -2330,7 +2429,7 @@ export class SshManager {
     rateBytesPerSec = 0,
     quiet = false
   ): Promise<{ cancelled: boolean; errors: number }> {
-    this.registerJob(jobId, sessionId, 'up')
+    this.registerJob(jobId, sessionId, mode === 'down' ? 'down' : 'up')
     if (quiet) this.quietJobs.add(jobId)
     if (rateBytesPerSec > 0) this.jobRate.set(jobId, rateBytesPerSec)
     // Release every mapping this method registers. All the exit paths use it:
@@ -2684,11 +2783,22 @@ export class SshManager {
         while (!settled && this.isPaused(jobId)) await new Promise((r) => setTimeout(r, 150))
         if (settled) throw new Error(SshManager.CANCELLED_TEXT)
       }
-      // Leaky-bucket rate budget: allow `rate` bytes/sec with a small burst.
-      const rate = this.jobRate.get(jobId) ?? 0
+      // Leaky-bucket rate budget: allow the job's current rate bytes/sec with a
+      // small burst. Read per chunk so changing the limit (or clearing it with
+      // 0) applies to a transfer already in flight, not just the next file.
       let windowStart = Date.now()
       let windowBytes = 0
+      let lastRate = -1
       const throttle = async (n: number): Promise<void> => {
+        const rate = this.jobRate.get(jobId) ?? 0
+        // A rate change (including 0 → limit mid-transfer) starts a fresh
+        // window: keeping the old windowStart would hand out `rate × elapsed`
+        // as one burst, ignoring the new cap until it is used up.
+        if (rate !== lastRate) {
+          lastRate = rate
+          windowStart = Date.now()
+          windowBytes = 0
+        }
         if (rate <= 0) return
         windowBytes += n
         const elapsed = Date.now() - windowStart
@@ -2892,7 +3002,15 @@ export class SshManager {
           if (offset === 0) await unlink(this.longPath(stagedLocal)).catch(() => undefined)
           read = offset ? sftp.createReadStream(item.remote, { start: offset }) : sftp.createReadStream(item.remote)
           read.on('error', () => undefined)
-          write = createWriteStream(this.longPath(stagedLocal), offset ? { flags: 'a' } : { flags: 'wx' })
+          // `r+` + start (not `a`): appending must not *create* the partial if
+          // it vanished between the stat above and the open — a fresh empty
+          // file would receive only the tail and be renamed over the
+          // destination as a "successful" download missing its first `offset`
+          // bytes. `r+` fails with ENOENT instead.
+          write = createWriteStream(
+            this.longPath(stagedLocal),
+            offset ? { flags: 'r+', start: offset } : { flags: 'wx' }
+          )
           write.once('open', () => { ownsLocalStage = true })
           write.on('error', () => undefined)
           const closed = new Promise<void>(resolve => write!.once('close', resolve))
@@ -3545,7 +3663,7 @@ export class SshManager {
     const rename = (from: string, to: string): Promise<void> =>
       new Promise((resolve, reject) => sftp.rename(from, to, e => (e ? reject(e) : resolve())))
     const unlink = (path: string): Promise<void> =>
-      new Promise(resolve => sftp.unlink(path, () => resolve()))
+      new Promise((resolve, reject) => sftp.unlink(path, e => (e ? reject(e) : resolve())))
     const fallback = async (): Promise<void> => {
       try {
         await rename(temp, target)
@@ -3562,7 +3680,19 @@ export class SshManager {
         await rename(old, target).catch(() => undefined)
         throw e
       }
-      await unlink(old)
+      // The new content is already in place: a failed cleanup must not fail the
+      // transfer, but it must not vanish silently either — every save would
+      // leave another `.xssh-old-<uuid>` copy behind. Retry briefly, then log.
+      let cleaned = false
+      for (let attempt = 0; attempt < 3 && !cleaned; attempt++) {
+        try {
+          await unlink(old)
+          cleaned = true
+        } catch {
+          await new Promise((r) => setTimeout(r, 150 * (attempt + 1)))
+        }
+      }
+      if (!cleaned) console.warn(`[ssh] could not remove staging backup ${old}`)
     }
     return new Promise<void>((resolve, reject) => {
       const unsupported = (error: unknown): boolean => {
@@ -3911,13 +4041,24 @@ export class SshManager {
         }
         channel = ch
         let out = ''
-        const append = (d: Buffer): void => {
+        // One decoder per stream: stdout and stderr interleave, and a partial
+        // UTF-8 sequence retained from one must not be glued to the other's bytes.
+        const outDec = new StringDecoder('utf8')
+        const errDec = new StringDecoder('utf8')
+        const append = (dec: StringDecoder) => (d: Buffer): void => {
           if (settled || out.length >= 65536) return
-          out += d.toString('utf8').slice(0, 65536 - out.length)
+          const text = dec.write(d)
+          if (text) out += text.slice(0, 65536 - out.length)
         }
-        ch.on('data', append)
-        ch.stderr.on('data', append)
-        ch.on('close', (code: number) => finish(() => resolve({ code, out })))
+        ch.on('data', append(outDec))
+        ch.stderr.on('data', append(errDec))
+        ch.on('close', (code: number) => {
+          if (out.length < 65536) {
+            const tail = outDec.end() + errDec.end()
+            if (tail) out += tail.slice(0, 65536 - out.length)
+          }
+          finish(() => resolve({ code, out }))
+        })
         ch.on('error', (e: Error) => finish(() => reject(e)))
       })
     })
@@ -4076,11 +4217,21 @@ export class SshManager {
           channel = stream
           if (settled) { stream.close(); return }
           let exitCode: number | null = null
+          let exitSignal: string | null = null
           stream.on('data', (data: Buffer) => {
             if (!settled && out.length < 65536) out = Buffer.concat([out, data.subarray(0, 65536 - out.length)])
           })
-          stream.on('exit', (code: unknown) => { if (typeof code === 'number') exitCode = code })
-          stream.on('close', () => finish(exitCode !== null && exitCode !== 0 ? new Error(`remote-exit:${exitCode}`) : undefined))
+          stream.on('exit', (code: unknown, signal?: unknown) => {
+            if (typeof code === 'number') exitCode = code
+            // Killed by a signal (OOM killer, kill, teardown): ssh2 reports
+            // code null + signal, which used to be treated as success.
+            else if (typeof signal === 'string' && signal) exitSignal = signal
+          })
+          stream.on('close', () => {
+            if (exitCode !== null && exitCode !== 0) return finish(new Error(`remote-exit:${exitCode}`))
+            if (exitCode === null && exitSignal) return finish(new Error(`remote-exit:${exitSignal}`))
+            finish(undefined)
+          })
           stream.on('error', finish)
         })
       } catch (error) { finish(error as Error) }
@@ -4210,12 +4361,13 @@ export class SshManager {
           client.exec(cmd, (err, stream) => {
             if (err) return finish(err)
             let out = ''
+            const dec = new StringDecoder('utf8')
             stream.on('data', (d: Buffer) => {
-              out += d.toString()
+              out += dec.write(d)
               if (out.length > 64_000) finish(null, out)
             })
             stream.stderr.on('data', () => undefined)
-            stream.on('close', () => finish(null, out))
+            stream.on('close', () => finish(null, out + dec.end()))
             stream.on('error', (e: Error) => finish(e))
           })
         })
@@ -4293,30 +4445,44 @@ export class SshManager {
   }
 }
 
-/** Parses a SOCKS5 CONNECT request buffer, returning the target if complete
- *  (and minimal enough to act on), or null to wait for more bytes. */
-function parseSocksRequest(buf: Buffer): { host: string; port: number } | null {
-  if (buf.length < 4) return null
-  if (buf[1] !== 0x01) return null // only CONNECT is supported
+/** Parses a SOCKS5 CONNECT request buffer. `incomplete` means "wait for more
+ *  bytes"; `unsupported` carries the SOCKS5 reply code to send back (0x07
+ *  command not supported, 0x08 address type not supported) so the client is
+ *  answered instead of hanging forever. */
+export function parseSocksRequest(
+  buf: Buffer
+):
+  | { status: 'incomplete' }
+  | { status: 'request'; host: string; port: number }
+  | { status: 'unsupported'; reply: number } {
+  if (buf.length < 2) return { status: 'incomplete' }
+  if (buf[0] !== 0x05) return { status: 'unsupported', reply: 0x01 }
+  if (buf.length < 4) return { status: 'incomplete' }
+  if (buf[1] !== 0x01) return { status: 'unsupported', reply: 0x07 } // only CONNECT is supported
   const atyp = buf[3]
   if (atyp === 0x01) {
-    if (buf.length < 10) return null
+    if (buf.length < 10) return { status: 'incomplete' }
     const host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`
-    return { host, port: buf.readUInt16BE(8) }
+    return { status: 'request', host, port: buf.readUInt16BE(8) }
   }
   if (atyp === 0x03) {
-    if (buf.length < 7) return null
+    if (buf.length < 5) return { status: 'incomplete' }
     const len = buf[4]
-    if (len === 0 || buf.length < 5 + len + 2) return null
-    return { host: buf.subarray(5, 5 + len).toString('utf8'), port: buf.readUInt16BE(5 + len) }
+    if (len === 0) return { status: 'unsupported', reply: 0x08 }
+    if (buf.length < 5 + len + 2) return { status: 'incomplete' }
+    return {
+      status: 'request',
+      host: buf.subarray(5, 5 + len).toString('utf8'),
+      port: buf.readUInt16BE(5 + len)
+    }
   }
   if (atyp === 0x04) {
-    if (buf.length < 22) return null
+    if (buf.length < 22) return { status: 'incomplete' }
     const g: string[] = []
     for (let i = 4; i < 20; i += 2) g.push(buf.readUInt16BE(i).toString(16))
-    return { host: g.join(':'), port: buf.readUInt16BE(20) }
+    return { status: 'request', host: g.join(':'), port: buf.readUInt16BE(20) }
   }
-  return null
+  return { status: 'unsupported', reply: 0x08 }
 }
 
 /** Caps how many async operations run at once; a released permit is handed

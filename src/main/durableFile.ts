@@ -1,4 +1,5 @@
 import { readFile, writeFile, rename, unlink, copyFile, readdir, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 
 /**
@@ -94,6 +95,32 @@ async function writeNow(path: string, data: string | Buffer, mode?: number): Pro
   }
   await unlink(tmp).catch(() => undefined)
   await writeFile(path, data, opts)
+}
+
+/**
+ * Atomically replaces `path` with `data`: temp file in the same directory, then
+ * rename over the target. Used for user-facing exports and backups — a plain
+ * writeFile truncates first, so a failed write (disk full…) would destroy an
+ * existing good file at that path.
+ */
+export async function writeFileAtomic(path: string, data: string | Buffer, mode?: number): Promise<void> {
+  // Unique per call: two concurrent writes to the same path must not share
+  // (and truncate) one temp file.
+  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+  // Preserve an existing file's mode: the temp file is a new inode, and the
+  // default 0666 & ~umask would widen a 0600 export / backup (plaintext
+  // credentials) to group/world-readable when renamed over the target.
+  let fileMode = mode
+  if (fileMode === undefined) {
+    fileMode = await stat(path).then((s) => s.mode & 0o777, () => undefined)
+  }
+  try {
+    await writeFile(tmp, data, fileMode === undefined ? undefined : { mode: fileMode })
+    await rename(tmp, path)
+  } catch (e) {
+    await unlink(tmp).catch(() => undefined)
+    throw e
+  }
 }
 
 /** Removes temp files a crashed write left behind (`<file>.<pid>.tmp`, older than a minute). */
