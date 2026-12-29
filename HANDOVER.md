@@ -1,3 +1,38 @@
+# 会话记录:M3.271(2026-12-30,全面审查项目:桌面 ssh.ts 二轮 + iOS UI 层三审 + 修复 14 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `src/main/ssh.ts` 的传输 / 转发 / exec / SFTP 子系统二轮审(上传下载同步、端口转发 SOCKS5、X11 钩子、复用主连接、取消清理);2) iOS UI 层三审(`TerminalScreen` / `XSSHApp` / `HostsView` / `KeyCapture` / `ForwardsSheet` / `ForwardForm` / `FoldState` / `HostKeyCard` / `Backend`)。共确认 15 条(桌面 7 + iOS 8;P2 5 / P3 10),14 条修复,1 条经核实不改(见下)。
+
+## 改动
+
+### 桌面(`src/main/ssh.ts`)
+- **复用主连接时 `client.shell` 同步抛错泄漏主连接引用与会话项**(P2,`openReuseShell` / 新连接 `openShell`):主连接已不可写("Not connected")时 `client.shell()` 同步抛,`connect()` 已做过 `m.refs++` / `sessions.set(id)` → 永不释放、Promise 直接拒绝而不是 `ConnectResult` 错误。两处 `client.shell` 包 try/catch:复用路径 `releaseMaster` + `sessions.delete` + `status:error` + settle;新连接路径 `client.end()` + `status:error` + settle。
+- **中断的下载在会话释放 / 超 500 条淘汰后留下孤儿临时文件**(P3,`releaseSessionResources` / 下载末尾淘汰):从 `partialDownloads` 删掉的条目顺手 `unlink` 它的 `.xssh-part-*`(已经无法续传,不删永远留在用户目录里)。
+- **下行同步完成时审计 / 终态进度仍写成 `up`**(P3,`syncJob`,M3.265 修复不完整):终态和初始进度事件用 `syncDir = mode === 'down' ? 'down' : 'up'`。
+- **`pauseTransfer` / `setTransferRate` 对未知 / 已结束 job 泄漏映射项**(P3):加 `if (!this.jobSession.has(id)) return`(与 `cancelTransfer` 一致)。
+- **远端转发管道对端突然关闭时另一侧 socket 不关**(P3,`openRemoteForward` handler):补 `inSock.on('close', () => dest.destroy())` / `dest.on('close', () => inSock.destroy())`。
+- **转发 / SOCKS 失败路径留下半开 socket**(P3):失败应答 `socket.end()` 改成 `socket.end(() => socket.destroy())`;`handleSocks` 与本地转发 accept 加 `socket.on('error', () => socket.destroy())`(避免未处理 error 事件)。
+- 未改(记录):`openRemoteForward` 迟到成功回调在「已有更新的 pending 尝试」时清理旧监听 —— 服务器对同一端口的 forwardIn 请求按序处理,旧请求成功意味着新请求必然失败,现有清理是合理的;不改。
+
+### iOS(`mobile/ios/XSSH`)
+- **生成 / 粘贴失败 / 导入失败不取消在跑的密钥解析**(P2,`HostsView.swift`):250ms 防抖 + 后台 `inspectKey` 的旧任务晚到会覆盖刚生成的新密钥 `keyInfo` / `keyProblem`(显示旧指纹 / 「需要口令」、保存被禁)。`generate()`、`pasteKey()` 空剪贴板、`importKey` 失败分支都 `keyInspect?.cancel()`。
+- **改口令后的防抖窗口里「保存」还按旧口令的结论放行**(P2,`HostsView.swift`):`onChange(passphrase)` 改为 `refreshKeyInfo(clear: true)` 同步作废旧 `keyInfo` / `keyProblem`。
+- **打开主机编辑页时同步解析私钥(含 PBKDF2)卡主线程**(P3,`HostsView.swift` `HostEditor.init`):`keyInfo` 初值改 nil,`.task` 里 `refreshKeyInfo(debounce: false)` 后台解析。
+- **删除主机写盘失败静默无事发生**(P3,`HostsView.swift`):`store.delete` 返回 false 时弹「Couldn't Delete」提示。
+- **转发面板关掉后迟到回调仍能写错误 / 对端断开后回调仍落地**(P3,`ForwardsSheet.swift` / `TerminalModel.swift`):`onAppear` 也 `clearForwardError()`;`state.didSet` 离开 `.connected` 时 `connEpoch += 1`。
+- **竖折缝只压到 rect 一部分时不避让**(P3,`FoldState.swift` `usableRect`):接缝与 rect 相交就按左右两块取宽的一边。
+- **长按选区的 0.4 秒定时器不随页面消失取消**(P3,`TerminalScreen.swift`):`.onDisappear` 取消 `pressTask` 并复位选区状态。
+- **Ctrl+退格在软键盘路径发 DEL 而不是 ^H**(P3,`TerminalModel.swift` `control`):补 `0x7F → 0x08`(和 Android / xterm 一致;`send` 本来就会用掉粘滞 Ctrl、`emit` 会加 Alt 前缀)。
+
+## 验证
+
+- 桌面:`tsc`(node)通过;完整 vitest **129 文件 1174 通过 | 2 skip**;`git diff --check` 干净。
+- iOS 无 xcframework:`swiftc -parse` 六个改动文件通过;逐行核对。
+- 未改 Rust;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.270(2026-12-30,全面审查项目:桌面渲染层二轮 + Android 终端视图/输入层审查 + 修复 18 条)
 
 ## 审查方式
@@ -42,6 +77,7 @@
   2. `HardwareKeys.printable` 的 AltGr 分支 `Character.toChars(fullCode)` 没排除 `COMBINING_ACCENT`(死键是负值会抛异常)—— 补 `fullCode > 0 && fullCode and COMBINING_ACCENT == 0`。
   3. `DisposableEffect` 补写字号与 `key(session)` 重建竞争:新块在旧块 `onDispose` 之前读到旧字号,400ms 后又把旧值写回去 —— 记 `initialFontSize`,没改过就不写盘。
 - 复跑:`vue-tsc` 通过;vitest 1174 通过 | 2 skip;`git diff --check` 干净。
+- `main` CI `52593561672`(`de804b5`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

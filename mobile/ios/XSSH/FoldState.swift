@@ -46,10 +46,14 @@ final class FoldState {
         if let seam = horizontalSeam, seam.minY > r.minY, seam.minY < r.maxY {
             r.size.height = seam.minY - r.minY
         }
-        if let seam = verticalSeam, seam.minX > r.minX, seam.maxX < r.maxX {
-            let left = CGRect(x: r.minX, y: r.minY, width: seam.minX - r.minX, height: r.height)
-            let right = CGRect(x: seam.maxX, y: r.minY, width: r.maxX - seam.maxX, height: r.height)
-            r = left.width >= right.width ? left : right
+        if let seam = verticalSeam, seam.maxX > r.minX, seam.minX < r.maxX {
+            // 接缝和 rect 相交就切(以前要求整条接缝都在 rect 里,边缘只压到一部分时
+            // 不切,内容会画到接缝底下)。左右两块取宽的那边。
+            let left = CGRect(x: r.minX, y: r.minY, width: max(0, seam.minX - r.minX), height: r.height)
+            let right = CGRect(x: seam.maxX, y: r.minY, width: max(0, r.maxX - seam.maxX), height: r.height)
+            if left.width > 0 || right.width > 0 {
+                r = left.width >= right.width ? left : right
+            }
         }
         for hole in occlusions where r.intersects(hole) {
             // 四种削法各自损失的面积,取最小的。

@@ -34,7 +34,9 @@ final class TerminalModel: Identifiable {
             // 转发长在这条连接上:不再是连着的状态,规则就都没了(重连是一条新连接,从空开始)。
             if state != .connected, !forwards.isEmpty { forwards = [] }
             // 上一连接的转发错误 / 忙标记不能带进下一次连接(重连后界面还是旧提示)。
+            // 离开已连接(对端断开等)也把代数 +1:在途的转发回调不能落到已断开的会话上。
             if state != .connected {
+                if oldValue == .connected { connEpoch += 1 }
                 forwardError = nil
                 forwardBusy = false
             }
@@ -395,6 +397,8 @@ final class TerminalModel: Identifiable {
     /// Ctrl+字母 / 符号 → 控制字符;不适用就返回 nil(原样发)。
     static func control(_ scalar: Unicode.Scalar) -> [UInt8]? {
         switch scalar.value {
+        // Ctrl+退格 = ^H(和 Android / xterm 一致);DEL 本身不在 0x40...0x7E 里。
+        case 0x7F: return [0x08]
         case 0x20: return [0]
         case 0x40...0x7E: return [UInt8(scalar.value & 0x1F)]
         default: return nil

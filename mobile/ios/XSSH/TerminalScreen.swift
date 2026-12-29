@@ -62,6 +62,15 @@ struct TerminalScreen: View {
             ForwardsSheet(model: model, elevated: sizeClass == .regular)
                 .presentationBackground(sizeClass == .regular ? Color.appSheet : Color.appBackground)
         }
+        .onDisappear {
+            // 长按 0.4 秒的定时器要随页面消失一起取消:否则它会在消失之后才触发,
+            // 对已离开的终端开始选区。
+            pressTask?.cancel()
+            pressTask = nil
+            pressStart = nil
+            selecting = false
+            menuAnchor = nil
+        }
     }
 
     @ViewBuilder private var core: some View {

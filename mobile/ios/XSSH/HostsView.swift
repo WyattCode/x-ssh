@@ -58,6 +58,8 @@ struct HostsView: View {
     @State private var editing: Host?
     @State private var isNew = false
     @State private var pendingDelete: Host?
+    /// 删除写盘失败(磁盘满 / 空表护栏):弹一句,别让弹窗关了之后什么都没发生。
+    @State private var deleteFailed = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     /// 列表卡片的实际左边缘和宽度(量出来的,不是估的):搜索框按它对齐。
@@ -278,9 +280,16 @@ struct HostsView: View {
                                                      set: { if !$0 { pendingDelete = nil } }),
                presenting: pendingDelete) { host in
             Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { if store.delete(host) { onDeleted?(host) } }
+            Button("Delete", role: .destructive) {
+                if store.delete(host) { onDeleted?(host) } else { deleteFailed = true }
+            }
         } message: { host in
             Text("“\(host.displayName)” and its saved password will be removed.")
+        }
+        .alert("Couldn't Delete", isPresented: $deleteFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The host couldn't be removed. Try again.")
         }
         }
         // 收起时整个侧栏内容顺着手势滑出去并渐隐(标题栏的 logo 和系统按钮是导航栏的,留到收起那一刻一起消失)。
@@ -648,7 +657,9 @@ struct HostEditor: View {
         _host = State(initialValue: host)
         _portText = State(initialValue: String(host.port))
         _credentials = State(initialValue: credentials)
-        _keyInfo = State(initialValue: Self.inspect(credentials))
+        // 私钥解析(含口令派生)不能放在 init 里同步跑:打开编辑页会卡在主线程。
+        // 进来后在 `.task` 里用 refreshKeyInfo(debounce: false) 异步算。
+        _keyInfo = State(initialValue: nil)
         self.onSave = onSave
     }
 
@@ -658,11 +669,6 @@ struct HostEditor: View {
         h.port = port ?? 0
         guard h.normalized().isValid else { return false }
         return host.authKind == .password || keyInfo != nil
-    }
-
-    private static func inspect(_ c: Credentials) -> KeyInfo? {
-        guard !c.privateKey.isEmpty else { return nil }
-        return try? inspectKey(pem: c.privateKey, passphrase: c.passphrase.isEmpty ? nil : c.passphrase)
     }
 
     var body: some View {
@@ -727,6 +733,10 @@ struct HostEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .plainText]) { result in
                 importKey(from: result)
+            }
+            .task {
+                // 打开编辑页时算一次私钥信息(不防抖,后台线程解析)。
+                refreshKeyInfo(debounce: false)
             }
             .toolbar {
                 // 外屏(紧凑宽度)上弹层的按钮竖排进竖条:放底部工具栏,也就是右下角,和主机页一致;
@@ -796,7 +806,9 @@ struct HostEditor: View {
                 .font(.system(.body, design: .monospaced))
                         .focused($focus, equals: .passphrase).submitLabel(.done)
                 .onSubmit { focus = nil; refreshKeyInfo() }
-                .onChange(of: credentials.passphrase) { _, _ in refreshKeyInfo() }
+                // 改口令先把旧的 keyInfo 作废:防抖 + 后台解析完成之前,
+                // 「保存」不能拿着上一份口令的结论放行。
+                .onChange(of: credentials.passphrase) { _, _ in refreshKeyInfo(clear: true) }
             // 一行一个按钮:三个并排在窄的弹层里会把文字挤成竖排。
             // 已经有密钥时「生成」是破坏性的:新密钥的公钥还没上服务器,保存后旧私钥就从钥匙串里没了、找不回来。
             // 界面上换前换后几乎一样(都是一行算法 + 指纹),手滑点到很难发现 —— 先问一句。
@@ -829,8 +841,9 @@ struct HostEditor: View {
 
     @State private var keyInspect: Task<Void, Never>?
 
-    private func refreshKeyInfo() {
+    private func refreshKeyInfo(debounce: Bool = true, clear: Bool = false) {
         keyInspect?.cancel()
+        if clear { keyInfo = nil; keyProblem = nil }
         guard !credentials.privateKey.isEmpty else { keyInfo = nil; keyProblem = nil; return }
         let pem = credentials.privateKey
         let pass = credentials.passphrase.isEmpty ? nil : credentials.passphrase
@@ -838,7 +851,7 @@ struct HostEditor: View {
         // thread: doing it synchronously on every passphrase keystroke froze the
         // sheet while typing.
         keyInspect = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
+            if debounce { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
             let outcome = await Task.detached(priority: .userInitiated) { () -> KeyInspectOutcome in
                 do { return .ok(try inspectKey(pem: pem, passphrase: pass)) }
@@ -863,6 +876,8 @@ struct HostEditor: View {
 
     private func generate() {
         focus = nil
+        // 还在跑的解析任务属于旧私钥:不取消的话它会晚到并把刚生成的新密钥信息覆盖掉。
+        keyInspect?.cancel()
         do {
             let g = try generateKey(comment: "x-ssh-ios", passphrase: credentials.passphrase.isEmpty ? nil : credentials.passphrase)
             credentials.privateKey = g.pem
@@ -879,6 +894,7 @@ struct HostEditor: View {
 
     private func pasteKey() {
         guard let text = UIPasteboard.general.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            keyInspect?.cancel()
             keyProblem = String(localized: "The clipboard is empty.")
             return
         }
@@ -889,12 +905,14 @@ struct HostEditor: View {
     private func importKey(from result: Result<URL, Error>) {
         switch result {
         case .failure(let e):
+            keyInspect?.cancel()
             keyProblem = String(localized: "Couldn't read this key: \(e.localizedDescription)")
         case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), data.count < 64 * 1024,
                   let text = String(data: data, encoding: .utf8) else {
+                keyInspect?.cancel()
                 keyProblem = String(localized: "That file doesn't look like a private key.")
                 return
             }

@@ -52,7 +52,11 @@ struct ForwardsSheet: View {
         // 一律开到大尺寸:表单有五六行加说明,半高时「添加」和说明都被裁在屏幕外;
         // 而且窄屏上弹层和终端都是黑底,半高时分不出哪里是弹层。
         .presentationDetents([.large])
-        .onAppear { model.refreshForwards() }
+        .onAppear {
+            // 上一次的失败提示不该留在重新打开的面板上(迟到回调 / 关面板前没清掉)。
+            model.clearForwardError()
+            model.refreshForwards()
+        }
         .onDisappear { model.clearForwardError() }
     }
 

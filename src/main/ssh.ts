@@ -161,6 +161,9 @@ export class SshManager {
 
   /** Pauses/resumes a single transfer job (held mid-file). */
   pauseTransfer(id: string, paused: boolean): void {
+    // Only live jobs (same guard as cancelTransfer): pausing an unknown or
+    // finished id would leak a set entry for the life of the process.
+    if (!this.jobSession.has(id)) return
     if (paused) this.pausedJobs.add(id)
     else this.pausedJobs.delete(id)
   }
@@ -174,6 +177,7 @@ export class SshManager {
   }
   /** Sets the byte-rate cap (bytes/sec) for a job; 0 removes the cap. */
   setTransferRate(id: string, bytesPerSec: number): void {
+    if (!this.jobSession.has(id)) return
     if (bytesPerSec > 0) this.jobRate.set(id, bytesPerSec)
     else this.jobRate.delete(id)
   }
@@ -794,6 +798,8 @@ export class SshManager {
     const rp = rule.remotePort
     const server = createServer((socket: Socket) => {
       this.trackForwardSocket(session, socket, `local:${lp}`)
+      // A reset from the local client must not surface as an unhandled 'error' event.
+      socket.on('error', () => socket.destroy())
       // ssh2 has no timeout on the channel open: a remote that silently drops
       // the target would leave this accepted local client hanging forever.
       let settled = false
@@ -812,7 +818,9 @@ export class SshManager {
         }
         settled = true
         if (err) {
-          socket.end()
+          // Flush, then close: a client that never closes its half would
+          // otherwise keep the fd alive for the session lifetime.
+          socket.end(() => socket.destroy())
           return
         }
         socket.on('error', () => channel.destroy())
@@ -1095,6 +1103,10 @@ export class SshManager {
         clearTimeout(timer)
         dest.destroy()
       })
+      // Abrupt close (peer dropped / channel torn down) does not emit 'end':
+      // pipe() would leave the other side open until the session ends.
+      inSock.on('close', () => dest.destroy())
+      dest.on('close', () => inSock.destroy())
       dest.on('connect', () => {
         clearTimeout(timer)
         if (settled) {
@@ -1164,6 +1176,8 @@ export class SshManager {
    *  destination is tunneled via forwardOut. NOAUTH only. */
   private handleSocks(session: Session, socket: Socket, port = 0): void {
     this.trackForwardSocket(session, socket, `dynamic:${port}`)
+    // A reset from the client must not surface as an unhandled 'error' event.
+    socket.on('error', () => socket.destroy())
     let buf = Buffer.alloc(0)
     let greeted = false
     const onData = (chunk: Buffer): void => {
@@ -1185,7 +1199,7 @@ export class SshManager {
           } catch {
             /* socket already gone */
           }
-          socket.end()
+          socket.end(() => socket.destroy())
           return
         }
         socket.write(Buffer.from([0x05, 0x00]))
@@ -1205,7 +1219,7 @@ export class SshManager {
         } catch {
           /* socket already gone */
         }
-        socket.end()
+        socket.end(() => socket.destroy())
         return
       }
       const req = parsed
@@ -1219,7 +1233,7 @@ export class SshManager {
         } catch {
           /* socket already gone */
         }
-        socket.end()
+        socket.end(() => socket.destroy())
       }
       const timer = setTimeout(() => {
         if (settled) return
@@ -1294,8 +1308,13 @@ export class SshManager {
     this.stopWatchSyncsForSession(sessionId)
     s.sftp?.end()
     s.sftp = undefined
-    for (const k of [...this.partialDownloads.keys()]) {
-      if (k.startsWith(`${sessionId}\u0000`)) this.partialDownloads.delete(k)
+    for (const [k, entry] of [...this.partialDownloads]) {
+      if (k.startsWith(`${sessionId}\u0000`)) {
+        this.partialDownloads.delete(k)
+        // The entry was the only way a retry could resume this staged file:
+        // once the session is gone it is an orphaned temp file — remove it.
+        if (entry.path) void unlink(this.longPath(entry.path)).catch(() => undefined)
+      }
     }
   }
 
@@ -1714,6 +1733,7 @@ export class SshManager {
         }
         const x11 = params.x11Forward ? this.x11Options(client, id) : undefined
         const openShell = (withX11: boolean): void => {
+          try {
           client.shell(
             { term: 'xterm-256color', cols: params.cols ?? 80, rows: params.rows ?? 24 },
             withX11 && x11 ? { x11 } : {},
@@ -1866,6 +1886,15 @@ export class SshManager {
             })().catch((error: Error) => { this.disconnect(id); settle({ ok: false, error: friendlyError(error.message) }) })
           }
           )
+          } catch (e) {
+            // client.shell() throws synchronously when the link is already dead
+            // (socket died between 'ready' and the shell request): report a
+            // normal connect failure instead of crashing the 'ready' handler.
+            const message = friendlyError((e as Error).message)
+            this.emit({ sessionId: id, status: 'error', message })
+            client.end()
+            settle({ ok: false, error: message })
+          }
         }
         openShell(!!x11)
       })
@@ -1948,6 +1977,7 @@ export class SshManager {
       this.emit({ sessionId: id, status: 'connecting' })
       const x11 = params.x11Forward ? this.x11Options(client, id) : undefined
       const openShell = (withX11: boolean): void => {
+      try {
       client.shell(
         { term: 'xterm-256color', cols: params.cols ?? 80, rows: params.rows ?? 24 },
         withX11 && x11 ? { x11 } : {},
@@ -2045,6 +2075,16 @@ export class SshManager {
           })().catch((error: Error) => { this.disconnect(id); settle({ ok: false, error: friendlyError(error.message) }) })
         }
       )
+      } catch (e) {
+        // client.shell() throws synchronously when the shared link is no longer
+        // writable ("Not connected"): release the master ref and the session
+        // entry so neither leaks, and report a normal connect failure.
+        const message = friendlyError((e as Error).message)
+        this.emit({ sessionId: id, status: 'error', message })
+        this.releaseMaster(key, id)
+        this.sessions.delete(id)
+        settle({ ok: false, error: message })
+      }
       }
       openShell(!!x11)
     })
@@ -2525,6 +2565,10 @@ export class SshManager {
     let errors = 0
     const knownTotal = plan.reduce((a, p) => a + p.size, 0)
     const totalPlanned = plan.length + deletions.length
+    // Terminal / initial progress events describe the whole job: a down sync
+    // must not be audited / labelled as "up" (registerJob already records the
+    // real direction).
+    const syncDir: 'up' | 'down' = mode === 'down' ? 'down' : 'up'
     const emit = (rel: string, dir: 'up' | 'down' = 'up', done?: boolean, error?: string): void =>
       this.emitProgress({
         id: jobId,
@@ -2569,7 +2613,7 @@ export class SshManager {
       }
     }
 
-    emit('', 'up')
+    emit('', syncDir)
     const workers = Promise.all(Array.from({ length: conc }, () => worker()))
     await workers
 
@@ -2591,13 +2635,13 @@ export class SshManager {
     // Read the cancel flag before the job state is torn down below: the caller
     // (IPC) must be able to answer "cancelled" instead of a blanket ok.
     const cancelled = this.cancelledJobs.has(jobId)
-    if (cancelled) emit('', 'up', false, SshManager.CANCELLED_TEXT)
-    else if (errors) emit('', 'up', false, `sync-items-failed:${errors}`)
+    if (cancelled) emit('', syncDir, false, SshManager.CANCELLED_TEXT)
+    else if (errors) emit('', syncDir, false, `sync-items-failed:${errors}`)
     else {
       const t = bytesDone || 1
       // A machine token, not display text: the renderer translates it
       // (formatTransferName), so an English UI no longer shows 同步.
-      this.emitProgress({ id: jobId, name: 'sync', direction: 'up', transferred: t, total: t, count: totalPlanned, done: true })
+      this.emitProgress({ id: jobId, name: 'sync', direction: syncDir, transferred: t, total: t, count: totalPlanned, done: true })
     }
     // Report the per-file failure count so the IPC layer can fail closed: a sync
     // that lost files used to answer "ok" and looked like a success. A cancelled
@@ -3074,7 +3118,10 @@ export class SshManager {
               while (this.partialDownloads.size > 500) {
                 const oldest = this.partialDownloads.keys().next().value
                 if (oldest === undefined) break
+                const dropped = this.partialDownloads.get(oldest)
                 this.partialDownloads.delete(oldest)
+                // Evicted from the resume table = can never be resumed: clean up.
+                if (dropped?.path) void unlink(this.longPath(dropped.path)).catch(() => undefined)
               }
             }
           }
