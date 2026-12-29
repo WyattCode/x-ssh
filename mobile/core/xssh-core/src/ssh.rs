@@ -1145,6 +1145,32 @@ async fn bind_local(port: u16) -> Result<TcpListener, SshError> {
         })
 }
 
+/// Opens a direct-tcpip channel with a timeout. A timed-out open is not simply
+/// dropped: russh would keep the half-open channel in its table until the
+/// session ends once the server's confirmation arrives later. The open keeps
+/// running in a task and closes the channel if nobody is waiting for it.
+async fn open_direct_tcpip(
+    handle: &Arc<Handle<Handler>>,
+    host: String,
+    port: u32,
+    origin_port: u32,
+) -> Result<russh::Channel<russh::client::Msg>, ()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let h = handle.clone();
+    tokio::spawn(async move {
+        let res = h
+            .channel_open_direct_tcpip(host, port, "127.0.0.1", origin_port)
+            .await;
+        if let Err(Ok(channel)) = tx.send(res) {
+            let _ = channel.close().await;
+        }
+    });
+    match tokio::time::timeout(STEP_TIMEOUT, rx).await {
+        Ok(Ok(Ok(channel))) => Ok(channel),
+        _ => Err(()),
+    }
+}
+
 async fn pipe_direct(
     handle: Arc<Handle<Handler>>,
     mut tcp: TcpStream,
@@ -1152,13 +1178,7 @@ async fn pipe_direct(
     dest_port: u32,
     origin_port: u32,
 ) -> Result<(), ()> {
-    let channel = tokio::time::timeout(
-        STEP_TIMEOUT,
-        handle.channel_open_direct_tcpip(dest_host, dest_port, "127.0.0.1", origin_port),
-    )
-    .await
-    .map_err(|_| ())?
-    .map_err(|_| ())?;
+    let channel = open_direct_tcpip(&handle, dest_host, dest_port, origin_port).await?;
     let mut stream = channel.into_stream();
     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
     Ok(())
@@ -1244,14 +1264,9 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
     let (host, port) = tokio::time::timeout(SOCKS_HANDSHAKE_TIMEOUT, socks_handshake(&mut tcp))
         .await
         .map_err(|_| ())??;
-    let channel = match tokio::time::timeout(
-        STEP_TIMEOUT,
-        handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0),
-    )
-    .await
-    {
-        Ok(Ok(c)) => c,
-        Ok(Err(_)) | Err(_) => {
+    let channel = match open_direct_tcpip(&handle, host, u32::from(port), 0).await {
+        Ok(c) => c,
+        Err(_) => {
             let _ = tcp.write_all(&socks5_fail_reply(0x05)).await;
             return Err(());
         }

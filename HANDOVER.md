@@ -27,6 +27,12 @@
 - 桌面:`vue-tsc`(web)通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
 - Rust:`cargo test --workspace` 78 通过(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
 - 未改 iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52606293132`(`095489a`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+
+## 复核结果(只读复核代理审 M3.272 diff)
+
+- 渲染层改动无缺陷;Rust 挑出 1 条并已修:超时取消 `channel_open_direct_tcpip` 后 russh 仍把半开通道留在表里(确认晚到时没人读,通道直到会话结束才释放)—— 改为在后台任务里继续等打开结果,没人等就 `channel.close()` 掉;`pipe_direct` / `pipe_socks` 共用 `open_direct_tcpip` 助手。
+- 复跑:`cargo test --workspace` 78 通过;`cargo clippy --workspace --all-targets -- -D warnings` 干净。
 
 ---
 
