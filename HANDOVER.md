@@ -30,6 +30,7 @@
 
 - 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **130 文件 1163 通过 | 2 skip**(新增 4 项:`terminalModes`);`electron-vite build` 通过。
 - Rust:`cargo test --workspace` 77 通过(live_ssh 7 ignored;新增断言在既有测试内);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- `main` CI `52523205765`(`135a99d`)、`52526521215`(`22d4bea`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ## 复核结果(只读复核代理审本轮 diff)
@@ -76,6 +77,7 @@
 ## 验证
 
 - 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **129 文件 1159 通过 | 2 skip**(新增 5 项:SOCKS 应答 2 项、`settings.update` 并发合并、`writeFileAtomic` 替换 / 保留权限);`lint:i18n` / `lint:i18n-main` / `check:contrast` / `check-esm-imports` 通过;`electron-vite build` 通过。
+- `main` CI `52514767785`(`179a2bf`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 - 未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ## 复核结果(只读复核代理审本轮 diff)
