@@ -36,6 +36,7 @@
 - iOS:`swiftc -parse` 三个改动文件通过。
 - 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 - `main` CI `52634990999`(`749306a`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- `main` CI `52637702396`(`40932c7`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

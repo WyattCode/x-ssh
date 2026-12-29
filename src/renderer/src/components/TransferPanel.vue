@@ -18,6 +18,7 @@ import {
   formatTransferName
 } from '../lib/transferFormat'
 import { allPausedFlag, prunePaused, toggleId } from '../lib/transferPause'
+import { sftpErrorText } from '../lib/sftpError'
 import type { SftpProgress, TransferHistoryItem } from '../../../shared/types'
 import Icon from './Icon.vue'
 
@@ -108,13 +109,11 @@ watch(active, (list) => {
 // Recent finished transfers for the clean status badge.
 const recent = computed(() => store.transferHistory.slice(0, 12))
 
-function histStatus(h: TransferHistoryItem): string {
-  // A sync job reports a machine marker so the count can be localized here.
-  const sm = h.error && /^sync-items-failed:(\d+)$/.exec(h.error)
-  if (sm) return t('sfp.syncItemsFailed', { n: Number(sm[1]) })
-  if (h.status === 'cancelled') return t('sfp.cancelled')
-  if (h.status === 'error') return h.error ? formatTransferError(h.error, t) : t('sfp.failed')
-  return t('sfp.done')
+// 传输层的标记(checksum-mismatch:3 / files-failed:2 / sync-items-failed:1)先翻,
+// 剩下的 main 机器码(fs-permission / conn-reset / raw-error:…)交给 sftpErrorText。
+// 以前这里直接显示 `x.error` / `h.error`,界面上是原始机器码。
+function transferErrorLabel(err: string): string {
+  return sftpErrorText(formatTransferError(err, t), 'sfp.failed', t)
 }
 function residualLabel(x: SftpProgress): string {
   return isCancelled(x) ? t('sfp.cancelled') : t('sfp.failed')
@@ -199,7 +198,7 @@ function eta(x: SftpProgress): string {
                     <span class="tp-badge" :class="residualClass(x)">{{ residualLabel(x) }}</span>
                     <span>{{ fmtBytes(x.transferred) }}<template v-if="x.total"> / {{ fmtBytes(x.total) }}</template></span>
                   </div>
-                  <div v-if="x.error && !isCancelled(x)" class="tp-err">{{ x.error }}</div>
+                  <div v-if="x.error && !isCancelled(x)" class="tp-err">{{ transferErrorLabel(x.error) }}</div>
                 </template>
                 <template v-else>
                   <div class="tp-track">
@@ -234,11 +233,11 @@ function eta(x: SftpProgress): string {
               <div class="tp-main">
                 <div class="tp-name" :title="h.name">{{ formatTransferName(h.name, t) }}</div>
                 <div class="tp-meta">
-                  <span class="tp-badge" :class="h.status">{{ histStatus(h) }}</span>
+                  <span class="tp-badge" :class="h.status">{{ histStatusLabel(h.status, t) }}</span>
                   <span>{{ fmtBytes(h.bytes) }}</span>
                   <span class="tp-ago">· {{ timeAgo(h.at) }}</span>
                 </div>
-                <div v-if="h.status === 'error' && h.error" class="tp-err">{{ h.error }}</div>
+                <div v-if="h.status === 'error' && h.error" class="tp-err">{{ transferErrorLabel(h.error) }}</div>
               </div>
               <button v-if="canReveal(h)" class="tp-cancel" :title="t('sfp.reveal')" :aria-label="t('sfp.reveal')" @click="reveal(h)">
                 <Icon name="folder" :size="14" />
