@@ -55,9 +55,17 @@ struct Host: Identifiable, Codable, Hashable {
     static let portRange = 1...65535
 
     var isValid: Bool {
-        !address.trimmingCharacters(in: .whitespaces).isEmpty
-            && !username.trimmingCharacters(in: .whitespaces).isEmpty
-            && Self.portRange.contains(port)
+        let addr = address.trimmingCharacters(in: .whitespaces)
+        let user = username.trimmingCharacters(in: .whitespaces)
+        guard !addr.isEmpty, !user.isEmpty, Self.portRange.contains(port) else { return false }
+        if addr.contains(where: { $0.isWhitespace || $0.isNewline }) { return false }
+        // `host:ssh` (one colon, non-numeric suffix) is neither a hostname nor a
+        // valid host:port — normalized() leaves it alone, so refuse it here.
+        if addr.filter({ $0 == ":" }).count == 1, let colon = addr.firstIndex(of: ":"),
+           Int(addr[addr.index(after: colon)...]) == nil {
+            return false
+        }
+        return true
     }
 
     /// 去掉首尾空白;地址里写了 `user@host:port` 就拆开。
@@ -67,7 +75,9 @@ struct Host: Identifiable, Codable, Hashable {
         h.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         var addr = address.trimmingCharacters(in: .whitespacesAndNewlines)
         if let at = addr.lastIndex(of: "@") {
-            if h.username.isEmpty { h.username = String(addr[..<at]) }
+            if h.username.isEmpty {
+                h.username = String(addr[..<at]).trimmingCharacters(in: .whitespaces)
+            }
             addr = String(addr[addr.index(after: at)...])
         }
         // 只有一个冒号且后面全是数字才当端口(IPv6 字面量有多个冒号,不动)。

@@ -276,6 +276,10 @@ fun TabletApp(
     var terminalFocus by remember { mutableIntStateOf(0) }
     // 哪些会话的右栏正在看文件(SFTP)而不是终端。按主机记:切到别的会话再回来,还停在文件上。
     var filesFor by remember { mutableStateOf(emptySet<String>()) }
+    // 每台主机最后一份活着的会话 + 从文件页断线退回时要交给 TerminalScreen 的已断会话:
+    // 手机端从文件页断线会摆「已断开 · 重新连接」,平板 / Duo 原来直接重开一屏立刻自动重拨。
+    var lastSessions by remember { mutableStateOf(emptyMap<String, TerminalSession>()) }
+    var deadFor by remember { mutableStateOf(emptyMap<String, TerminalSession>()) }
     fun toggleFiles(id: String) {
         filesFor = if (id in filesFor) filesFor - id else filesFor + id
         terminalFocus++
@@ -288,7 +292,16 @@ fun TabletApp(
     // 会话没了(断开 / 对端退出)就把「正在看文件」的标记摘掉:不摘的话,重连之后
     // 右栏会跳回文件页而不是终端(手机端断线后留在终端,行为一致)。
     LaunchedEffect(running) {
-        if (filesFor.any { it !in running }) filesFor = filesFor.filter { it in running }.toSet()
+        if (running.isNotEmpty()) lastSessions = lastSessions + running
+        if (filesFor.any { it !in running }) {
+            val gone = filesFor.filter { it !in running }
+            // 记下断掉的那份会话:右栏退回终端时交给 TerminalScreen,摆「已断开 · 重新连接」。
+            deadFor = deadFor + gone.mapNotNull { id -> lastSessions[id]?.let { id to it } }.toMap()
+            filesFor = filesFor.filter { it in running }.toSet()
+        }
+        // 会话回来了(重连成功):清掉已断标记,之后正常打开就是活的。
+        val back = deadFor.keys.filter { it in running }
+        if (back.isNotEmpty()) deadFor = deadFor - back.toSet()
     }
     val filtered = remember(hosts, query) {
         if (query.isBlank()) hosts else hosts.filter {
@@ -331,6 +344,8 @@ fun TabletApp(
     BackHandler(enabled = termHost != null) { onCloseTerminal() }
 
     fun connect(host: Host) {
+        // 明确点主机打开终端:自动拨号,不继承文件页断线留下的「已断开」状态。
+        deadFor = deadFor - host.id
         onSelect(host.id)
         onOpenTerminal(host)
         // 从搜索框回车连上时,搜索词清掉、焦点交给终端(同一个会话再点一次也要把焦点拿回去)。
@@ -561,12 +576,17 @@ fun TabletApp(
                                 key(host.id) {
                                     TerminalScreen(
                                         host = host,
+                                        // 会话刚断的这一帧 deadFor 还没被 LaunchedEffect 填上:直接用最后
+                                        // 一份活会话(文件页还记着它)作初始会话,别等下一帧才给 —— 否则
+                                        // 这一帧 TerminalScreen 已经拿 null 启动自动连接了。
+                                        initialSession = deadFor[host.id] ?: lastSessions[host.id]?.takeIf { host.id in filesFor && !running.containsKey(host.id) },
                                         onExit = onCloseTerminal,
                                         onTrustKey = { onTrustKey(host, it) },
                                         onTrustJumpKey = { jump, fingerprint -> onTrustKey(jump, fingerprint) },
                                         onConnected = onConnected,
                                         onEditJump = { jump -> sheet = SheetTarget.Edit(jump) },
                                         onSwitchHost = {
+                                            deadFor = deadFor - it.id
                                             onSelect(it.id)
                                             onOpenTerminal(it)
                                         },

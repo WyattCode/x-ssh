@@ -2517,7 +2517,12 @@ adb shell input swipe 2134 113 2134 113 80   # 80ms 的零长度 swipe
 - [ ] 插着键盘时的输入法模式里,Esc 先给输入法(组词要用);想把 Esc 发给远端要先点 ⌨ 回直通。
 - [ ] 冷启动后立刻按键,第一下可能丢(根节点焦点还没请求到)。
 - [ ] iOS `Backend` 仍是单条串行队列(`send` / `tick` / `resize` / 转发共用):写卡住(最长 10 秒)时 `tick` 也停,背压 + 写的停顿和 Android 修 M3.262 前一样(超时后自愈)。要修得拆出写队列;本机无 `Core/XSSHCore.xcframework`,没动 Swift。
-- [ ] 平板 / Duo 在文件页时会话断了会立刻自动重连(手机端 M3.263 已修:退回终端摆「已断开 · 重新连接」)。平板 / Duo 只摘掉了文件页标记;要一致得同样把已断会话带进 TerminalScreen。
+- [x] ~~平板 / Duo 在文件页时会话断了会立刻自动重连~~ 已修(M3.267):同样记下最后一份活着的会话,断线退回终端时作为 `initialSession` 交给 TerminalScreen 摆「已断开 · 重新连接」;明确点主机 / 会话恢复时清掉。
+- [ ] Android `persist()` / `HostStore.save/load` 在主线程做 Keystore 加解密与 `commit()`(每次连接都触发 `lastUsed` 写盘):主机多 / 私钥大时有卡顿、ANR 风险。要改得把整条保存链路挪到 IO 线程(写完再回主线程改 `hosts`)。
+- [ ] Android 信任主机密钥时忽略 `persist` 失败(磁盘满 / 空表护栏):信任只在内存生效,下次再问;跳板机信任失败时确认页已被清掉且不会触发重连。要改得让 `onTrust*` 返回成功与否。
+- [ ] Android 打开 / 分享第二个文件会删掉上一批 `cache/open|share/<batchId>` 目录(外部查看器手里的第一个 URI 失效)—— 可能是「一次一批」的有意策略,待确认。
+- [ ] Android `ForwardSheet` 在组合期 / 事件里直接调阻塞 FFI `Session.forwards()`;当前所有入口都被注释(潜伏),重新启用前要挪到 IO 线程。
+- [ ] iOS `HostStore.delete` / `restoreKeychain` 不检查 Keychain 删除 / 回写失败(钥匙串被锁时可能留下孤儿条目,或保存失败回滚时丢旧凭据)。
 - [ ] `Shell::write` 超时会泄漏 russh 通道窗口额度(russh 0.63.3 在 `reserve_owned` 完成前就扣了 `window_size`,超时取消不还;反复超时会把发送窗口越缩越小)。上游问题,要修得避开取消点或换新版 russh。
 - [ ] FFI `Session::disconnect` 持 `Mutex<Ssh>` 跨网络等待(`close_all_forwards` + 目标 / 跳板断开,最坏 ~9s):并发 `open_shell` / `open_sftp` / `forwards` 会被挡住。现有客户端都在工作线程调用(不会 ANR),要修得把 FFI 层 `Mutex<Ssh>` 拆成共享访问,风险大,暂缓。
 - [ ] FFI `TransferListener::progress` 在运行时内部同步调用:宿主回调里不能调阻塞 FFI(同线程再进 `block_on` 会 panic)、不能抛异常(uniffi 变 panic)。Kotlin 回调只写 StateFlow + 读原子布尔,不触发;契约已写在 trait 注释里。

@@ -192,6 +192,13 @@ fun HostEditorScreen(
             var confirming by remember { mutableStateOf(false) }
             // 第二下只算一次:连点两下不能删两次。
             var deleted by remember { mutableStateOf(false) }
+            // 写盘失败时页面留在原地:守卫 1.5 秒后放开,别让删除按钮从此点不动。
+            LaunchedEffect(deleted) {
+                if (deleted) {
+                    kotlinx.coroutines.delay(1500)
+                    deleted = false
+                }
+            }
             fun deleteOnce() {
                 if (deleted) return
                 deleted = true

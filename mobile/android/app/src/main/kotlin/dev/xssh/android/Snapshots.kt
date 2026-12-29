@@ -117,55 +117,93 @@ internal fun encodeSnapshots(list: List<SessionSnapshot>): String {
 /** 反序列化;坏数据整表丢空,单条缺字段用默认。 */
 internal fun decodeSnapshots(raw: String?): List<SessionSnapshot> {
     if (raw.isNullOrBlank()) return emptyList()
-    return runCatching {
-        val array = JSONArray(raw)
-        (0 until array.length()).mapNotNull { index ->
-            val item = array.optJSONObject(index) ?: return@mapNotNull null
-            val entryArr = item.optJSONArray("entries") ?: JSONArray()
-            val entries = (0 until entryArr.length()).mapNotNull { i ->
-                val e = entryArr.optJSONObject(i) ?: return@mapNotNull null
-                val hostId = e.optString("hostId")
-                if (hostId.isEmpty()) return@mapNotNull null
-                SnapEntry(hostId = hostId, label = e.optString("label"))
-            }
-            SessionSnapshot(
-                id = item.optString("id").ifEmpty { UUID.randomUUID().toString() },
-                name = item.optString("name").ifEmpty { "Snapshot" },
-                savedAt = item.optLong("savedAt", 0L),
-                entries = entries,
-                activeHostId = item.optString("activeHostId").ifEmpty { null },
-            )
+    return runCatching { parseSnapshots(raw) }.getOrDefault(emptyList())
+}
+
+/** 严格版:坏 JSON 直接抛(给 [SnapshotStore] 区分「空表」和「解析不了」)。 */
+private fun parseSnapshots(raw: String): List<SessionSnapshot> {
+    val array = JSONArray(raw)
+    return (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull null
+        val entryArr = item.optJSONArray("entries") ?: JSONArray()
+        val entries = (0 until entryArr.length()).mapNotNull { i ->
+            val e = entryArr.optJSONObject(i) ?: return@mapNotNull null
+            val hostId = e.optString("hostId")
+            if (hostId.isEmpty()) return@mapNotNull null
+            SnapEntry(hostId = hostId, label = e.optString("label"))
         }
-    }.getOrDefault(emptyList())
+        SessionSnapshot(
+            id = item.optString("id").ifEmpty { UUID.randomUUID().toString() },
+            name = item.optString("name").ifEmpty { "Snapshot" },
+            savedAt = item.optLong("savedAt", 0L),
+            entries = entries,
+            activeHostId = item.optString("activeHostId").ifEmpty { null },
+        )
+    }
 }
 
 /** 快照存盘:SharedPreferences + JSON(不是秘密)。最多 [MAX] 条,新的在前。 */
 class SnapshotStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(): List<SessionSnapshot> = decodeSnapshots(prefs.getString(KEY_LIST, null))
+    /** 上次 load 是否解析失败(只在内存里)。 */
+    var loadFailed: Boolean = false
+        private set
 
-    fun save(list: List<SessionSnapshot>) {
-        prefs.edit().putString(KEY_LIST, encodeSnapshots(list.take(MAX))).apply()
+    /** 磁盘上是否还有值得保护的数据:能解析,或原文非空却解析不了。 */
+    fun hasProtectedDiskData(): Boolean {
+        val raw = prefs.getString(KEY_LIST, null) ?: return false
+        if (raw.isBlank()) return false
+        return loadFailed || runCatching { JSONArray(raw); false }.getOrDefault(true)
     }
 
-    /** 插入到最前并裁到 [MAX]。 */
+    private fun keepCorruptCopy(raw: String) {
+        if (prefs.getString(KEY_CORRUPT, null) == null) {
+            prefs.edit().putString(KEY_CORRUPT, raw).apply()
+        }
+    }
+
+    fun load(): List<SessionSnapshot> {
+        loadFailed = false
+        val raw = prefs.getString(KEY_LIST, null) ?: return emptyList()
+        return runCatching { parseSnapshots(raw) }.getOrElse {
+            loadFailed = true
+            keepCorruptCopy(raw)
+            emptyList()
+        }
+    }
+
+    /** 存盘。用 commit 而不是 apply:写失败(磁盘满、存储被卸载)要能知道,别让界面和磁盘分家。
+     *  空表且磁盘上仍有受保护数据时拒绝覆盖(坏 JSON 被当成「没有快照」后再保存会抹掉唯一副本)。 */
+    fun save(list: List<SessionSnapshot>): Boolean {
+        if (list.isEmpty() && hasProtectedDiskData()) {
+            android.util.Log.e("XsshData", "refusing to persist an empty snapshot list over existing data")
+            return false
+        }
+        val saved = prefs.edit().putString(KEY_LIST, encodeSnapshots(list.take(MAX))).commit()
+        // 写进去的是一份合法 JSON,磁盘上不再有「解析不了的唯一副本」要保护。
+        if (saved) loadFailed = false
+        return saved
+    }
+
+    /** 插入到最前并裁到 [MAX]。写盘失败时返回原列表(界面与磁盘一致)。 */
     fun prepend(snap: SessionSnapshot): List<SessionSnapshot> {
-        val next = (listOf(snap) + load().filterNot { it.id == snap.id }).take(MAX)
-        save(next)
-        return next
+        val current = load()
+        val next = (listOf(snap) + current.filterNot { it.id == snap.id }).take(MAX)
+        return if (save(next)) next else current
     }
 
     fun delete(id: String): List<SessionSnapshot> {
-        val next = load().filterNot { it.id == id }
-        save(next)
-        return next
+        val current = load()
+        val next = current.filterNot { it.id == id }
+        return if (save(next)) next else current
     }
 
     companion object {
         const val MAX = 30
         private const val PREFS = "xssh_snapshots"
         private const val KEY_LIST = "list"
+        private const val KEY_CORRUPT = "list.corrupt"
     }
 }
 

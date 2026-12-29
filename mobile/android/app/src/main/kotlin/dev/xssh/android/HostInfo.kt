@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -264,6 +265,14 @@ fun HostActions(
         // 连上 / 确认删除都只认第一次点:双击在 :disabled 生效前就能把终端推两遍,
         // 或者让 onDelete 在页面离开组合之前跑两次。
         var acted by remember(host.id, running) { mutableStateOf(false) }
+        // 一次性守卫 1.5 秒后放开:写盘失败(磁盘满 / 空表护栏)时页面不会离开,
+        // 不放开的话删除 / 连接按钮就永远点不动了。
+        LaunchedEffect(acted) {
+            if (acted) {
+                kotlinx.coroutines.delay(1500)
+                acted = false
+            }
+        }
         fun actOnce(block: () -> Unit) {
             if (acted) return
             acted = true

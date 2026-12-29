@@ -460,6 +460,8 @@ fun TerminalScreen(
                 ) -> DuoStatus.Needs
             failure != null -> DuoStatus.Failed
             session == null -> DuoStatus.Connecting
+            // 从文件页带回来的已断会话不是活着的连接:主机行上别显示「已连接」。
+            !session.frame.value.alive -> DuoStatus.None
             else -> DuoStatus.Live
         }
         val report by androidx.compose.runtime.rememberUpdatedState(duo.onStatus)

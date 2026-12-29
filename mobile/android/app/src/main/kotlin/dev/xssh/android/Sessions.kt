@@ -113,6 +113,16 @@ class TerminalSession(
     val host: Host = host.copy(password = "", keyData = "", keyPassphrase = "")
 
     /**
+     * 建会话时的连接目标(地址 / 端口 / 用户名 / 认证方式 / 密钥路径 / 跳板机目标)。
+     * 编辑主机之后 [SessionRegistry.open] 凭它判断旧会话还能不能复用 —— 改了端点还复用旧连接,
+     * 用户就会以为编辑生效了,其实连的还是旧地址 / 旧跳板机。
+     */
+    val connectKey: String = listOf(
+        host.address, host.port.toString(), host.username, host.auth.name, host.keyPath,
+        host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
+    ).joinToString("\u0000")
+
+    /**
      * 断线自动重连要用的**已解锁**凭据。
      *
      * 加了生物识别锁的主机,连接那一刻验过一次指纹;之后的自动重连是**同一次连接的延续**,
@@ -266,10 +276,13 @@ class TerminalSession(
         // 上一次失败的原因。第一次是 null(按基础间隔);之后交给 delayMillis,
         // 被 PerSourcePenalties 挡住时下一次等待至少 30 秒,别在惩罚窗口里越试越久。
         var lastError: Throwable? = null
+        // 拨号前记下网络代际:拨号期间网络恢复了(信号早于开始等待)就别再睡满退避,马上重试。
+        var dialEpoch = SessionRegistry.networkEpochNow()
         for (attempt in 1..ReconnectPolicy.MAX_ATTEMPTS) {
             _frame.value = _frame.value.copy(reconnecting = attempt)
             _linkState.value = attempt
-            SessionRegistry.awaitRetry(ReconnectPolicy.delayMillis(attempt, lastError))
+            SessionRegistry.awaitRetry(ReconnectPolicy.delayMillis(attempt, lastError), dialEpoch)
+            dialEpoch = SessionRegistry.networkEpochNow()
             // Shutdown may cancel this job while the blocking handshake runs:
             // withContext then discards the result and throws CancellationException,
             // so the caller can never close the fresh transport. Keep it in a
@@ -471,11 +484,24 @@ object SessionRegistry {
      * [jump] 是已解锁的跳板机(null = 直连)。
      */
     fun open(host: Host, jump: Host?, cols: Int, rows: Int): TerminalSession {
+        val wantedKey = listOf(
+            host.address, host.port.toString(), host.username, host.auth.name, host.keyPath,
+            host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
+        ).joinToString("\u0000")
+        var stale: TerminalSession? = null
         val generation = synchronized(lock) {
-            // 已经死了(alive=false,还没来得及摘牌)的不复用:否则「重新连接」会把同一条死会话又拿回来。
-            _sessions.value[host.id]?.takeIf { it.frame.value.alive }?.let { return it }
+            val existing = _sessions.value[host.id]
+            if (existing != null && existing.frame.value.alive) {
+                // 已经死了(alive=false,还没来得及摘牌)的不复用:否则「重新连接」会把同一条死会话又拿回来。
+                if (existing.connectKey == wantedKey) return existing
+                // 主机的连接参数改过了(地址 / 端口 / 用户名 / 认证 / 密钥 / 跳板机):
+                // 旧会话连的是旧配置,不能复用 —— 摘掉并按新配置重连。
+                stale = existing
+                _sessions.value = _sessions.value - host.id
+            }
             closedGeneration
         }
+        stale?.shutdown()
         // 真正的连接不能放在锁里 —— 它要好几秒,会把 close / 通知栏的全部断开一起堵死。
         val live = connectHost(host, jump, cols, rows)
         synchronized(lock) {
@@ -484,8 +510,9 @@ object SessionRegistry {
                 live.closeAsync()
                 throw Cancelled()
             }
-            _sessions.value[host.id]?.takeIf { it.frame.value.alive }?.let { existing ->
-                // 这段时间里别人先连上了:把自己这条多余的连接关掉,别让它漏在外面。
+            _sessions.value[host.id]?.takeIf { it.frame.value.alive && it.connectKey == wantedKey }?.let { existing ->
+                // 这段时间里别人先连上了(同一套连接参数):把自己这条多余的连接关掉,别让它漏在外面。
+                // 参数不一样的不复用 —— 那是旧配置的连接,这条新连的才是用户要的。
                 live.closeAsync()
                 return existing
             }
@@ -513,17 +540,27 @@ object SessionRegistry {
     /** 握手期间被「全部断开」打断。 */
     class Cancelled : Exception("cancelled by disconnect all")
 
-    /** 网络恢复的信号(见 [SessionService] 里的网络回调)。只留最新一次,没人等就丢掉。 */
-    private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** 网络恢复的计数(见 [SessionService] 里的网络回调)。用计数而不是无 replay 的 SharedFlow:
+     *  那种 flow 在没人订阅时 tryEmit 直接丢掉 —— 正卡在一次阻塞拨号里、或刚失败还没开始等的
+     *  会话会错过信号,继续睡满退避时间。 */
+    private val networkEpoch = java.util.concurrent.atomic.AtomicLong(0)
 
-    /** 系统报告有可用的网络了:正在等下一次重连的会话立刻去试。 */
+    /** 系统报告有可用的网络了:正在等下一次重连的会话尽快去试。 */
     fun onNetworkAvailable() {
-        networkBack.tryEmit(Unit)
+        networkEpoch.incrementAndGet()
     }
 
-    /** 等 [millis] 毫秒再重连;这期间网络恢复就提前返回。 */
-    suspend fun awaitRetry(millis: Long) {
-        withTimeoutOrNull(millis) { networkBack.first() }
+    /** 当前网络恢复计数(拨号前记下,传给 [awaitRetry] 的 `since`)。 */
+    fun networkEpochNow(): Long = networkEpoch.get()
+
+    /** 等 [millis] 毫秒再重连;自 [since] 记下之后(含开始等待前)网络恢复过就立刻返回。 */
+    suspend fun awaitRetry(millis: Long, since: Long = networkEpoch.get()) {
+        var left = millis
+        while (left > 0 && networkEpoch.get() == since) {
+            val step = minOf(200L, left)
+            delay(step)
+            left -= step
+        }
     }
 
     /**

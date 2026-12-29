@@ -144,6 +144,9 @@ fun DuoApp(
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var filesOpen by remember { mutableStateOf(false) }
+    // 每台主机最后一份活着的会话 + 从文件页断线退回时要交给 TerminalScreen 的已断会话(见 Tablet)。
+    var lastSessions by remember { mutableStateOf(emptyMap<String, TerminalSession>()) }
+    var deadFor by remember { mutableStateOf(emptyMap<String, TerminalSession>()) }
     // 点一台已经失败的主机 = 重试:换这个数,会话区整个重建、重新拨号。
     var retryNonce by remember { mutableIntStateOf(0) }
     val grid = rememberLazyGridState()
@@ -209,7 +212,17 @@ fun DuoApp(
     // 会话没了(断线 / 断开)就别再停在文件页:否则重连成功后界面会无故跳回文件页。
     val hostRunning = termHost?.let { running.containsKey(it.id) } ?: false
     LaunchedEffect(termHost?.id, hostRunning) {
-        if (termHost != null && !hostRunning) filesOpen = false
+        if (running.isNotEmpty()) lastSessions = lastSessions + running
+        if (termHost != null && !hostRunning) {
+            if (filesOpen) {
+                // 正在看文件时会话断了:把最后那份会话带给终端页,摆「已断开 · 重新连接」
+                // 而不是立刻自动重拨(与手机端一致)。
+                lastSessions[termHost.id]?.let { deadFor = deadFor + (termHost.id to it) }
+            }
+            filesOpen = false
+        }
+        val back = deadFor.keys.filter { it in running }
+        if (back.isNotEmpty()) deadFor = deadFor - back.toSet()
     }
 
     // 收起抽屉的统一出口:顺手收掉搜索和软键盘(否则键盘还在、字会打进屏幕外的输入框)。
@@ -245,6 +258,8 @@ fun DuoApp(
     val rowStatus = remember(gate) { gate?.let { mapOf(it.first to it.second) } ?: emptyMap() }
 
     fun connect(host: Host) {
+        // 明确点主机打开终端:自动拨号,不继承文件页断线留下的「已断开」状态。
+        deadFor = deadFor - host.id
         // 点的是当前这台、而它已经失败(或会话被对端断掉了,右栏还停在旧的 Live):等于重试。
         val g = gate
         if (g != null && g.first == host.id && termHost?.id == host.id &&
@@ -338,6 +353,9 @@ fun DuoApp(
                                 key(host.id, retryNonce) {
                                     TerminalScreen(
                                         host = host,
+                                        // 同 Tablet:断线的这一帧 deadFor 还没填上,直接拿最后一份活会话,
+                                        // 别让 TerminalScreen 先拿 null 启动自动连接。
+                                        initialSession = deadFor[host.id] ?: lastSessions[host.id]?.takeIf { filesOpen && !running.containsKey(host.id) },
                                         onExit = onCloseTerminal,
                                         onTrustKey = { onTrustKey(host, it) },
                                         onTrustJumpKey = { jump, fingerprint -> onTrustKey(jump, fingerprint) },

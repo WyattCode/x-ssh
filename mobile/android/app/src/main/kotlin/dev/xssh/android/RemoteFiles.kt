@@ -167,13 +167,18 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
         }
     }
 
+    /** 每个通道当前有几个调用在用它(在途传输 / 列目录……),以及等着空闲后释放的通道。都由 [lock] 保护。 */
+    private val inFlight = HashMap<Sftp, Int>()
+    private val pendingRelease = HashSet<Sftp>()
+
     /** 阻塞调用(在 IO 线程)。通道没开就先开。 */
     private fun <T> withSftp(block: (Sftp) -> T): T {
-        val existing = synchronized(lock) {
+        // 计数必须和「拿到句柄」在同一个锁里完成:先拿句柄再计数的话,中间一个并发的
+        // reset() / rebind 看到计数为 0 就会把它 shutdown 掉。
+        val s: Sftp = synchronized(lock) {
             if (closed) throw FileTextException(FileText.of(R.string.files_disconnected))
-            sftp
-        }
-        val s: Sftp = existing ?: openSftpOutsideLock()
+            sftp?.also { inFlight[it] = (inFlight[it] ?: 0) + 1 }
+        } ?: openSftpOutsideLock()
         try {
             return block(s)
         } catch (t: CancellationException) {
@@ -195,8 +200,20 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
                     false
                 }
             }
-            if (dropped) scope.launch(Dispatchers.IO) { release(s) }
+            if (dropped) releaseWhenIdle(s)
             throw t
+        } finally {
+            var shouldRelease = false
+            synchronized(lock) {
+                val n = (inFlight[s] ?: 1) - 1
+                if (n <= 0) {
+                    inFlight.remove(s)
+                    shouldRelease = pendingRelease.remove(s)
+                } else {
+                    inFlight[s] = n
+                }
+            }
+            if (shouldRelease) scope.launch(Dispatchers.IO) { release(s) }
         }
     }
 
@@ -215,9 +232,14 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
                 val cur = sftp
                 when {
                     closed || session !== sess -> null
-                    cur != null -> cur
+                    cur != null -> {
+                        // 别人先开好了:用它的,并在这里记一次在途计数(调用方不再加)。
+                        inFlight[cur] = (inFlight[cur] ?: 0) + 1
+                        cur
+                    }
                     else -> {
                         sftp = candidate
+                        inFlight[candidate] = (inFlight[candidate] ?: 0) + 1
                         candidate
                     }
                 }
@@ -237,7 +259,20 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
     /** 丢掉当前通道,下次用到时重开(列目录失败后点「重试」)。 */
     fun reset() {
         val old = synchronized(lock) { sftp.also { sftp = null } } ?: return
-        scope.launch(Dispatchers.IO) { release(old) }
+        releaseWhenIdle(old)
+    }
+
+    /** 释放一个不再当「当前通道」用的句柄:还有调用在用(在途传输 / 列目录)就等最后一个退出再
+     *  shutdown,别把正在用的通道关掉(一个失败的状态操作 / 点重试不该打断在途传输)。 */
+    private fun releaseWhenIdle(s: Sftp) {
+        val idle = synchronized(lock) {
+            if ((inFlight[s] ?: 0) <= 0) true
+            else {
+                pendingRelease.add(s)
+                false
+            }
+        }
+        if (idle) scope.launch(Dispatchers.IO) { release(s) }
     }
 
     private fun release(s: Sftp) {

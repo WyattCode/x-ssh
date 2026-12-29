@@ -821,19 +821,43 @@ struct HostEditor: View {
                 .listRowBackground(cardColor)
     }
 
+    private enum KeyInspectOutcome: Sendable {
+        case ok(KeyInfo)
+        case ffi(FfiError)
+        case other(String)
+    }
+
+    @State private var keyInspect: Task<Void, Never>?
+
     private func refreshKeyInfo() {
-        guard !credentials.privateKey.isEmpty else { keyInfo = nil; return }
-        do {
-            keyInfo = try inspectKey(pem: credentials.privateKey,
-                                     passphrase: credentials.passphrase.isEmpty ? nil : credentials.passphrase)
-            keyProblem = nil
-        } catch let e as FfiError {
-            keyInfo = nil
-            if case .KeyEncrypted = e { keyProblem = String(localized: "This key is protected. Enter its passphrase below.") }
-            else { keyProblem = String(localized: "Couldn't read this key: \(e.userMessage)") }
-        } catch {
-            keyInfo = nil
-            keyProblem = String(localized: "Couldn't read this key: \(error.localizedDescription)")
+        keyInspect?.cancel()
+        guard !credentials.privateKey.isEmpty else { keyInfo = nil; keyProblem = nil; return }
+        let pem = credentials.privateKey
+        let pass = credentials.passphrase.isEmpty ? nil : credentials.passphrase
+        // Debounce and move the key parse + passphrase derivation off the main
+        // thread: doing it synchronously on every passphrase keystroke froze the
+        // sheet while typing.
+        keyInspect = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let outcome = await Task.detached(priority: .userInitiated) { () -> KeyInspectOutcome in
+                do { return .ok(try inspectKey(pem: pem, passphrase: pass)) }
+                catch let e as FfiError { return .ffi(e) }
+                catch { return .other(error.localizedDescription) }
+            }.value
+            guard !Task.isCancelled else { return }
+            switch outcome {
+            case .ok(let info):
+                keyInfo = info
+                keyProblem = nil
+            case .ffi(let e):
+                keyInfo = nil
+                if case .KeyEncrypted = e { keyProblem = String(localized: "This key is protected. Enter its passphrase below.") }
+                else { keyProblem = String(localized: "Couldn't read this key: \(e.userMessage)") }
+            case .other(let message):
+                keyInfo = nil
+                keyProblem = String(localized: "Couldn't read this key: \(message)")
+            }
         }
     }
 
@@ -883,10 +907,18 @@ struct HostEditor: View {
     private func applyTarget() {
         var h = host
         h.port = port ?? h.port
+        let typedChanged = port != nil && port != host.port
         let n = h.normalized()
         host.address = n.address
         if host.username.isEmpty { host.username = n.username }
-        if n.port != h.port || port == nil { portText = String(n.port) }
+        // A port the user typed wins over one embedded in the address (pasting
+        // `host:2222` then editing Port to 2200 used to snap back to 2222).
+        // When the address supplies the port, keep `host.port` in step so the next
+        // pasted `host:port` is not mistaken for a user-typed port.
+        if !typedChanged {
+            portText = String(n.port)
+            host.port = n.port
+        }
     }
 
     private func save() {

@@ -407,6 +407,11 @@ private struct KeyCap: View {
                     }
                 }
                 .onEnded { _ in pressed = false; repeating?.cancel(); repeating = nil })
+            // The panel can be torn down mid-press (connection leaves .connected,
+            // the key row is toggled off, layout swap): SwiftUI drops the gesture
+            // without onEnded, and the repeat task would fire forever (and retain
+            // the model through `action`).
+            .onDisappear { repeating?.cancel(); repeating = nil; pressed = false }
             .accessibilityElement()
             .accessibilityLabel(label)
             .accessibilityAddTraits(.isButton)

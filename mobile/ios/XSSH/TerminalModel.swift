@@ -33,8 +33,16 @@ final class TerminalModel: Identifiable {
             if state == .connected, oldValue != .connected { connectedAt = Date() }
             // 转发长在这条连接上:不再是连着的状态,规则就都没了(重连是一条新连接,从空开始)。
             if state != .connected, !forwards.isEmpty { forwards = [] }
+            // 上一连接的转发错误 / 忙标记不能带进下一次连接(重连后界面还是旧提示)。
+            if state != .connected {
+                forwardError = nil
+                forwardBusy = false
+            }
         }
     }
+    /// 连接代数:每次发起连接 / 断开都 +1。转发的异步回调只认发起时的那一代,
+    /// 旧连接的迟到结果不能落到重连后的新会话上。
+    private var connEpoch = 0
     /// 这次会话连上的时刻(主机列表里连着的那一行显示已连接时长)。
     private(set) var connectedAt: Date?
     /// 主机列表里「已连接」那行显示连上的时刻(true)还是时长(false):点一下切换,跟着会话走。
@@ -83,9 +91,10 @@ final class TerminalModel: Identifiable {
     private(set) var forwardBusy = false
 
     func refreshForwards() {
+        let epoch = connEpoch
         backend.forwards { [weak self] list in
             Task { @MainActor [weak self] in
-                guard let self, self.state == .connected else { return }
+                guard let self, self.state == .connected, self.connEpoch == epoch else { return }
                 self.forwards = list
             }
         }
@@ -96,9 +105,10 @@ final class TerminalModel: Identifiable {
         guard !forwardBusy else { return }
         forwardBusy = true
         forwardError = nil
+        let epoch = connEpoch
         backend.addForward(spec) { [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.connEpoch == epoch else { return }
                 self.forwardBusy = false
                 switch result {
                 case .success: onAdded()
@@ -113,9 +123,10 @@ final class TerminalModel: Identifiable {
         guard !forwardBusy else { return }
         forwardBusy = true
         forwardError = nil
+        let epoch = connEpoch
         backend.removeForward(id: id) { [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.connEpoch == epoch else { return }
                 self.forwardBusy = false
                 if case .failure(let error) = result {
                     self.forwardError = ForwardForm.text(for: ForwardForm.classify(error))
@@ -135,6 +146,7 @@ final class TerminalModel: Identifiable {
     private var startTask: Task<Void, Never>?
     private var resizeTask: Task<Void, Never>?
     private var connectedSize: (cols: Int, rows: Int)?
+    private var connectedCell: (width: UInt32, height: UInt32)?
 
     init(host: Host, credentials: Credentials, knownKey: String?) {
         self.host = host
@@ -196,9 +208,15 @@ final class TerminalModel: Identifiable {
         guard cols > 0, rows > 0 else { return }
         // 用户已经取消 / 断开:收场动画那一小段里会话页还在,尺寸再变(抽屉滑出来)也不能再去连。
         guard !userDisconnected else { return }
+        let cellChanged = cell != cellPixels
         cell = cellPixels
         let size = (cols, rows)
-        if let m = measured, m == size { return }
+        if let m = measured, m == size {
+            // 网格没变、单元格像素变了(换屏 / 字体度量):问像素尺寸的程序(CSI 14t / 16t)
+            // 也得知道,别当成"没变"直接返回。
+            if cellChanged, state == .connected { scheduleResize() }
+            return
+        }
         measured = size
         switch state {
         case .idle:
@@ -209,21 +227,28 @@ final class TerminalModel: Identifiable {
                 self?.connect()
             }
         case .connected, .closed:
-            resizeTask?.cancel()
-            resizeTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let self, let m = self.measured else { return }
-                self.connectedSize = m
-                self.backend.resize(cols: UInt32(m.cols), rows: UInt32(m.rows), cellPixels: self.cell)
-            }
+            scheduleResize()
         default:
             break
         }
     }
 
+    private func scheduleResize() {
+        resizeTask?.cancel()
+        resizeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, let m = self.measured else { return }
+            self.connectedSize = m
+            self.connectedCell = self.cell
+            self.backend.resize(cols: UInt32(m.cols), rows: UInt32(m.rows), cellPixels: self.cell)
+        }
+    }
+
     func connect() {
+        connEpoch += 1
         let size = measured ?? (80, 24)
         connectedSize = size
+        connectedCell = cell
         state = .connecting
         let config = HostConfig(
             host: host.address, port: UInt16(clamping: host.port), username: host.username,
@@ -251,9 +276,10 @@ final class TerminalModel: Identifiable {
             #if DEBUG
             runLaunchCommand()
             #endif
-            // 连接期间尺寸又变了(键盘落定):补发一次。
-            if let m = measured, connectedSize?.cols != m.cols || connectedSize?.rows != m.rows {
+            // 连接期间尺寸又变了(键盘落定 / 换屏改了单元格像素):补发一次。
+            if let m = measured, connectedSize?.cols != m.cols || connectedSize?.rows != m.rows || connectedCell != cell {
                 connectedSize = m
+                connectedCell = cell
                 backend.resize(cols: UInt32(m.cols), rows: UInt32(m.rows), cellPixels: cell)
             }
         case .failure(let error):
@@ -300,6 +326,7 @@ final class TerminalModel: Identifiable {
     /// 取消连接 / 主动断开:会话和轮询都收掉。连接还在进行时,Backend 会在连上后立刻断开。
     func disconnect() {
         userDisconnected = true
+        connEpoch += 1
         startTask?.cancel()
         resizeTask?.cancel()
         backend.shutdown()
@@ -347,9 +374,13 @@ final class TerminalModel: Identifiable {
         userActive = true
         resetAltScroll()
         var bytes = Array(text.utf8)
-        if ctrlArmed, text.unicodeScalars.count == 1, let first = text.unicodeScalars.first {
+        if ctrlArmed {
+            // Ctrl 只对单字符按键生效;多字符输入(听写定稿 / 输入法提交)不转控制码,
+            // 但 Ctrl 状态必须收掉 —— 原来只在单字符分支里清,多字符之后下一次单字会被莫名转成控制码。
             ctrlArmed = false
-            bytes = Self.control(first) ?? bytes
+            if text.unicodeScalars.count == 1, let first = text.unicodeScalars.first {
+                bytes = Self.control(first) ?? bytes
+            }
         }
         emit(bytes)
     }
@@ -478,10 +509,10 @@ final class TerminalModel: Identifiable {
         // ② 开了 alternateScroll(DECSET 1007)→ 发方向键;
         // ③ 都没开 → 发翻页键(半屏一次),让 less / 大多数 TUI 至少能翻。
         let count = min(abs(lines), maxEvents)
-        altPos += lines
-        altMin = min(altMin, altPos)
-        altMax = max(altMax, altPos)
         if modes.mouseReport {
+            // 实际只发了 count 个滚轮事件:滚动条的估算跟着发出去的走,
+            // 不能按拖动的原始行数走(一次拖 100 行只发 10 个事件,滑块却跑了 100 行)。
+            trackAltScroll(lines > 0 ? count : -count)
             let (cols, rows) = measured ?? (80, 24)
             let col = max(1, cols / 2), row = max(1, rows / 2)
             // 手指往下拖(lines > 0)= 看更早的内容 = 滚轮向上(按钮 64);向下是 65。
@@ -497,9 +528,11 @@ final class TerminalModel: Identifiable {
             }
             backend.send(Data(String(repeating: event, count: count).utf8))
         } else if modes.alternateScroll {
+            trackAltScroll(lines > 0 ? count : -count)
             let seq = (modes.appCursor ? "\u{1B}O" : "\u{1B}[") + (lines > 0 ? "A" : "B")
             backend.send(Data(String(repeating: seq, count: count).utf8))
         } else {
+            trackAltScroll(lines)
             altScrollRemainder += lines
             let page = max(3, (measured?.rows ?? 24) / 2)
             while abs(altScrollRemainder) >= page {
@@ -507,6 +540,11 @@ final class TerminalModel: Identifiable {
                 altScrollRemainder += altScrollRemainder > 0 ? -page : page
             }
         }
+    }
+    private func trackAltScroll(_ lines: Int) {
+        altPos += lines
+        altMin = min(altMin, altPos)
+        altMax = max(altMax, altPos)
     }
     /// 备用屏里没有鼠标 / alternateScroll 时,拖动累计的行数(攒够半屏发一次翻页键)。
     private var altScrollRemainder = 0

@@ -1,3 +1,53 @@
+# 会话记录:M3.267(2026-12-29,全面审查项目:Android Kotlin / iOS Swift 二轮审查 + 修复 14 条)
+
+## 审查方式
+
+- 2 个只读审查代理:Android Kotlin 核心逻辑二轮审(`Session` / `Sessions` / `HostStore` / `Secrets` / `RemoteFiles` / `Forwards` / `Snapshots` / `Snippets` / `Updater` / `MainActivity` / `HostEditorScreen` / `Files` / `TerminalScreen` 等)与 iOS Swift 全量二轮审。共确认 18 条(Android 9 + iOS 9;P2 6 / P3 12),14 条修复(含 M3.263 记下的平板 / Duo 文件页断线自动重拨那条),5 条记录为已知问题 / 未改;另派只读复核代理审本轮 diff。
+
+## 改动
+
+### Android(`mobile/android/app/src/main/kotlin/dev/xssh/android`)
+- **文件页断线退回终端立刻自动重拨**(Tablet / Duo,`Tablet.kt` / `Duo.kt` / `TerminalScreen.kt`):M3.263 只修了手机端;平板 / Duo 现在同样记下每台主机最后一份活着的会话(`lastSessions` / `deadFor`),文件页会话消失时把已断会话作为 `initialSession` 交给 `TerminalScreen` 摆「已断开 · 重新连接」;明确点主机(`connect` / `onSwitchHost`)或会话恢复时清掉标记。`TerminalScreen` 把已断会话的 Duo 状态报成 `None` 而不是 `Live`。
+- **一次失败的状态操作 / 点重试会把在途传输的 SFTP 通道关掉**(P2,`RemoteFiles.kt`):`withSftp` 原来对任何错误都丢句柄并 `release(s)`(shutdown + destroy),正在用同一个 `Sftp` 对象的上传 / 下载批次跟着失败。现在按句柄记在途调用数(`inFlight`),`releaseWhenIdle` 等最后一个调用退出再 shutdown;`reset()` 同样走它。
+- **编辑主机的连接参数后旧会话仍被复用**(P2,`Sessions.kt`):`TerminalSession` 记下建会话时的连接目标(`connectKey`:地址 / 端口 / 用户名 / 认证方式 / 密钥路径 / 跳板机目标);`SessionRegistry.open` 只在 `connectKey` 一致时复用活会话,改过端点就摘掉旧会话(`shutdown`)并按新配置重连。
+- **网络恢复信号在没订阅时丢失**(P3,`Sessions.kt`):无 replay 的 `MutableSharedFlow.tryEmit` 没人等就丢,卡在阻塞拨号 / 刚失败还没开始等的会话要睡满退避;改为 `AtomicLong` 计数,`awaitRetry` 每 200ms 查一次。
+- **写盘失败后一次性守卫永久锁死**(P3,`HostInfo.kt` / `HostEditorScreen.kt`):`actOnce` / `deleteOnce` 置位后不复位,保存失败留在页面时删除 / 连接按钮永远点不动;`LaunchedEffect` 1.5 秒后放开。
+- **快照坏数据被静默覆盖 / 写失败无感**(P3,`Snapshots.kt`):`SnapshotStore` 补 `loadFailed` / `hasProtectedDiskData` / 坏数据留 `list.corrupt`;`save` 改 `commit()` 返回 Boolean,空表且磁盘有受保护数据时拒绝覆盖;`prepend` / `delete` 写失败时返回原列表。
+- 未改(记录):`persist()` / `HostStore.save/load` 在主线程做 Keystore 加解密与 `commit()`(每次连接都触发,主机多 / 私钥大时有卡顿 / ANR 风险,改法要把整条保存链路挪到 IO);信任主机密钥时忽略 `persist` 失败(磁盘满时信任只在内存生效,下次再问;要改得让 `onTrust*` 返回成功与否);打开 / 分享第二个文件会删掉上一批缓存目录(可能是「一次一批」的有意策略);`ForwardSheet` 在主线程调阻塞 FFI(当前入口全被注释,潜伏)。
+
+### iOS(`mobile/ios/XSSH`)
+- **长按连发 Task 不随键盘面板消失而取消**(P2,`KeyCapture.swift`):面板被移除(连接断开 / 收起 / 布局切换)时 SwiftUI 不调 `onEnded`,连发循环永远跑(12.5Hz 继续发键、强引用 model / Backend 泄漏);`.onDisappear` 里取消并复位。
+- **口令每敲一键都在主线程解密私钥**(P2,`HostsView.swift`):`refreshKeyInfo` 同步调 `inspectKey`(含 PBKDF2);改为 250ms 防抖 + `Task.detached` 执行 + 取消令牌(`KeyInspectOutcome` 枚举带回结果)。
+- **`measured` 丢掉只有单元格像素变化的更新**(P3,`TerminalModel.swift`):网格不变、cellPixels 变了时直接 return —— 问像素尺寸的程序(CSI 14t / 16t)拿不到新值;抽出 `scheduleResize()`,仅 cellPixels 变化且已连接时也补发。
+- **备用屏滚动条估算与实际滚动脱节**(P3,`TerminalModel.swift`):一次拖动超过 `maxEvents` 时只发 `count` 个事件却按原始 `lines` 记位置;改为按实际发出的事件数记账(`trackAltScroll`)。
+- **Ctrl 粘住**(P3,`TerminalModel.swift`):多字符 `send`(听写 / 输入法提交)不清 `ctrlArmed`,下一次单字被莫名转成控制码;现在总是清掉,仅单标量时映射控制码。
+- **转发回调不认连接代际**(P3,`TerminalModel.swift`):`addForward` / `removeForward` / `refreshForwards` 的迟到回调可能落到重连后的新会话上;加 `connEpoch`(`connect` / `disconnect` 递增,回调比对),离开 `.connected` 时清 `forwardError` / `forwardBusy`。
+- **主机校验缺口**(P3,`Host.swift`):`isValid` 拒绝地址里的空白与「单冒号 + 非数字后缀」(`host:ssh`);`normalized()` 对从 `user@host` 拆出的用户名做 trim。
+- **地址里的端口覆盖手填端口**(P3,`HostsView.swift` `applyTarget`):粘 `host:2222` 后把 Port 改成 2200 再保存,原来会被地址里的 2222 覆盖;现在手改过端口(与建会话时的端口不同)时以手填为准。
+- 未改(记录):`HostStore.delete` / `restoreKeychain` 不检查 Keychain 删除 / 回写失败(钥匙串被锁时可能留下孤儿条目或回滚丢凭据;删除弹窗本身已检查 `store.delete` 返回值)。
+
+## 验证
+
+- Android 本机无法编译(无 Android SDK / gradle;CI 也不构建 Android UI):逐行核对 + 只读复核代理审 diff。
+- iOS 无 xcframework 不能整包编译:`swiftc -parse` 四个改动文件通过。
+- 未改桌面 / Rust;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+## 复核结果(只读复核代理审本轮 diff)
+
+- 代理只审完 Android 部分,挑出 4 条并已修:
+  1. 平板 / Duo 断线那一帧 `deadFor` 还没被 `LaunchedEffect` 填上,`TerminalScreen` 已拿 null 启动自动连接 —— 组合期直接从 `lastSessions` 取(文件页标记还在时)作 `initialSession`。
+  2. `RemoteFiles` 在途计数原来在拿到句柄之后才加,中间并发 `reset()` 会看到 0 并 shutdown —— 计数挪进 `openSftpOutsideLock` 发布句柄的同一把锁里(两条分支都计)。
+  3. `awaitRetry` 的起点在拨号之后采样,拨号期间网络恢复的信号已计入、下一次等待仍睡满 —— 拨号前记 `networkEpochNow()`,作为 `since` 传给 `awaitRetry`。
+  4. 并发 `open()` 的最终登记块复用活会话时没比 `connectKey` —— 补上。
+  - 另 1 条「最后一张快照删不掉」经核对为误报:合法 JSON 列表的 `hasProtectedDiskData()` 为 false(只有解析失败才拦),删最后一张可正常写盘。
+- iOS 改动另派代理复审,挑出 2 条并已修:
+  1. `HostsView.applyTarget` 的 `typedChanged` 比的是 `portText` 与 `host.port`,但地址带端口时没同步 `host.port` —— 新主机(22)粘 `h1:2222` 后再粘 `h2:2200` 会被误判成「手改过端口」,端口留在 2222。现在地址供端口时同时更新 `host.port`。
+  2. `measured` 只在 `.connected` 时补发「仅 cellPixels 变化」的重排;连接中(`.connecting`)换字号 / 换屏的 cellPixels 变化被丢且 `connectFinished` 只比 cols/rows。记 `connectedCell`,`connectFinished` 一并比对补发。
+  - 另确认 uniffi 0.32.1 生成的 `KeyInfo` / `FfiError` 带 `Sendable` 扩展(跨 `Task.detached` 无碍)、`connEpoch` 在 `connect()`(含 `trust()`)与 `disconnect()` 都递增。
+- 复跑:`swiftc -parse` 四个 Swift 文件通过;桌面 vitest 1163 passed | 2 skipped;Rust `cargo test --workspace` 77 passed(未改 Rust / 桌面)。
+
+---
+
 # 会话记录:M3.266(2026-12-29,全面审查项目:桌面终端 / IME 深审 + Rust 核心二轮审查 + 修复 13 条)
 
 ## 审查方式
