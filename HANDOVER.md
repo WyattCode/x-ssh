@@ -1,3 +1,41 @@
+# 会话记录:M3.270(2026-12-30,全面审查项目:桌面渲染层二轮 + Android 终端视图/输入层审查 + 修复 18 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面渲染层大组件二轮审(`SftpDrawer` / `SettingsDialog` / `HostEditor` / `HostRail` / `CommandPalette` / `TabBar` / `PaneNode` / `ForwardsPage` / `HistorySearch` / `TextEditor` / `TransferPanel` / `ForwardDialog` / `SessionReplayDialog` / `SplitHostPicker` / `StartScreen`);2) Android `TerminalScreen` 的 `TerminalView` / 按键 / IME / 画布部分(614-2787 行)+ `HardwareKeys.kt` + `Session.kt`。共确认 18 条(渲染层 10 + Android 8;P1 1 / P2 8 / P3 9),全部按根因修复。
+
+## 改动
+
+### 桌面渲染层(`src/renderer/src/components`)
+- **多选删除途中换目录 / 换面板会删错目录里的同名文件**(P1,`SftpDrawer.vue` `delSelected` / `localDelSelected`):循环每次 `await` 后才读 `path.value` / `localPath.value` / `props.sessionId`,途中导航就把剩下的名字套到新目录上。现在循环前快照目录 / 会话;删完只在还停在原目录时刷新。
+- **从「安全」页直接打开设置时安全状态不加载**(P2,`SettingsDialog.vue`):对话框只在打开时挂载,`watch(settingsOpen && tab==='security')` 没有 `immediate`,初始即 true 永远不触发 —— 审计日志空、坏保险库检测不到、Hello 状态不加载。加 `{ immediate: true }`。
+- **标签页内联重命名输入框拿不到焦点并抛错**(P2,`TabBar.vue`):`v-for` 里的字符串 ref 是数组,`editEl.value?.focus()` 在 `nextTick` 里抛 TypeError,输入框既不聚焦也不全选。按数组解包后再 focus/select。
+- **保存中关掉编辑器 / 换文件,迟到的写结果污染新文件**(P2,`TextEditor.vue`):`save()` 没有序号守卫 —— 关掉后打开文件 B,文件 A 的迟到成功把 `original` 设成 A 的内容(B 被标成脏 / 干净错乱),错误提示也串到 B。加 `loadSeq` 比对(`open`/`path` 变化都重载并复位 `saving`),过期的结果直接丢。
+- **Tab 到某一行后回车执行的是高亮那行而不是聚焦那行**(P2,`CommandPalette.vue`):容器上的 `onKey` 拦截回车并 `preventDefault()`,激活 `items[selected]`。给行按钮加 `@focus` 把 `selected` 同步到聚焦行(方向键移动高亮后回车仍按高亮走)。
+- **保存中关掉主机编辑再打开另一台,旧保存完成会把新编辑器关掉**(P2,`HostEditor.vue`):加 `openSeq`(开 / 关都递增,打开时复位 `saving`),保存完成 / 出错只在序号未变时改状态、`emit('close')`。
+- **预览读图跨会话串图**(P3,`SftpDrawer.vue`):`previewSeq` 不随会话变化递增,旧会话的图会填进新面板的预览。会话变化 / 面板关闭时 `closePreview()`。
+- **自动备份开关 / 间隔忽略写设置失败**(P3,`SettingsDialog.vue` `toggleAutoBackup` / `onBackupHours`):`saveSetting` 返回 false 时界面仍显示新值并继续重排定时器。失败时回滚开关 / 输入框并跳过重排。
+- **转发页表单连按两次回车并发添加**(P3,`ForwardsPage.vue` `add`):入口没有 `busy` 守卫(输入框回车不受禁用按钮限制),会并发 `addForwardTo` / `saveHost`。入口加 `if (busy.value) return`。
+- **历史搜索加载无序号 / 关闭守卫**(P3,`HistorySearch.vue`):快速关开或首次失败晚到时旧结果 / 旧错误覆盖新列表。加 `loadSeq`,关闭时递增,过期结果丢弃。
+
+### Android(`mobile/android/app/src/main/kotlin/dev/xssh/android`)
+- **IME 提交的 CRLF 会多送一个回车**(P2,`Session.kt` `sendText`):`out.replace("\n", "\r")` 把 `"ls\r\n"` 变成 `"ls\r\r"`;改为先 `\r\n → \r` 再 `\n → \r`。
+- **没插实体键盘时关掉菜单 / 浮层后软键盘没了**(P2,`TerminalScreen.kt` `restoreFocus`):`focusInput()` 在 `!hardKeyboard` 时直接返回,菜单拿走的焦点回不到隐藏输入框。现在无实体键盘时 `requestFocus()` + `keyboard?.show()`。
+- **换会话时 `TerminalView` 状态沿用旧会话**(P3,潜伏,`TerminalScreen.kt`):`grid` / `cellPx` / 主题 effect 不随 `live` 变,换会话后新会话仍按旧尺寸排。`TerminalView` 调用外包 `key(session)`。
+- **语音输入的前导逗号标记漏到下一轮输入**(P3,`TerminalScreen.kt` `HiddenImeField`):`voiceComma` 提交后不清,下一轮无组字阶段的提交(粘贴 `,foo`)前导逗号被吃掉。记下本轮语音原文 `voiceRaw`,只对同一段文字的陈旧重发 / 续写去逗号;新组字或非延续的新提交清标记。
+- **IME 提交的 Ctrl 映射不全**(P3,`Session.kt` `sendText`):只认 a-z 和 `[` `@`,Ctrl+`/` 等发原字符。改为共用 `KeyEncoder.control`(公开)。
+- **软键盘退格绕过粘滞修饰键 / 选区**(P3,`TerminalScreen.kt` `HiddenImeField` `onBackspace`):直接发 `0x7F`,Ctrl / Alt 粘着到下一个键、选区不清、Ctrl+退格不发 `^H`。按实体键盘同样规则处理(用掉粘滞键、清选区、Alt 加 ESC 前缀)。
+- **外接键盘 AltGr 布局字符被当 Ctrl/Alt 组合**(P3,`HardwareKeys.kt` `printable`):带修饰键取出的字符与不带不同(`@`、`€`…)时按布局字符原样发,不再进 Ctrl 映射 / ESC 前缀。
+- **捏合调字号后 400ms 内离开页面字号不落盘**(P3,`TerminalScreen.kt`):`LaunchedEffect` 防抖被取消。加 `DisposableEffect` 在销毁时补写未落盘的字号。
+
+## 验证
+
+- 桌面:`vue-tsc`(web)通过;完整 vitest **129 文件 1174 通过 | 2 skip**;`electron-vite build` 通过;`git diff --check` 干净。
+- Android 本机无法编译(无 Android SDK / gradle):逐行核对 + 只读审查代理静态审。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.269(2026-12-30,全面审查项目:桌面 preload / shared 模块审查 + M3.268 diff 复核 + 修复 10 条)
 
 ## 审查方式
@@ -26,6 +64,7 @@
 - `ssh -G -F` 实测确认引号 / 反斜杠行为。
 - Android 无法本机编译:逐行核对 + diff 复核代理确认其余 M3.268 改动无缺陷。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52581709351`(`a390b98`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

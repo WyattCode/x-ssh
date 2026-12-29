@@ -73,14 +73,16 @@ function syncScroll(): void {
 }
 
 watch(
-  () => props.open,
-  async (o) => {
+  () => [props.open, props.path] as const,
+  async ([o]) => {
     if (!o) return
     const seq = ++loadSeq
     frozenSessionId.value = props.sessionId ?? ''
     loading.value = true
     loadError.value = ''
     saveError.value = ''
+    // A save still in flight for the previous file must not keep this one locked.
+    saving.value = false
     content.value = ''
     original.value = ''
     if (!frozenSessionId.value) {
@@ -112,6 +114,7 @@ watch(
 
 async function save(): Promise<void> {
   if (!frozenSessionId.value || saving.value || !dirty.value) return
+  const seq = loadSeq
   saving.value = true
   saveError.value = ''
   // Snapshot what is actually sent: edits typed while the write is in flight
@@ -119,6 +122,9 @@ async function save(): Promise<void> {
   const sent = content.value
   try {
     const r = await window.api.sftp.writeText(frozenSessionId.value, props.path, sent)
+    // Closed or switched to another file while the write was in flight: the
+    // late result belongs to the old buffer, not the one on screen now.
+    if (seq !== loadSeq || !props.open) return
     if (r.ok) {
       original.value = sent
       emit('saved')
@@ -129,7 +135,7 @@ async function save(): Promise<void> {
       toast(saveError.value, 'error')
     }
   } finally {
-    saving.value = false
+    if (seq === loadSeq) saving.value = false
   }
 }
 

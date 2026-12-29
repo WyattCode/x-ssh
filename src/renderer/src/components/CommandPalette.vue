@@ -830,6 +830,7 @@ function onKey(e: KeyboardEvent): void {
               :class="{ sel: sectionStarts[si] + ii === selected }"
               @click="activate(item)"
               @mousemove="selected = sectionStarts[si] + ii"
+              @focus="selected = sectionStarts[si] + ii"
             >
               <!-- One line per row. A host leads with its state (green = a session is open),
                    everything else with a small glyph. -->

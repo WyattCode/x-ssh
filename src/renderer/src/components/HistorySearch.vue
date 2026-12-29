@@ -35,9 +35,14 @@ const lines = ref<{ sessionId: string; label: string; line: string }[]>([])
  *  the plain "no matches" empty state, which would read as "nothing recorded". */
 const loadFailed = ref(false)
 
+/** Bumped per load: a late response after the panel was closed / reopened must
+ *  not overwrite the newer listing or show a stale error. */
+let loadSeq = 0
 async function load(): Promise<void> {
+  const seq = ++loadSeq
   try {
     const sessions = await window.api.history.list()
+    if (seq !== loadSeq || !store.historyOpen) return
     const flat: { sessionId: string; label: string; line: string }[] = []
     for (const s of sessions) {
       if (!s.text) continue
@@ -53,6 +58,7 @@ async function load(): Promise<void> {
     const available = new Set(flat.map((l) => displayLabel(l.label)))
     if (hostFilter.value && !available.has(hostFilter.value)) hostFilter.value = ''
   } catch {
+    if (seq !== loadSeq || !store.historyOpen) return
     // Main could not read the history file (missing, half-written, locked).
     // Without this the panel just showed "no matches" and looked empty.
     lines.value = []
@@ -80,7 +86,10 @@ watch(
       hostFilter.value = ''
       active.value = 0
       await load()
-      nextTick(() => inputEl.value?.focus())
+      if (store.historyOpen) nextTick(() => inputEl.value?.focus())
+    } else {
+      // Closing invalidates an in-flight load.
+      loadSeq++
     }
   }
 )

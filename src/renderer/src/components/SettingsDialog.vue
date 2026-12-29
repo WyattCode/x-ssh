@@ -221,7 +221,10 @@ watch(
       void loadHelloStatus()
       void loadSecretsStatus()
     }
-  }
+  },
+  // The dialog is only mounted while open: opening straight onto the security
+  // tab starts with `true`, so without `immediate` the loader never ran.
+  { immediate: true }
 )
 
 async function pickEditor(): Promise<void> {
@@ -1067,9 +1070,14 @@ async function importAllData(): Promise<void> {
   }
 }
 async function toggleAutoBackup(): Promise<void> {
-  store.autoBackup = !store.autoBackup
+  const prev = store.autoBackup
+  store.autoBackup = !prev
   // Main reads the setting when rescheduling, so the write must land first.
-  await store.saveSetting('autoBackup', store.autoBackup)
+  // A refused write must not leave the toggle claiming the new state.
+  if (!(await store.saveSetting('autoBackup', store.autoBackup))) {
+    store.autoBackup = prev
+    return
+  }
   await store.rescheduleBackup()
 }
 async function pickBackupDir(): Promise<void> {
@@ -1092,8 +1100,14 @@ async function onBackupHours(e: Event): Promise<void> {
   if (raw.trim() === '') return
   const n = Math.round(Number(raw))
   if (!Number.isFinite(n) || n <= 0) return
-  store.autoBackupEveryHours = Math.min(720, Math.max(1, n))
-  await store.saveSetting('autoBackupEveryHours', store.autoBackupEveryHours)
+  const prev = store.autoBackupEveryHours
+  const next = Math.min(720, Math.max(1, n))
+  store.autoBackupEveryHours = next
+  if (!(await store.saveSetting('autoBackupEveryHours', next))) {
+    store.autoBackupEveryHours = prev
+    ;(e.target as HTMLInputElement).value = String(prev)
+    return
+  }
   await store.rescheduleBackup()
 }
 async function backupNow(): Promise<void> {

@@ -129,6 +129,10 @@ watch(() => form.target, () => {
 const targetIsSaved = computed(() => form.target.startsWith('h:'))
 
 async function add(): Promise<void> {
+  // Enter in a form field submits even while the button is disabled: without
+  // this, a second press while the first add awaits IPC starts a duplicate
+  // forward / a racing save.
+  if (busy.value) return
   const lp = Number(form.localPort)
   const rp = Number(form.remotePort)
   if (!Number.isInteger(lp) || lp < 1 || lp > 65535 || (form.mode !== 'dynamic' && (!Number.isInteger(rp) || rp < 1 || rp > 65535))) {

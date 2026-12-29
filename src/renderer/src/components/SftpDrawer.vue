@@ -328,12 +328,15 @@ async function localDelSelected(): Promise<void> {
   const ok = await confirm(tt('sfp.delMany', { n: entries.length }), { danger: true })
   if (!ok) return
   busy.value = true
+  // Snapshot the directory: navigating while the loop awaits would otherwise
+  // apply the remaining names to the new directory.
+  const baseDir = localPath.value
   try {
     // Report the first failure once, rather than one toast per row: deleting a
     // twenty-file selection that fails would otherwise bury the screen.
     let firstErr: string | null = null
     for (const e of entries) {
-      const r = await window.api.local.del(localPath.value, e.name, e.isDir)
+      const r = await window.api.local.del(baseDir, e.name, e.isDir)
       if (!r.ok && firstErr === null) firstErr = sftpErr(r.error, 'sfp.delFail')
     }
     localSelSet.value = new Set()
@@ -765,7 +768,11 @@ watch(
       // Leave any continuous sync on the previous session.
       if (old[0]) void window.api.sftp.watchStop(old[0])
       watchActive.value = false
+      // An in-flight preview read belongs to the previous session: drop it and
+      // close the dialog instead of showing that image for the new pane.
+      closePreview()
     }
+    if (!open) closePreview()
     if (open && sid) {
       homePath.value = ''
       // Open at the terminal's current directory when shell integration knows
@@ -1515,17 +1522,21 @@ async function delSelected(): Promise<void> {
   const ok = await confirm(msg, { title: tt('sfp.delTitle'), danger: true, confirmText: tt('sfp.delOk') })
   if (!ok) return
   busy.value = true
+  // Snapshot session + directory: the loop awaits each remove, and navigating /
+  // switching panes meanwhile must not retarget the remaining deletions.
+  const sid = props.sessionId
+  const basePath = path.value
   try {
     // Collect the first failure and report it once after the reload: load()
     // clears `error` at start, so a banner set inside the loop would vanish and
     // a failed delete would read as a silent no-op.
     let firstErr: string | null = null
     for (const it of items) {
-      const r = await window.api.sftp.remove(props.sessionId, posixJoin(path.value, it.name), it.isDir)
+      const r = await window.api.sftp.remove(sid, posixJoin(basePath, it.name), it.isDir)
       if (!r.ok && !firstErr) firstErr = sftpErr(r.error, 'sfp.delFail')
     }
     selected.value = new Set()
-    await load(path.value)
+    if (props.sessionId === sid && path.value === basePath) await load(basePath)
     if (firstErr) toast(firstErr, 'error')
   } finally {
     busy.value = false

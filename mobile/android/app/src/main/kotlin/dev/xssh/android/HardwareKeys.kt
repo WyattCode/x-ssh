@@ -109,7 +109,14 @@ object KeyEncoder {
      */
     private fun printable(e: KeyEvent, ctrl: Boolean, alt: Boolean): String? {
         val plain = e.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK).inv()
-        val code = e.getUnicodeChar(plain)
+        val plainCode = e.getUnicodeChar(plain)
+        // AltGr 在不少键盘布局上报告成 Ctrl+Alt(或 Alt):带修饰键取出来的字符和
+        // 不带的不一样(@、€、{ …)—— 那是布局字符,不是 Ctrl/Alt 组合,按原样发。
+        val fullCode = e.getUnicodeChar(e.metaState)
+        if ((ctrl || alt) && fullCode != 0 && fullCode != plainCode) {
+            return String(Character.toChars(fullCode))
+        }
+        val code = plainCode
         if (code == 0 || code and KeyCharacterMap.COMBINING_ACCENT != 0) return null
         var s = String(Character.toChars(code))
         if (ctrl) s = control(s) ?: return null
@@ -117,8 +124,8 @@ object KeyEncoder {
         return s
     }
 
-    /** Ctrl+字符 → 控制字符(xterm 的映射,含 Ctrl+数字这些老终端习惯)。 */
-    private fun control(s: String): String? {
+    /** Ctrl+字符 → 控制字符(xterm 的映射,含 Ctrl+数字这些老终端习惯)。屏幕按键 / IME 提交共用。 */
+    fun control(s: String): String? {
         if (s.length != 1) return null
         val c = s[0]
         val code = when (c) {

@@ -281,18 +281,12 @@ class LiveTerminal(
     /** 发送 IME 提交的文本;`ctrl`/`alt` 为粘滞修饰键(按一次生效一次)。 */
     fun sendText(text: String, ctrl: Boolean, alt: Boolean) {
         var out = text
-        if (ctrl && out.length == 1) {
-            val code = out[0].code
-            out = when {
-                code >= 'a'.code && code <= 'z'.code -> (code - 'a'.code + 1).toChar().toString()
-                code >= 'A'.code && code <= 'Z'.code -> (code - 'A'.code + 1).toChar().toString()
-                out == "[" -> "\u001b"
-                out == "@" -> "\u0000"
-                else -> out
-            }
-        }
+        // 和实体键盘 / 屏幕按键共用同一张 Ctrl 映射表(Ctrl+/ = 0x1F、Ctrl+空格 = NUL、Ctrl+2 = NUL…):
+        // 这里原来只认 a-z 和 [ @,别的组合都原样发出去了。
+        if (ctrl && out.length == 1) out = KeyEncoder.control(out) ?: out
         if (alt) out = "\u001b$out"
-        sendRaw(out.replace("\n", "\r").toByteArray())
+        // CRLF 先归一:只替换 \n 会把 "ls\r\n" 变成 "ls\r\r"(多送一个回车)。
+        sendRaw(out.replace("\r\n", "\r").replace('\n', '\r').toByteArray())
     }
 
     /** 往回翻 [lines] 行(正数看更早的内容)。 */

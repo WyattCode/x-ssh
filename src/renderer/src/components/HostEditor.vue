@@ -242,9 +242,14 @@ async function requestClose(): Promise<void> {
   emit('close')
 }
 
+// Bumped on every open/close: a save that resolves after the panel was closed
+// and reopened for another host must not close that new editor / toast at it.
+let openSeq = 0
 watch(
   () => props.open,
   (open) => {
+    openSeq++
+    saving.value = false
     if (!open) return
     const h = props.host
     Object.assign(form, {
@@ -726,6 +731,7 @@ async function save(): Promise<void> {
   // previously saved secret untouched (empty → undefined, store won't overwrite).
   const pw = form.auth === 'password' && password.value ? password.value : undefined
   const pp = form.auth === 'key' && passphrase.value ? passphrase.value : undefined
+  const seq = openSeq
   saving.value = true
   saveError.value = ''
   try {
@@ -735,6 +741,9 @@ async function save(): Promise<void> {
     // crosses IPC goes through toPlain.
     store.hosts = await window.api.hosts.save(toPlain(host), pw, pp)
   } catch (e) {
+    // The panel was closed / reopened for another host: the error belongs to
+    // the previous edit, don't paint it onto the new form.
+    if (seq !== openSeq || !props.open) return
     // Main rejects when the hosts file cannot be written (disk full, unreadable
     // file) — and now also when a typed password could not be written to the
     // secrets vault. Those need different words: "保存失败" made the user retype
@@ -754,8 +763,9 @@ async function save(): Promise<void> {
     )
     return
   } finally {
-    saving.value = false
+    if (seq === openSeq) saving.value = false
   }
+  if (seq !== openSeq || !props.open) return
   proxyPassCleared.value = false
   emit('close')
 }

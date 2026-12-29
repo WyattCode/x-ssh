@@ -202,7 +202,9 @@ function hostColor(tab: Tab): string | undefined {
 // ---- Inline rename ----
 const editingId = ref('')
 const editingText = ref('')
-const editEl = ref<HTMLInputElement>()
+// Inside v-for Vue collects string refs into an array, so the ref is either the
+// element or `[element]` depending on the render.
+const editEl = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 function startRename(): void {
   const tab = store.tabs.find((t) => t.id === menu.tabId)
   if (!tab) return
@@ -210,8 +212,9 @@ function startRename(): void {
   editingText.value = tab.title
   editingId.value = tab.id
   nextTick(() => {
-    editEl.value?.focus()
-    editEl.value?.select()
+    const el = Array.isArray(editEl.value) ? editEl.value[0] : editEl.value
+    el?.focus()
+    el?.select()
   })
 }
 function commitRename(e?: Event): void {

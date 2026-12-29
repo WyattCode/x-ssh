@@ -111,10 +111,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -586,7 +588,10 @@ fun TerminalScreen(
                 onExit = onExit,
             )
         }
-        else -> TerminalView(
+        else -> key(session) {
+            // key(session):换了一条会话(切主机 / 双窗格互换)时整块状态重建 ——
+            // grid / cellPx / 主题 effect 都按会话记,不重建的话新会话还按旧尺寸排。
+            TerminalView(
             session,
             host,
             onExit,
@@ -607,7 +612,8 @@ fun TerminalScreen(
             onTrustJumpKey = onTrustJumpKey,
             onSwitchHost = onSwitchHost,
             onEditHost = onEditHost,
-        )
+            )
+        }
     }
 }
 
@@ -852,6 +858,14 @@ private fun TerminalView(
             android.widget.Toast.makeText(context, R.string.font_size_persist_failed, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
+    // 还在 400ms 防抖里就离开页面(捏完马上返回):把没写下去的字号补写掉。
+    val latestFontSize = rememberUpdatedState(fontSize)
+    DisposableEffect(Unit) {
+        onDispose {
+            val pending = latestFontSize.value
+            if (pending != prefs.terminalFontSize) runCatching { prefs.setTerminalFontSize(pending) }
+        }
+    }
 
     val transformState = rememberTransformableState { _: Offset, zoomChange: Float, _: Offset, _: Float ->
         fontSize = (fontSize * zoomChange).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
@@ -1038,8 +1052,15 @@ private fun TerminalView(
         }
     }
 
-    // 菜单(右键、长按、「更多」)关掉后焦点回到终端,不然实体键盘接着敲什么都没反应。
-    val restoreFocus: () -> Unit = { focusInput() }
+    // 菜单(右键、长按、「更多」)关掉后焦点回到终端,不然实体键盘接着敲什么都没反应;
+    // 没插实体键盘时回到隐藏输入框(IME 焦点),不然关掉菜单后软键盘就没了。
+    val restoreFocus: () -> Unit = {
+        if (hardKeyboard) focusInput()
+        else {
+            runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        }
+    }
 
     val keyModifier = Modifier
         // 用输入法打中文时(点过 ⌨),输入法排在页面前面拿按键,Ctrl+C 会被它当成复制吃掉。
@@ -1209,7 +1230,17 @@ private fun TerminalView(
                     live.sendText(text, useCtrl, useAlt)
                 }
             },
-            onBackspace = { live.sendRaw(byteArrayOf(0x7F)) },
+            onBackspace = {
+                // 和实体键盘 / 屏幕按键一致:粘滞的 Ctrl / Alt 这次用掉(Ctrl+退格 = ^H,Alt 加 ESC 前缀),
+                // 清掉选区。
+                val useCtrl = ctrl
+                val useAlt = alt
+                ctrl = false
+                alt = false
+                clearSelection()
+                val s = (if (useAlt) "\u001b" else "") + (if (useCtrl) "\u0008" else "\u007f")
+                live.sendRaw(s.toByteArray())
+            },
         )
     }
     val keys: @Composable () -> Unit = {
@@ -2126,6 +2157,9 @@ private fun HiddenImeField(
     var sentInBurst by remember { mutableStateOf("") }
     /** 当前这段组字是不是输入法自己在最前面补了个逗号(语音输入),见 [startsWithVoiceComma]。 */
     var voiceComma by remember { mutableStateOf(false) }
+    /** 本轮语音提交的原文(带那个逗号):只有同一段文字的陈旧重发 / 续写才去掉前导逗号,
+     *  不然下一轮普通输入(粘贴等没有组字阶段的提交)开头的逗号也会被吃掉。 */
+    var voiceRaw by remember { mutableStateOf("") }
     var field by remember {
         mutableStateOf(TextFieldValue(SENTINELS[0], TextRange(SENTINELS[0].length)))
     }
@@ -2148,10 +2182,18 @@ private fun HiddenImeField(
                 // 带当前哨兵 = 重置已生效,后面全是新输入;带上一个哨兵 = 陈旧事件,
                 // 只发本轮还没发过的尾巴。
                 val fresh = text.startsWith(SENTINELS[sentinel])
-                val committed = dropVoiceComma(
-                    SENTINELS.fold(text) { acc, mark -> acc.removePrefix(mark) },
-                    voiceComma,
-                )
+                val raw = SENTINELS.fold(text) { acc, mark -> acc.removePrefix(mark) }
+                val voice = voiceComma && (voiceRaw.isEmpty() || raw.startsWith(voiceRaw))
+                val committed = dropVoiceComma(raw, voice)
+                if (fresh) {
+                    if (committed !== raw) {
+                        if (voiceRaw.isEmpty()) voiceRaw = raw
+                    } else if (voiceComma) {
+                        // 这一轮不是语音那段的延续:标记到此为止。
+                        voiceComma = false
+                        voiceRaw = ""
+                    }
+                }
                 val pending = when {
                     fresh -> committed
                     committed.startsWith(sentInBurst) -> committed.removePrefix(sentInBurst)
@@ -2165,7 +2207,9 @@ private fun HiddenImeField(
                 resetField(flip = fresh)
                 return@BasicTextField
             }
-            voiceComma = startsWithVoiceComma(text, value.composition?.start, SENTINELS[sentinel].length)
+            val sentinelLen = SENTINELS[sentinel].length
+            if (value.composition?.start == sentinelLen) voiceRaw = ""
+            voiceComma = startsWithVoiceComma(text, value.composition?.start, sentinelLen)
             field = value
         },
         modifier = Modifier
