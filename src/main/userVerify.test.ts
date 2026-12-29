@@ -67,6 +67,21 @@ describe('UserVerify availability probe', () => {
     expect(calls).toBe(2)
   })
 
+  it('does not cache a probe that printed no answer (blocked by policy)', async () => {
+    let calls = 0
+    let out = 'AVAIL:Error: blocked\r\n'
+    const run: RunPowerShell = async (script) => {
+      calls++
+      if (script.includes('CheckAvailabilityAsync')) return { code: 0, stdout: out, stderr: '' }
+      return { code: 0, stdout: 'RESULT:Verified\r\n', stderr: '' }
+    }
+    const uv = new UserVerify({ settings: makeSettings(), platform: 'win32', runPowerShell: run })
+    expect(await uv.availability()).toBe('unavailable')
+    out = 'AVAIL:Available\r\n'
+    expect(await uv.availability()).toBe('available')
+    expect(calls).toBe(2)
+  })
+
   it('caches a definitive answer', async () => {
     let calls = 0
     const run: RunPowerShell = async () => {

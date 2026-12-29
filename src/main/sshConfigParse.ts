@@ -173,8 +173,11 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
         setOnce(target, 'user', unquoteConfigValue(rest))
         break
       case 'port': {
-        const v = unquoteConfigValue(rest)
-        const n = Number(v.split(/\s+/)[0])
+        // OpenSSH 只认十进制整数:Number() 会把 "22.5" / "1e3" 也当成合法端口,
+        // 而 ssh 自己会拒绝并回落到 22 —— 导入的主机就会连到错的端口。
+        const tok = unquoteConfigValue(rest).split(/\s+/)[0] ?? ''
+        if (!/^\d+$/.test(tok)) break
+        const n = Number(tok)
         if (n > 0 && n < 65536) setOnce(target, 'port', n)
         break
       }

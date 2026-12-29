@@ -486,10 +486,19 @@ export class KeyManager {
     }
     await writeFile(priv, pair.private, { mode: 0o600 })
     const pub = `${priv}.pub`
-    await writeFile(pub, pair.public.endsWith('\n') ? pair.public : `${pair.public}\n`, {
-      mode: 0o644
-    })
-    const pubText = await readFile(pub, 'utf8')
+    let pubText: string
+    try {
+      await writeFile(pub, pair.public.endsWith('\n') ? pair.public : `${pair.public}\n`, {
+        mode: 0o644
+      })
+      pubText = await readFile(pub, 'utf8')
+    } catch (e) {
+      // The private key is already on disk: clean the half-written pair up so
+      // list() does not show a key with no label that generate() reported failed.
+      await rm(priv, { force: true }).catch(() => {})
+      await rm(pub, { force: true }).catch(() => {})
+      throw e
+    }
     // Extract type and fingerprint from the public key line; fall back to ssh-keygen -lf.
     let typeOut: string | undefined
     let fp: string | undefined

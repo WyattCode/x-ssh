@@ -139,6 +139,17 @@ describe('SettingsStore', () => {
     expect((await readJson(file())).lang).toBe('en')
   })
 
+  it('a failed write does not leave the new value in memory', async () => {
+    const s = new SettingsStore(dir)
+    await s.set('lang', 'zh')
+    durable.failWrites = true
+    await expect(s.set('lang', 'en')).rejects.toBeTruthy()
+    await expect(s.update<number>('zoom', () => 1.5)).rejects.toBeTruthy()
+    durable.failWrites = false
+    expect(await s.get('lang')).toBe('zh')
+    expect(await s.get('zoom')).toBeUndefined()
+  })
+
   it('clearing a value removes the key', async () => {
     const s = new SettingsStore(dir)
     await s.set('externalEditor', 'code.exe')

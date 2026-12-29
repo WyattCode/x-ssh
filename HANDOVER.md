@@ -1,3 +1,40 @@
+# 会话记录:M3.268(2026-12-30,全面审查项目:桌面主进程剩余模块 + Android Compose UI 层审查 + 修复 17 条)
+
+## 审查方式
+
+- 2 个只读审查代理:桌面主进程此前未深审的模块(`x11` / `x11Server` / `updater` / `localAccess` / `reachability` / `windowPlacement` / `userVerify*` / `ipcGuard` / `connLogIpc` / `imeTrace` / `macLights` / `sessionHistory` / `friendlyError` / `localRename` / `keyAuth` / `durableFile` / `knownHostsImport` / `testHostKey` / `sshConfigParse` / `sshConfigInclude` / `keyManager` / `store` / `settings` / `knownHosts` / `lock`)与 Android Compose UI 层(`Components` / `HomeScreen` / `Files` / `TerminalScrollBar` / `HardwareKeys` / `FontPicker` / `Form` / `UpdateSettings` / `Motion` / `Theme` / `Icons` / `Adaptive` / `DualPanes` / `DualTerminal` / `SessionService` / `ConnectGate` / `JumpField` / `GroupField` / `HostGroups` / `TerminalSchemes` / `Secrets` UI / `SecretUnlock` / `Reconnect`)。共确认 17 条(桌面 10 + Android 7;P2 3 / P3 14),逐条对照源码核实后按根因修复。
+
+## 改动
+
+### 桌面主进程(`src/main`)
+- **设置写盘失败后内存留着没落盘的值**(P2,`settings.ts` `write`):先改 `this.data[key]` 再 `writeDurable`,写失败不回滚 —— `get()` 返回未持久化的值(如 `winHelloKeyGate: false` 写失败后本次会话里 Windows Hello 门禁被静默关掉)。现在写失败把旧值放回(原本没有这个键就删掉);加 1 项测试。
+- **`save()` 在无系统加密时报错却把密码留在内存**(P3,`store.ts`):`persist()` 跳过保险库、`secrets-unavailable` 抛出时 `this.secrets` 没回滚,`list()` 显示「已存密码」重启却没了;现在抛错前恢复 `secrets` / `secretsLoadFailed`(主机编辑保留 —— hosts.json 已写)。
+- **`importJson` 保险库写失败把内存主机表回滚成旧列表**(P3,`store.ts`):`persist()` 先写 hosts.json 再写保险库,保险库失败时 hosts.json 已是导入后的列表;原来无条件回滚内存,下一次保存会把导入静默写回旧列表。现在只在 `hostsUnwritten` 时回滚主机表,保险库照旧回滚;加 1 项测试。
+- **`setOs` / `touch` 在保险库失败时回滚内存**(P3,`store.ts`):同样只在 `hostsUnwritten` 时回滚,磁盘上已写入的 OS / 最近使用时间不再被下一次保存写旧;加 1 项测试(`setOs`)。
+- **Windows Hello 探针被策略拦住也被缓存成「不可用」**(P3,`userVerify.ts` `availability`):PowerShell 跑起来但没有 `AVAIL:` 行或 `AVAIL:Error:` 时 `parseAvailabilityOutput` 返回 `failed`,原来仍置 `conclusive = true` 缓存 60 秒 —— 期间 `ensureForKeyUse` 直接放行跳过 Hello。现在只有拿到明确回答才缓存;加 1 项测试。
+- **不可信帧的 `userVerifySetEnabled` 返回真实状态并触发 PowerShell**(P3,`userVerifyIpc.ts`):与 `userVerifyStatus` 一致返回净化后的固定对象。
+- **生成密钥时公钥写 / 读失败留下孤立私钥**(P3,`keyManager.ts` `generate`):`writeFile(priv)` 之后的写 / 读包 try/catch,失败删掉半成品密钥对。
+- **`Port 22.5` / `Port 1e3` 被当成合法端口**(P3,`sshConfigParse.ts`):`Number()` 接受小数 / 指数形式,OpenSSH 只认十进制整数并回落 22;现在先验 `/^\d+$/`;加 1 项测试。
+- **`DISPLAY=[::1]:1` 解析失败回落成 `127.0.0.1:6000`**(P3,`x11.ts` `localX11Target`):正则支持方括号 IPv6 主机;加 1 项测试。
+- **并发启动不同 display 的本地 X server 互相顶掉**(P3,`x11Server.ts` `ensureLocalXServer`):`warming` 原来不按目标区分,第二个 display 拿到第一个的 Promise(报 `ready` 但端口没起)。现在按 `host:port:display` 键控,同目标才共享。
+
+### Android(`mobile/android/app/src/main/kotlin/dev/xssh/android`)
+- **列表未加载完时上传直接覆盖同名文件**(P2,`Files.kt` `startUpload` / `pickFolder`):`entries == null`(刚进目录 / 列失败)时按空列表算冲突数为 0,不弹替换确认。现在先补列一次 `files.list(dir)`;补列也失败就按冲突处理(让用户确认)。
+- **两栏主机页 ↑↓ 键不按屏幕显示顺序走**(P2,`HomeScreen.kt`):原来在 `filtered` 上走,而列表显示的是分组排序 + 折叠后的行 —— 会跳序,还能落在折叠组里看不见的主机上。把折叠集合 `collapsed` 提到页面持有并传给 `HostListPane`,↑↓ 按 `buildHostEntries` 的实际行序走。
+- **失败页「重试」在本地快速同文案失败后失效**(P2,`ConnectGate.kt` / `TerminalScreen.kt`):`acted` 以 `failure` 字符串为 key,解锁失败 / 缺密码这类同步失败在同一帧里从 null 又变回同一句话,key 没变 → 一次性守卫不复位,重试按钮 / 回车从此没反应。重试前先 `error = null`(触发一次重组),确保守卫复位。
+- **手机文件列表键盘定位 / 回退偏移一两行**(P3,`Files.kt`):手机 `LazyColumn` 前面垫了「标题」和「上一级」两项,`scrollIntoView` 与 `load()` 的 `scrollToItem` 用 entries 下标直接滚 —— 加上 `lead` 偏移。
+- **单栏 Ctrl+A 全选后看不见选区**(P3,`Files.kt`):只设 `marked` 不设 `selectMode`,单栏行上没有勾选标记、点一下又是打开文件;现在同时 `selectMode = list.isNotEmpty()`。
+- **会话行相对时间不随新输出更新**(P3,`HomeScreen.kt`):`remember(tick)` 改为 `remember(tick, session.lastOutputAt)`。
+- **读屏「删除」自定义操作第二下没有确认提示**(P3,`HomeScreen.kt`):`confirming` 时把操作标签换成「确认删除」(读屏用户看不到滑出的确认块)。
+
+## 验证
+
+- 桌面:`tsc`(node)+`vue-tsc`(web)通过;完整 vitest **1169 通过 | 2 skip**(新增 6 项);`lint:i18n` / `lint:i18n-main` / `lint:i18n-mobile` / `check:contrast` / `check-esm-imports` 通过;`electron-vite build` 通过。
+- Android 本机无法编译(无 Android SDK / gradle):逐行核对 + 只读审查代理静态审。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.267(2026-12-29,全面审查项目:Android Kotlin / iOS Swift 二轮审查 + 修复 14 条)
 
 ## 审查方式
@@ -45,6 +82,7 @@
   2. `measured` 只在 `.connected` 时补发「仅 cellPixels 变化」的重排;连接中(`.connecting`)换字号 / 换屏的 cellPixels 变化被丢且 `connectFinished` 只比 cols/rows。记 `connectedCell`,`connectFinished` 一并比对补发。
   - 另确认 uniffi 0.32.1 生成的 `KeyInfo` / `FfiError` 带 `Sendable` 扩展(跨 `Task.detached` 无碍)、`connEpoch` 在 `connect()`(含 `trust()`)与 `disconnect()` 都递增。
 - 复跑:`swiftc -parse` 四个 Swift 文件通过;桌面 vitest 1163 passed | 2 skipped;Rust `cargo test --workspace` 77 passed(未改 Rust / 桌面)。
+- `main` CI `52564872200`(`753a8fd`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

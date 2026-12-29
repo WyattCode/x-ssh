@@ -145,11 +145,22 @@ export class SettingsStore {
       throw new Error('settings.json unreadable — refusing to overwrite')
     }
     if (fresh.status === 'ok') this.data = fresh.data
+    const hadKey = Object.prototype.hasOwnProperty.call(this.data, key)
+    const prev = this.data[key]
     const next = apply ? apply(this.data[key]) : value
     if (next === undefined || next === null || next === '') delete this.data[key]
     else this.data[key] = next
-    await mkdir(this.dir, { recursive: true })
-    await writeDurable(this.file, JSON.stringify(this.data, null, 2))
+    try {
+      await mkdir(this.dir, { recursive: true })
+      await writeDurable(this.file, JSON.stringify(this.data, null, 2))
+    } catch (e) {
+      // The write did not land: put the old value back so get() never returns
+      // an unpersisted setting (a failed `winHelloKeyGate: false` used to
+      // disable the Windows Hello gate for the rest of the session).
+      if (hadKey) this.data[key] = prev
+      else delete this.data[key]
+      throw e
+    }
     this.loadFailed = false
   }
 }

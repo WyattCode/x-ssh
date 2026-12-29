@@ -28,10 +28,12 @@ export function localX11Target(env: NodeJS.ProcessEnv = process.env): { host: st
   const raw = (env.DISPLAY || '').trim()
   let host = '127.0.0.1'
   let display = '0'
-  const m = raw ? /^(?:([^:]*):)?(\d+)(?:\.\d+)*$/.exec(raw) : null
+  // Optional host: `[::1]:1` (bracketed IPv6), `host:1`, `:1`, or a bare `1`.
+  const m = raw ? /^(?:\[([^\]]*)\]|([^:]*))?:?(\d+)(?:\.\d+)*$/.exec(raw) : null
   if (m) {
-    if (m[1] && m[1] !== 'localhost' && m[1] !== 'unix') host = m[1]
-    display = m[2]
+    const h = m[1] ?? m[2] ?? ''
+    if (h && h !== 'localhost' && h !== 'unix') host = h
+    display = m[3]
   }
   return { host, port: 6000 + Number(display), display }
 }

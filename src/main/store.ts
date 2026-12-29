@@ -303,6 +303,12 @@ export class HostStore {
     // path could report success with nothing written.
     if (wroteSecret) {
       if (!safeStorage.isEncryptionAvailable()) {
+        // persist() skipped the vault (no OS encryption), so hosts.json has the
+        // edit but the secret never reached disk. Put the vault back too: the
+        // in-memory copy would otherwise make list() claim a saved password
+        // that is gone after a restart.
+        this.secrets = secretsBefore
+        this.secretsLoadFailed = unreadableBefore
         throw new Error('secrets-unavailable: no OS encryption, secret not stored')
       }
       const ppk = this.ppKey(host.id)
@@ -465,7 +471,9 @@ export class HostStore {
     try {
       await this.persist()
     } catch (e) {
-      host.os = before
+      // Only undo when hosts.json was not written; a vault failure happens
+      // after the OS was saved and memory must keep matching the file.
+      if ((e as DiskError).hostsUnwritten) host.os = before
       throw e
     }
     return true
@@ -485,9 +493,11 @@ export class HostStore {
       // fail the connection that just succeeded — and with persist() now
       // refusing to overwrite an unreadable host list, this would otherwise
       // throw on every successful connect for as long as the file stays bad.
-      // Put the stamp back so the in-memory list matches the disk. It was not
+      // Put the stamp back only when hosts.json was not written. It was not
       // necessarily undefined before (this host may have been used earlier).
-      host.lastUsedAt = before
+      // A vault failure happens after the stamp landed on disk: reverting it
+      // in memory would let the next unrelated save write the old time back.
+      if ((e as DiskError).hostsUnwritten) host.lastUsedAt = before
       console.error('store: touch failed:', (e as Error).message)
     }
   }
@@ -546,9 +556,16 @@ export class HostStore {
     try {
       await this.persist()
     } catch (e) {
-      this.hosts = hostsBefore
+      // persist() writes hosts.json first, then the vault: only a hosts.json
+      // failure means the import did not reach disk. A vault failure happens
+      // after hosts.json was replaced, so keeping the imported list in memory
+      // matches the file (restoring the old list would make the next save
+      // silently revert the import).
+      if ((e as DiskError).hostsUnwritten) {
+        this.hosts = hostsBefore
+        this.hostsLoadFailed = hostsUnreadableBefore
+      }
       this.secrets = secretsBefore
-      this.hostsLoadFailed = hostsUnreadableBefore
       this.secretsLoadFailed = secretsUnreadableBefore
       throw e
     }

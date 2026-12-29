@@ -184,6 +184,9 @@ fun HomeScreen(
     // 注意:折痕位置是**窗口**坐标,所以这一层不能先加安全区内边距 —— 否则挖孔在侧边时
     // (内屏横屏挖孔占 51dp)分界线会整体右移,正好压不在折痕上。内边距放进各栏自己加。
     var searching by remember { mutableStateOf(false) }
+    // 折叠的分组:列表(HostListPane)和两栏的 ↑↓ 键共用 —— 键要按屏幕上真正显示的顺序走,
+    // 不能落在被折叠起来、看不见的主机上(原来直接用 filtered,和显示顺序不一致)。
+    var collapsed by rememberSaveable { mutableStateOf(emptySet<String>()) }
     // 列表滚到哪由这一页记着,不跟着某一栏:展开 / 合上时单栏和双栏是两棵不同的树,
     // 各记各的话,一展开列表就跳回顶上。
     val grid = rememberLazyGridState()
@@ -240,11 +243,15 @@ fun HomeScreen(
             }
             paneMode[0] && (code == android.view.KeyEvent.KEYCODE_DPAD_UP ||
                 code == android.view.KeyEvent.KEYCODE_DPAD_DOWN) -> {
-                if (filtered.isEmpty()) return@handler false
-                val at = filtered.indexOfFirst { it.id == selectedId }
+                // 按屏幕上实际显示的行走(分组排序后的顺序,折叠组里的主机跳过)。
+                val groups = buildGroups(filtered)
+                val rows = buildHostEntries(groups, showGroupHeads(groups), if (query.isBlank()) collapsed else emptySet())
+                    .mapNotNull { (it as? HostEntry.Row)?.host }
+                if (rows.isEmpty()) return@handler false
+                val at = rows.indexOfFirst { it.id == selectedId }
                 val step = if (code == android.view.KeyEvent.KEYCODE_DPAD_UP) -1 else 1
-                val next = if (at < 0) 0 else (at + step).coerceIn(0, filtered.lastIndex)
-                onSelect(filtered[next])
+                val next = if (at < 0) 0 else (at + step).coerceIn(0, rows.lastIndex)
+                onSelect(rows[next])
             }
             code == android.view.KeyEvent.KEYCODE_ENTER || code == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 // 双栏连右边正显示的那台;单栏只有搜索时才有"那一台"(第一条结果)。
@@ -342,6 +349,8 @@ fun HomeScreen(
                     // 空掉快一半,而且把"选中项滚进视野"的算式也带偏 —— 每按一下 ↓ 都在滚。
                     // 直板机横屏:底栏就铺在这一栏底下(右栏是详情,自己钉着「连接」),这里要让开它。
                     bottomClearance = if (bottomBar) BarClearance else Gutter,
+                    collapsed = collapsed,
+                    onCollapsedChange = { collapsed = it },
                 )
                 // 两栏之间不画线:折痕本身就是分界,再补一条反而多余。
                 Spacer(Modifier.width(creaseWidth))
@@ -418,6 +427,8 @@ fun HomeScreen(
                 bottomClearance = clearance,
                 fixedLogo = true,
                 bounceOut = bounceOffset,
+                collapsed = collapsed,
+                onCollapsedChange = { collapsed = it },
             )
             // 顶栏:字标固定在上面;列表一滚,背后出现模糊的深色毛玻璃 + 底边一条细线(iOS 导航栏的滚动边缘效果)。
             HomeTopBar(
@@ -534,6 +545,9 @@ internal fun HostListPane(
     hostStatus: Map<String, DuoStatus> = emptyMap(),
     /** 取某台主机会话的建立时间(毫秒);没有就回退到 [sessions]。内屏抽屉不传 sessions,用它给行显示「运行中 · 时长」。 */
     startedAtOf: ((String) -> Long?)? = null,
+    /** 折叠的分组(由上层持有,见 HomeScreen 的 collapsed)。 */
+    collapsed: Set<String> = emptySet(),
+    onCollapsedChange: (Set<String>) -> Unit = {},
 ) {
     val p = LocalXssh.current
     val scope = rememberCoroutineScope()
@@ -552,7 +566,6 @@ internal fun HostListPane(
     // 搜索时一律展开:找的是"哪台",匹配到的不能藏在折叠的组里。
     val groups = remember(hosts) { buildGroups(hosts) }
     val heads = showGroupHeads(groups)
-    var collapsed by rememberSaveable { mutableStateOf(emptySet<String>()) }
     val entries = remember(groups, heads, collapsed, query) {
         buildHostEntries(groups, heads, if (query.isBlank()) collapsed else emptySet())
     }
@@ -731,7 +744,7 @@ internal fun HostListPane(
                     name = entry.name,
                     count = entry.count,
                     collapsed = entry.collapsed,
-                    onToggle = { collapsed = if (entry.key in collapsed) collapsed - entry.key else collapsed + entry.key },
+                    onToggle = { onCollapsedChange(if (entry.key in collapsed) collapsed - entry.key else collapsed + entry.key) },
                     startPad = BoxPad - TitleOptical,
                     modifier = Modifier.animateItem(),
                 )
@@ -1144,7 +1157,7 @@ private fun SessionRow(session: TerminalSession, large: Boolean, onOpen: () -> U
             tick++
         }
     }
-    val time = remember(tick) {
+    val time = remember(tick, session.lastOutputAt) {
         android.text.format.DateUtils.getRelativeTimeSpanString(session.lastOutputAt).toString()
     }
     XsshCard(
@@ -1543,7 +1556,8 @@ private fun SwipeActions(
                     // 单栏里 ⓘ 只存在于滑出的按钮里,读屏用户同样要能打开详情。
                     onInfo?.let { info -> CustomAccessibilityAction(infoLabel) { info(); true } },
                     CustomAccessibilityAction(editLabel) { onEdit(); true },
-                    CustomAccessibilityAction(deleteLabel) {
+                    // 第二下把标签换成「确认删除」:读屏用户看不到滑出来的确认块,标签得说出来。
+                    CustomAccessibilityAction(if (confirming) confirmLabel else deleteLabel) {
                         if (!confirming) {
                             confirming = true
                             true

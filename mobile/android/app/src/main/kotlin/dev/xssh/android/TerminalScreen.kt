@@ -535,9 +535,12 @@ fun TerminalScreen(
                 waited = 0,
                 tablet = tablet != null,
                 // 没存密码 / 没导入私钥时,重试只会得到同一句话,不给这个按钮。
+                // 重试前先清掉 error:同一条本地失败(解锁失败 / 没存密码……)会在同一帧里
+                // 又写回同一句 failure,ConnectGate 的一次性守卫以 failure 为 key 就不会复位,
+                // 重试按钮从此点不动。
                 retry = if (noPassword || host.keyMissing || jumpGone || jumpNoCredentials ||
                     failureKind == FailureKind.CoreMissing
-                ) null else ({ attempt++ }),
+                ) null else ({ error = null; attempt++ }),
                 detail = errorDetail,
                 inDrawer = duo != null,
                 rawError = errorRaw,

@@ -74,6 +74,9 @@ describe('localX11Target', () => {
     expect(localX11Target({ DISPLAY: 'localhost:1' }).port).toBe(6001)
     expect(localX11Target({ DISPLAY: 'unix:2.0' }).host).toBe('127.0.0.1')
   })
+  it('parses a bracketed IPv6 local display', () => {
+    expect(localX11Target({ DISPLAY: '[::1]:1' })).toEqual({ host: '::1', port: 6001, display: '1' })
+  })
   it('honors a remote display host', () => {
     expect(localX11Target({ DISPLAY: '10.0.0.5:3.0' })).toEqual({
       host: '10.0.0.5',

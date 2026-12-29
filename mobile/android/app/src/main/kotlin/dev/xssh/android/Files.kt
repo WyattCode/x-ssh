@@ -337,7 +337,10 @@ fun FilesPane(
                         only(select?.takeIf { it in paths })
                     }
                     val at = list.indexOfFirst { it.path == cursor }
-                    if (!sameDir || select != null) listState.scrollToItem((at - 3).coerceAtLeast(0))
+                    // 手机列表在 LazyColumn 前面垫了「标题」和「上一级」两项(见 PhoneFiles):
+                    // 定位要加上这个偏移,否则落点偏上一两行。
+                    val lead = if (chrome is FilesChrome.Phone) 1 + (if (target != "/") 1 else 0) else 0
+                    if (!sameDir || select != null) listState.scrollToItem((at + lead - 3).coerceAtLeast(0))
                 }
                 .onFailure { e ->
                     // 已经有一屏内容时(点进一个没权限的目录),留着原来的,只在底部说一句。
@@ -421,8 +424,11 @@ fun FilesPane(
         if (uris.isEmpty()) return
         scope.launch {
             val items = withContext(Dispatchers.IO) { uris.map { describe(resolver, it) } }
-            val names = entries.orEmpty().map { it.name }.toSet()
-            val clashes = items.count { it.name in names }
+            // 列目录还没回来(刚进目录 / 列失败)时不能假定「没有重名」—— 那样会直接覆盖同名文件,
+            // 连替换确认都不弹。先补列一次;补列也失败就按全部冲突处理(让用户自己确认)。
+            val current = entries ?: runCatching { files.list(dir) }.getOrNull()
+            val names = current?.mapTo(HashSet()) { it.name }
+            val clashes = if (names == null) items.size else items.count { it.name in names }
             if (clashes == 0) {
                 files.upload(dir, items, context)
             } else {
@@ -448,7 +454,9 @@ fun FilesPane(
                     return@launch
                 }
             val top = dirs.first()
-            if (entries.orEmpty().any { it.name == top }) {
+            // 同 startUpload:列表还没到时不能假定没有同名目录,补列一次;补列失败就按冲突处理。
+            val current = entries ?: runCatching { files.list(dir) }.getOrNull()
+            if (current == null || current.any { it.name == top }) {
                 dialog = FilesDialog.Replace(context.getString(R.string.files_merge_folder, top), dir, items, dirs)
             } else {
                 files.upload(dir, items, context, dirs)
@@ -544,13 +552,16 @@ fun FilesPane(
     var typedAt by remember { mutableLongStateOf(0L) }
 
     fun scrollIntoView(at: Int) {
+        // 手机列表前面垫了「标题」和「上一级」两项:键盘光标按 entries 下标算,滚动按 LazyColumn 下标算。
+        val lead = if (chrome is FilesChrome.Phone) 1 + (if (path != null && path != "/") 1 else 0) else 0
+        val target = at + lead
         scope.launch {
             val visible = listState.layoutInfo.visibleItemsInfo
             val first = visible.firstOrNull()?.index ?: 0
             val last = visible.lastOrNull()?.index ?: 0
             // 完整露出来的才算看得见:最后一项常常只露半截。
-            if (at < first || at >= last) {
-                listState.animateScrollToItem((at - (visible.size - 2).coerceAtLeast(0) / 2).coerceAtLeast(0))
+            if (target < first || target >= last) {
+                listState.animateScrollToItem((target - (visible.size - 2).coerceAtLeast(0) / 2).coerceAtLeast(0))
             }
         }
     }
@@ -614,7 +625,11 @@ fun FilesPane(
                 e.keyCode == AndroidKeyEvent.KEYCODE_R -> refresh()
                 e.keyCode == AndroidKeyEvent.KEYCODE_U -> pickFiles()
                 e.keyCode == AndroidKeyEvent.KEYCODE_D -> download(selection())
-                e.keyCode == AndroidKeyEvent.KEYCODE_A -> marked = list.mapTo(HashSet()) { it.path }
+                e.keyCode == AndroidKeyEvent.KEYCODE_A -> {
+                    // 全选也要亮出选择条:单栏里 selectMode 为 false 时行上没有勾选标记,选了也看不见。
+                    marked = list.mapTo(HashSet()) { it.path }
+                    selectMode = list.isNotEmpty()
+                }
                 e.keyCode == AndroidKeyEvent.KEYCODE_C -> {
                     val picked = selection()
                     if (picked.isEmpty()) {

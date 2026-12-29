@@ -140,7 +140,9 @@ export function registerUserVerifyIpc(opts: {
     return status()
   })
   ipcMain.handle(IPC.userVerifySetEnabled, async (e, on: unknown) => {
-    if (!guard(e)) return status()
+    // Same sanitized answer as userVerifyStatus for an untrusted frame: no real
+    // status leak, and no PowerShell probe spawned on its behalf.
+    if (!guard(e)) return { supported: false, enabled: false, available: 'unsupported' as const, sessionUnlocked: false }
     await uv.setEnabled(on === true)
     return status()
   })

@@ -24,6 +24,11 @@ describe('parseSshConfig', () => {
     expect(h.port).toBe(2200)
   })
 
+  it('ignores a non-integer Port like OpenSSH does', () => {
+    const [h] = parse(['Host db', '  HostName 10.0.0.5', '  Port 22.5'].join('\n'))
+    expect(h.port).toBeUndefined()
+  })
+
   it('takes the first value when a keyword repeats', () => {
     // OpenSSH: the first obtained value wins.
     const [h] = parse(['Host db', 'User root', 'User bob'].join('\n'))

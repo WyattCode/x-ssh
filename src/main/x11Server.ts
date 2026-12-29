@@ -147,7 +147,7 @@ async function writeAtomic(path: string, data: Buffer): Promise<void> {
 }
 
 let child: ChildProcess | undefined
-let warming: Promise<XServerResult> | undefined
+let warming: { key: string; promise: Promise<XServerResult> } | undefined
 let lastFailedAt = 0
 /** A server that failed to boot once should not be spawned again on every
  *  paste. probeTcp() still short-circuits the moment one appears, so this
@@ -156,19 +156,23 @@ const FAIL_COOLDOWN_MS = 30_000
 
 const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-/** Idempotent: concurrent callers share one boot attempt. */
+/** Idempotent: concurrent callers asking for the same display share one boot attempt.
+ *  A different display gets its own boot — returning the first caller's promise
+ *  used to report "ready" for a port that was never started. */
 export async function ensureLocalXServer(opts: XServerOptions): Promise<XServerResult> {
   const env = opts.env ?? process.env
   if (await probeTcp(opts.host, opts.port)) return 'ready'
-  if (warming) return warming
+  const key = `${opts.host}:${opts.port}:${opts.display}`
+  if (warming?.key === key) return warming.promise
   if (Date.now() - lastFailedAt < FAIL_COOLDOWN_MS) return 'failed'
-  warming = boot(opts, env)
+  const entry = { key, promise: boot(opts, env) }
+  warming = entry
   try {
-    const result = await warming
+    const result = await entry.promise
     if (result === 'failed') lastFailedAt = Date.now()
     return result
   } finally {
-    warming = undefined
+    if (warming === entry) warming = undefined
   }
 }
 

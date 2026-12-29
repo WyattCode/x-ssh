@@ -210,9 +210,14 @@ export class UserVerify {
     let conclusive = false
     try {
       const r = await this.runPowerShell(buildAvailabilityScript(), {}, AVAILABILITY_TIMEOUT_MS)
-      // parseAvailability 的 'failed' 在这里统一降级为 unavailable
-      value = parseAvailabilityOutput(r.stdout) === 'available' ? 'available' : 'unavailable'
-      conclusive = true
+      // parseAvailability 的 'failed'(没打出 AVAIL 行 / AVAIL:Error:...)说明探针
+      // 根本没跑成(被策略拦住、CLR 起不来),降级成 unavailable 但不缓存 —— 只有
+      // 真正得到回答的探针才写缓存。
+      const parsed = parseAvailabilityOutput(r.stdout)
+      if (parsed !== 'failed') {
+        value = parsed
+        conclusive = true
+      }
     } catch {
       value = 'unavailable'
     }

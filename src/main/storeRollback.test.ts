@@ -162,4 +162,35 @@ describe('HostStore: failed writes must roll back in-memory state', () => {
     hostsWriteFails = false
     expect((await store.list())[0].os).toBeUndefined()
   })
+
+  it('importJson(): a vault failure after hosts.json landed keeps the import in memory', async () => {
+    const store = new HostStore()
+    await store.save(host('a', 'alpha'), 'old-secret')
+
+    const backup = JSON.stringify({
+      app: 'x-ssh',
+      version: 1,
+      hosts: [{ ...host('z', 'zeta'), password: 'new-secret' }]
+    })
+    vaultWriteFails = true
+    await expect(store.importJson(backup)).rejects.toThrow(/EPERM/)
+    vaultWriteFails = false
+
+    // hosts.json 已被导入的内容替换:内存里也得是导入后的列表,否则下一次
+    // 无关保存会把导入静默写回旧列表。
+    expect((await store.list()).map((h) => h.id)).toEqual(['z'])
+    const onDisk = JSON.parse(await readFile(hostsFile(), 'utf8')) as Array<{ id: string }>
+    expect(onDisk.map((h) => h.id)).toEqual(['z'])
+    // 保险库写失败:密码不能假装存进去了。
+    expect(await store.getPassword('z')).toBeUndefined()
+  })
+
+  it('setOs(): a vault failure after hosts.json landed keeps the OS in memory', async () => {
+    const store = new HostStore()
+    await store.save(host('a', 'alpha'))
+    vaultWriteFails = true
+    await expect(store.setOs('a', { id: 'ubuntu', pretty: 'Ubuntu' })).rejects.toThrow(/EPERM/)
+    vaultWriteFails = false
+    expect((await store.list())[0].os?.id).toBe('ubuntu')
+  })
 })
