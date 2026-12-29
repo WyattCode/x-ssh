@@ -1104,9 +1104,11 @@ export class SshManager {
         dest.destroy()
       })
       // Abrupt close (peer dropped / channel torn down) does not emit 'end':
-      // pipe() would leave the other side open until the session ends.
-      inSock.on('close', () => dest.destroy())
-      dest.on('close', () => inSock.destroy())
+      // pipe() would leave the other side open until the session ends. On a
+      // graceful close pipe() already called end() on the peer — only force it
+      // when the peer has not been ended (destroying would drop buffered data).
+      inSock.on('close', () => { if (!dest.writableEnded) dest.destroy() })
+      dest.on('close', () => { if (!inSock.writableEnded) inSock.destroy() })
       dest.on('connect', () => {
         clearTimeout(timer)
         if (settled) {
@@ -3039,6 +3041,10 @@ export class SshManager {
         let remoteInfo: { size: number; mtimeMs: number } | null = null
         const partialKey = `${sessionId}\u0000${item.remote}`
         const priorPartial = this.partialDownloads.get(partialKey)
+        // A download in progress is not an "interrupted" entry: take it out of
+        // the map so the 500-entry eviction can never unlink the staged file
+        // this worker is writing to (a failure re-adds it below).
+        if (priorPartial) this.partialDownloads.delete(partialKey)
         const stagedLocal = priorPartial?.path ?? `${item.local}.xssh-part-${randomUUID()}`
         let ownsLocalStage = !!priorPartial?.path
         try {
@@ -3107,21 +3113,28 @@ export class SshManager {
           if (remoteInfo && ownsLocalStage) {
             const localNow = await stat(this.longPath(stagedLocal)).catch(() => null)
             if (localNow) {
-              this.partialDownloads.set(partialKey, {
-                path: stagedLocal,
-                localSize: localNow.size,
-                remoteSize: remoteInfo.size,
-                remoteMtimeMs: remoteInfo.mtimeMs
-              })
-              // Bound the map: interrupted downloads of closed sessions are
-              // cleared above, but a long-lived session could still grow it.
-              while (this.partialDownloads.size > 500) {
-                const oldest = this.partialDownloads.keys().next().value
-                if (oldest === undefined) break
-                const dropped = this.partialDownloads.get(oldest)
-                this.partialDownloads.delete(oldest)
-                // Evicted from the resume table = can never be resumed: clean up.
-                if (dropped?.path) void unlink(this.longPath(dropped.path)).catch(() => undefined)
+              if (!this.sessions.has(sessionId)) {
+                // The session died while this download was streaming:
+                // releaseSessionResources already ran (before this entry
+                // existed), nobody can resume it — drop the staged file.
+                await unlink(this.longPath(stagedLocal)).catch(() => undefined)
+              } else {
+                this.partialDownloads.set(partialKey, {
+                  path: stagedLocal,
+                  localSize: localNow.size,
+                  remoteSize: remoteInfo.size,
+                  remoteMtimeMs: remoteInfo.mtimeMs
+                })
+                // Bound the map: interrupted downloads of closed sessions are
+                // cleared above, but a long-lived session could still grow it.
+                while (this.partialDownloads.size > 500) {
+                  const oldest = this.partialDownloads.keys().next().value
+                  if (oldest === undefined) break
+                  const dropped = this.partialDownloads.get(oldest)
+                  this.partialDownloads.delete(oldest)
+                  // Evicted from the resume table = can never be resumed: clean up.
+                  if (dropped?.path) void unlink(this.longPath(dropped.path)).catch(() => undefined)
+                }
               }
             }
           }

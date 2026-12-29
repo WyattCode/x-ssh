@@ -30,6 +30,15 @@
 - 桌面:`tsc`(node)通过;完整 vitest **129 文件 1174 通过 | 2 skip**;`git diff --check` 干净。
 - iOS 无 xcframework:`swiftc -parse` 六个改动文件通过;逐行核对。
 - 未改 Rust;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52598946527`(`9b00227`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+
+## 复核结果(只读复核代理审 M3.271 diff)
+
+- iOS 改动无缺陷;桌面 `ssh.ts` 挑出 3 条并已修:
+  1. 远端转发新加的 `close` 处理器会在正常关闭时把对端还有缓冲数据的一侧直接 `destroy()`(截断)—— 改成只在对方还没 `writableEnded` 时强制销毁。
+  2. 会话释放时清理 `partialDownloads` 漏掉「正在流式下载」的那条(它的表项是在 catch 里才写的,释放时还不存在)—— catch 里若 `!sessions.has(sessionId)` 直接删暂存文件、不入表;加 1 项测试(B8b),B8 测试补上活会话。
+  3. 500 条淘汰可能删掉「正在续传」的下载的暂存文件(续传开始时条目仍在表里,写完才删)—— 下载开始即把旧条目从表里取出(失败再写回),表里只留真正中断的。
+- 复跑:`tsc`(node)通过;vitest **1175 通过 | 2 skip**(新增 1 项);`git diff --check` 干净。
 
 ---
 
