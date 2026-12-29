@@ -835,6 +835,9 @@ private fun TerminalView(
         derivedStateOf { !frameState.value.modes.altScreen && !frameState.value.modes.mouseReport }
     }
     var fontSize by remember { mutableStateOf(prefs.terminalFontSize) }
+    // 进这一屏时的字号:没改过就不必写盘(会话换了重建本块时,旧块的 onDispose 刚把
+    // 新字号写下去,这里若拿旧初值再写一遍会把它盖回去)。
+    val initialFontSize = remember { fontSize }
     var ctrl by remember { mutableStateOf(false) }
     // 快捷键面板默认收起,终端多出两行;点轨道上的 ⌘ 才出来。
     var showKeys by remember { mutableStateOf(false) }
@@ -850,6 +853,7 @@ private fun TerminalView(
     // 写盘失败(磁盘满、SharedPreferences 坏掉)时把字号滚回去并提示 —— 否则这一屏
     // 按新字号排好了,下次启动又变回旧的,用户只会觉得"调了没用"。
     LaunchedEffect(fontSize) {
+        if (fontSize == initialFontSize) return@LaunchedEffect
         delay(400)
         if (prefs.setTerminalFontSize(fontSize)) return@LaunchedEffect
         val saved = prefs.terminalFontSize

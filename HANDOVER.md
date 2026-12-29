@@ -33,6 +33,15 @@
 - 桌面:`vue-tsc`(web)通过;完整 vitest **129 文件 1174 通过 | 2 skip**;`electron-vite build` 通过;`git diff --check` 干净。
 - Android 本机无法编译(无 Android SDK / gradle):逐行核对 + 只读审查代理静态审。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52590101808`(`db76cbe`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+
+## 复核结果(只读复核代理审 M3.270 diff)
+
+- 挑出 3 条并已修:
+  1. `SettingsDialog` 的 `{ immediate: true }` watch 在 `setup()` 里就调用 `loadConnLog` / `loadSecretsStatus`,而它们用的 `const connLog` / `secretsBad` 声明在后面 —— TDZ `ReferenceError`,安全页打开时仍加载不到。改为在 `onMounted` 里按当前页补一次加载(watch 去掉 immediate)。
+  2. `HardwareKeys.printable` 的 AltGr 分支 `Character.toChars(fullCode)` 没排除 `COMBINING_ACCENT`(死键是负值会抛异常)—— 补 `fullCode > 0 && fullCode and COMBINING_ACCENT == 0`。
+  3. `DisposableEffect` 补写字号与 `key(session)` 重建竞争:新块在旧块 `onDispose` 之前读到旧字号,400ms 后又把旧值写回去 —— 记 `initialFontSize`,没改过就不写盘。
+- 复跑:`vue-tsc` 通过;vitest 1174 通过 | 2 skip;`git diff --check` 干净。
 
 ---
 

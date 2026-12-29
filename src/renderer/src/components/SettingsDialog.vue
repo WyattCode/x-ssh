@@ -211,8 +211,11 @@ watch(
     if (o) nextTick(() => dialogEl.value?.focus())
   }
 )
-// Load the connection audit log each time the security tab is shown —
-// including opening 设置 straight onto it.
+// Load the connection audit log each time the security tab is shown.
+// The dialog is only mounted while open, so opening 设置 straight onto the
+// security tab starts with `true` already and this watcher never fires —
+// `onMounted` below covers that case (an immediate watch here would run during
+// setup before the refs used by the loaders are initialized).
 watch(
   () => store.settingsOpen && store.settingsTab === 'security',
   (show) => {
@@ -221,10 +224,7 @@ watch(
       void loadHelloStatus()
       void loadSecretsStatus()
     }
-  },
-  // The dialog is only mounted while open: opening straight onto the security
-  // tab starts with `true`, so without `immediate` the loader never ran.
-  { immediate: true }
+  }
 )
 
 async function pickEditor(): Promise<void> {
@@ -752,6 +752,12 @@ onMounted(() => {
     .getUpdateState()
     .then(applyUpdateState)
     .catch(() => undefined)
+  // 打开设置时就直接落在「安全」页:上面的 watch 不会触发,在这里加载一次。
+  if (store.settingsOpen && store.settingsTab === 'security') {
+    void loadConnLog()
+    void loadHelloStatus()
+    void loadSecretsStatus()
+  }
 })
 onBeforeUnmount(() => {
   offUpdateState?.()

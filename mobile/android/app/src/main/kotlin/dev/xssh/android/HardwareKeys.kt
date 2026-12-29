@@ -113,7 +113,10 @@ object KeyEncoder {
         // AltGr 在不少键盘布局上报告成 Ctrl+Alt(或 Alt):带修饰键取出来的字符和
         // 不带的不一样(@、€、{ …)—— 那是布局字符,不是 Ctrl/Alt 组合,按原样发。
         val fullCode = e.getUnicodeChar(e.metaState)
-        if ((ctrl || alt) && fullCode != 0 && fullCode != plainCode) {
+        // fullCode 带 COMBINING_ACCENT 位时是死键(负值),toChars 会抛;必须和下面一样排除。
+        if ((ctrl || alt) && fullCode > 0 && fullCode and KeyCharacterMap.COMBINING_ACCENT == 0 &&
+            fullCode != plainCode
+        ) {
             return String(Character.toChars(fullCode))
         }
         val code = plainCode
