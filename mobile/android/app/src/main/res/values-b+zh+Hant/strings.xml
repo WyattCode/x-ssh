@@ -476,6 +476,7 @@
     <string name="fwd_err_already">這條規則已經開著。</string>
     <string name="fwd_err_bad_port">連接埠要在 1 到 65535 之間。</string>
     <string name="fwd_err_bad_host">填一下目標主機。</string>
+    <string name="fwd_err_timeout">逾時了，連線可能已經斷了。</string>
     <string name="fwd_err_denied">伺服器拒絕了這條轉發。</string>
     <string name="fwd_hint_local">在本機監聽，經 SSH 轉到伺服器視角的位址。</string>
     <string name="fwd_hint_remote">在伺服器監聽，連回本機上的位址。</string>

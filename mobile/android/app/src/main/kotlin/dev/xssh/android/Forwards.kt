@@ -52,13 +52,6 @@ enum class ForwardMode {
             DYNAMIC -> "dynamic"
         }
 
-    companion object {
-        fun fromWire(value: String?): ForwardMode = when (value?.lowercase()) {
-            "remote" -> REMOTE
-            "dynamic" -> DYNAMIC
-            else -> LOCAL
-        }
-    }
 }
 
 /** 一条保存在主机上的转发规则(连接时自动开)。 */
@@ -138,13 +131,22 @@ fun parsePortForwards(array: JSONArray?): List<HostForward> {
         val item = array.optJSONObject(i) ?: continue
         val local = item.optInt("localPort", 0)
         if (local !in 1..65535) continue
-        val mode = ForwardMode.fromWire(item.optString("mode"))
+        // 未知 / 缺失的 mode 不能悄悄当 LOCAL:一条 REMOTE 规则会被静默反转成手机上监听。
+        val mode = when (item.optString("mode").lowercase()) {
+            "local" -> ForwardMode.LOCAL
+            "remote" -> ForwardMode.REMOTE
+            "dynamic" -> ForwardMode.DYNAMIC
+            else -> continue
+        }
         val remotePort = item.optInt("remotePort", 0)
         if (mode != ForwardMode.DYNAMIC && remotePort !in 1..65535) continue
+        val host = item.optString("remoteHost").trim()
+        // 和 validateForward 一致:LOCAL / REMOTE 的目标主机不能为空或带空白。
+        if (mode != ForwardMode.DYNAMIC && (host.isEmpty() || host.any { it.isWhitespace() })) continue
         out += HostForward(
             mode = mode,
             localPort = local,
-            remoteHost = item.optString("remoteHost"),
+            remoteHost = host,
             remotePort = if (mode == ForwardMode.DYNAMIC) 0 else remotePort,
         )
     }
@@ -185,6 +187,7 @@ fun forwardErrorKind(message: String?): String = when {
     message.contains("already forwarding", ignoreCase = true) -> "already"
     message.contains("bad port", ignoreCase = true) -> "bad_port"
     message.contains("denied", ignoreCase = true) -> "denied"
+    message.contains("timed out", ignoreCase = true) -> "timeout"
     message.contains("not found", ignoreCase = true) -> "not_found"
     else -> "unknown"
 }
@@ -200,6 +203,7 @@ fun forwardErrorText(context: android.content.Context, message: String?): String
     // 「permission denied」多半是本机绑定 < 1024 的端口被系统拒了,不是服务器拒绝转发:别套服务器那句,给原文。
     "denied" -> if (message.orEmpty().contains("permission denied", ignoreCase = true)) message
     else context.getString(R.string.fwd_err_denied)
+    "timeout" -> context.getString(R.string.fwd_err_timeout)
     // 空消息就别弹一块空的红字条。
     else -> message?.ifBlank { null }
 }

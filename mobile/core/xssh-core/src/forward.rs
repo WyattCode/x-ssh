@@ -77,6 +77,8 @@ pub enum ForwardError {
     PortInUse { port: u16 },
     Already { port: u16 },
     Denied { reason: String },
+    /// 服务端在超时时间内没有应答(连接可能已经悄悄断了)。
+    Timeout,
     NotFound { id: ForwardId },
 }
 
@@ -87,6 +89,7 @@ impl fmt::Display for ForwardError {
             Self::PortInUse { port } => write!(f, "forward: port in use: {port}"),
             Self::Already { port } => write!(f, "forward: already forwarding: {port}"),
             Self::Denied { reason } => write!(f, "forward: denied: {reason}"),
+            Self::Timeout => write!(f, "forward: timed out"),
             Self::NotFound { id } => write!(f, "forward: not found: {id}"),
         }
     }
@@ -129,7 +132,12 @@ pub fn socks5_greeting_len(buf: &[u8]) -> Option<usize> {
     if buf.len() < 2 {
         return None;
     }
-    Some(2 + buf[1] as usize)
+    let len = 2 + buf[1] as usize;
+    // 契约:缓冲区不够整个 greeting 时返回 None(调用方按这个长度切片)。
+    if buf.len() < len {
+        return None;
+    }
+    Some(len)
 }
 
 /// 解析 CONNECT 请求。`Ok(None)` = 还要更多字节;`Ok(Some)` = 目标;`Err` = 协议错。
@@ -243,6 +251,9 @@ mod tests {
     fn socks5_greeting_incomplete() {
         assert!(socks5_greeting(&[0x05]).is_none());
         assert!(socks5_greeting(&[0x05, 0x02, 0x00]).is_none());
+        // Length contract: None until the whole greeting is present.
+        assert!(socks5_greeting_len(&[0x05, 0x02, 0x00]).is_none());
+        assert_eq!(socks5_greeting_len(&[0x05, 0x02, 0x00, 0x02]), Some(4));
     }
 
     #[test]

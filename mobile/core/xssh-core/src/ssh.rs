@@ -1076,35 +1076,37 @@ impl Ssh {
 
     fn start_remote_forward(&self, spec: &ForwardSpec) -> Result<AbortHandle, SshError> {
         let port = u32::from(spec.local_port);
-        let handle = self.handle.clone();
-        self.runtime
-            .block_on(async {
-                // 服务端不回话(连接悄悄断了)时别一直等:和其他每一步一样有上限。
-                match tokio::time::timeout(STEP_TIMEOUT, handle.tcpip_forward("127.0.0.1", port)).await {
-                    Ok(result) => result.map_err(|e| ForwardError::Denied {
-                        reason: e.to_string(),
-                    }),
-                    Err(_) => Err(ForwardError::Denied {
-                        reason: "timed out".to_owned(),
-                    }),
-                }
-            })?;
         let dest = RemoteDest {
             host: dest_host(&spec.remote_host).to_string(),
             port: spec.remote_port,
             conns: Vec::new(),
         };
+        // 登记要在向服务端请求监听**之前**:服务端一应答,排在 backlog 里的
+        // 连接可能立刻打开 `forwarded-tcpip` 通道,比这个线程插表还早 ——
+        // 处理器查不到目标就会把那条连接拒掉(第一个连接偶发被丢)。
         if let Ok(mut map) = self.forwards.remote_dests.lock() {
             map.insert(port, dest);
         }
         let handle = self.handle.clone();
-        let dests = self.forwards.remote_dests.clone();
-        let join = self.runtime.spawn(async move {
-            std::future::pending::<()>().await;
-            let _ = handle.cancel_tcpip_forward("127.0.0.1", port).await;
-            if let Ok(mut map) = dests.lock() {
+        let ack = self.runtime.block_on(async {
+            // 服务端不回话(连接悄悄断了)时别一直等:和其他每一步一样有上限。
+            match tokio::time::timeout(STEP_TIMEOUT, handle.tcpip_forward("127.0.0.1", port)).await {
+                Ok(result) => result.map_err(|e| ForwardError::Denied {
+                    reason: e.to_string(),
+                }),
+                Err(_) => Err(ForwardError::Timeout),
+            }
+        });
+        if let Err(e) = ack {
+            if let Ok(mut map) = self.forwards.remote_dests.lock() {
                 map.remove(&port);
             }
+            return Err(e.into());
+        }
+        // 这个任务只是占位(AbortHandle 用来在拆转发时收掉):服务端的取消在
+        // remove_forward / close_all_forwards 里做,abort 不会执行 await 之后的代码。
+        let join = self.runtime.spawn(async move {
+            std::future::pending::<()>().await;
         });
         Ok(join.abort_handle())
     }

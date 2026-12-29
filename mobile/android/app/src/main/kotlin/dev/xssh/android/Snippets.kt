@@ -131,10 +131,22 @@ class SnippetStore(context: Context) {
     fun load(): List<Snippet> {
         loadFailed = false
         val raw = prefs.getString(KEY_LIST, null) ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            (0 until array.length()).map { index ->
-                val item = array.getJSONObject(index)
+        val array = runCatching { JSONArray(raw) }.getOrElse {
+            loadFailed = true
+            keepCorruptCopy(raw)
+            return emptyList()
+        }
+        // 逐条解析:一条坏记录只丢它自己,其余片段照常可用(原来整表一个 runCatching,
+        // 一条坏记录就让所有片段从面板里消失)。
+        var dropped = false
+        val out = ArrayList<Snippet>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index)
+            if (item == null) {
+                dropped = true
+                continue
+            }
+            val snippet = runCatching {
                 Snippet(
                     id = item.optString("id").ifEmpty { UUID.randomUUID().toString() },
                     title = item.optString("title"),
@@ -143,12 +155,19 @@ class SnippetStore(context: Context) {
                     confirm = item.optBoolean("confirm", false),
                     hostId = item.optString("hostId").ifEmpty { null },
                 )
+            }.getOrNull()
+            if (snippet == null) {
+                dropped = true
+                continue
             }
-        }.getOrElse {
+            out += snippet
+        }
+        if (dropped) {
+            // 有记录被跳过:原文留一份,下一次保存不会悄悄把跳过的记录抹掉。
             loadFailed = true
             keepCorruptCopy(raw)
-            emptyList()
         }
+        return out
     }
 
     /**

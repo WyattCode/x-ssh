@@ -48,6 +48,7 @@ final class ForwardFormTests: XCTestCase {
         XCTAssertEqual(ForwardForm.classify(message: "forward: port in use: 8080"), .portInUse(8080))
         XCTAssertEqual(ForwardForm.classify(message: "forward: already forwarding: 22"), .already(22))
         XCTAssertEqual(ForwardForm.classify(message: "forward: denied: tcpip-forward failed"), .denied)
+        XCTAssertEqual(ForwardForm.classify(message: "forward: timed out"), .timeout)
         XCTAssertEqual(ForwardForm.classify(message: "forward: not found: 7"), .notFound)
         XCTAssertEqual(ForwardForm.classify(message: "connection reset"), .other)
         // 带上层前缀也认(错误文本可能被包一层)。

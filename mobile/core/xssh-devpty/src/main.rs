@@ -25,6 +25,9 @@ fn main() -> anyhow::Result<()> {
     console::init();
 
     let (cols, rows, mut cmd_args) = parse_args();
+    // Same bounds as the FFI layer: `usize as u16` would wrap (70000 → 4464).
+    let cols = cols.clamp(2, 1000);
+    let rows = rows.clamp(1, 1000);
     if cmd_args.is_empty() {
         #[cfg(windows)]
         {

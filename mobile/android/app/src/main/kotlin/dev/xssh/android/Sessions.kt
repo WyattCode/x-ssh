@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -181,6 +182,21 @@ class TerminalSession(
     var lastOutputAt: Long = System.currentTimeMillis()
         private set
 
+    /**
+     * 往远端写的动作排成**一队**,由同一个协程按顺序执行。
+     *
+     * 原来界面每按一个键就 `launch(Dispatchers.IO)` 一次,几个协程在线程池里并发跑,
+     * 谁先写出去没有保证 —— 实体键盘连着敲 `127.0.0.1`,远端收到的是 `172.0.0.1`。
+     * 这些方法可以在主线程直接调,不阻塞。
+     *
+     * 声明必须在 [job] 之前:轮询协程一启动就会碰 `outbox` / `writer`(对端秒断时直接
+     * `outbox.close(); writer.cancel()`),放后面的话构造期可能还没初始化到它们。
+     */
+    private val outbox = Channel<() -> Unit>(Channel.UNLIMITED)
+    private val writer: Job = scope.launch(Dispatchers.IO) {
+        for (op in outbox) runCatching { op() }.onFailure { Log.w(TAG, "write op failed: ${it.message}") }
+    }
+
     private val job: Job = scope.launch {
         var idle = 0
         var wasWatched = false
@@ -205,7 +221,8 @@ class TerminalSession(
                 Log.i(TAG, "peer closed ($label)")
                 credentials = null
                 jumpCredentials = null
-                _frame.value = _frame.value.copy(alive = false)
+                // update{} 而不是读-改-写:写协程 / shutdown 可能同时在改 _frame(见下)。
+                _frame.update { it.copy(alive = false) }
                 // 对端断了就自己从名单上摘掉。
                 //
                 // 原来这件事是终端界面用 `LaunchedEffect(dead)` 做的 —— 那就要求
@@ -243,18 +260,6 @@ class TerminalSession(
         }
     }
 
-    /**
-     * 往远端写的动作排成**一队**,由同一个协程按顺序执行。
-     *
-     * 原来界面每按一个键就 `launch(Dispatchers.IO)` 一次,几个协程在线程池里并发跑,
-     * 谁先写出去没有保证 —— 实体键盘连着敲 `127.0.0.1`,远端收到的是 `172.0.0.1`。
-     * 这些方法可以在主线程直接调,不阻塞。
-     */
-    private val outbox = Channel<() -> Unit>(Channel.UNLIMITED)
-    private val writer: Job = scope.launch(Dispatchers.IO) {
-        for (op in outbox) runCatching { op() }.onFailure { Log.w(TAG, "write op failed: ${it.message}") }
-    }
-
     private fun enqueue(op: () -> Unit) {
         outbox.trySend(op)
     }
@@ -279,8 +284,8 @@ class TerminalSession(
         // 拨号前记下网络代际:拨号期间网络恢复了(信号早于开始等待)就别再睡满退避,马上重试。
         var dialEpoch = SessionRegistry.networkEpochNow()
         for (attempt in 1..ReconnectPolicy.MAX_ATTEMPTS) {
-            _frame.value = _frame.value.copy(reconnecting = attempt)
-            _linkState.value = attempt
+            _frame.update { it.copy(reconnecting = attempt) }
+            _linkState.update { attempt }
             SessionRegistry.awaitRetry(ReconnectPolicy.delayMillis(attempt, lastError), dialEpoch)
             dialEpoch = SessionRegistry.networkEpochNow()
             // Shutdown may cancel this job while the blocking handshake runs:
@@ -323,8 +328,8 @@ class TerminalSession(
                     throw e
                 }
                 files.rebind(live.session)
-                _frame.value = _frame.value.copy(reconnecting = 0)
-                _linkState.value = 0
+                _frame.update { it.copy(reconnecting = 0) }
+                _linkState.update { 0 }
                 clearReconnectHalt()
                 Log.i(TAG, "reconnected ($label) on attempt $attempt")
                 return true
@@ -339,8 +344,8 @@ class TerminalSession(
                 break
             }
         }
-        _frame.value = _frame.value.copy(reconnecting = 0)
-        _linkState.value = 0
+        _frame.update { it.copy(reconnecting = 0) }
+        _linkState.update { 0 }
         return false
     }
 
@@ -362,15 +367,19 @@ class TerminalSession(
 
     private fun publishFrame() = synchronized(frameLock) {
         val s = live.snapshot() ?: return@synchronized
-        _frame.value = _frame.value.copy(
-            rows = s.rows,
-            cursor = s.cursor,
-            scrollOffset = s.scrollOffset,
-            modes = s.modes,
-            selection = s.selection,
-            hasSelection = live.hasSelection,
-            historyLen = s.historyLen,
-        )
+        // update{}:轮询线程 / shutdown 也会改 alive / reconnecting —— 读-改-写会把
+        // 它们刚写下的 alive=false 用旧快照盖回去(界面还显示连着,输入静默丢掉)。
+        _frame.update {
+            it.copy(
+                rows = s.rows,
+                cursor = s.cursor,
+                scrollOffset = s.scrollOffset,
+                modes = s.modes,
+                selection = s.selection,
+                hasSelection = live.hasSelection,
+                historyLen = s.historyLen,
+            )
+        }
     }
 
     /**
@@ -431,8 +440,8 @@ class TerminalSession(
         job.cancel()
         // 被「全部断开」/ 删除主机关掉的会话,终端界面可能还开着:把画面标成已断并收掉重连态。
         // 不标的话界面还按 alive=true 显示「连着」,输入被静默丢掉,也不出「重新连接」。
-        _frame.value = _frame.value.copy(alive = false, reconnecting = 0)
-        _linkState.value = 0
+        _frame.update { it.copy(alive = false, reconnecting = 0) }
+        _linkState.update { 0 }
         outbox.close()
         writer.cancel()
         files.closeAsync()
@@ -469,6 +478,13 @@ object SessionRegistry {
      */
     private var closedGeneration = 0
 
+    /**
+     * 每台主机各自的「关闭」代数:[close] 递增它。握手期间用户删掉 / 关掉这台主机,
+     * [open] 握完手发现代数变了就关掉新连接并抛 [Cancelled] —— 原来只认「全部断开」,
+     * 删掉一台正在连的主机,几秒后它的会话照样登记进名单、在后台活着。
+     */
+    private val closedPerHost = HashMap<String, Int>()
+
     /** 当前「全部断开」的代数。首次连接重试的间隙里用它判断用户是不是喊过停。 */
     val generation: Int get() = synchronized(lock) { closedGeneration }
 
@@ -489,7 +505,11 @@ object SessionRegistry {
             host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
         ).joinToString("\u0000")
         var stale: TerminalSession? = null
-        val generation = synchronized(lock) {
+        var generation = 0
+        var hostGeneration = 0
+        synchronized(lock) {
+            generation = closedGeneration
+            hostGeneration = closedPerHost[host.id] ?: 0
             val existing = _sessions.value[host.id]
             if (existing != null && existing.frame.value.alive) {
                 // 已经死了(alive=false,还没来得及摘牌)的不复用:否则「重新连接」会把同一条死会话又拿回来。
@@ -499,14 +519,14 @@ object SessionRegistry {
                 stale = existing
                 _sessions.value = _sessions.value - host.id
             }
-            closedGeneration
         }
         stale?.shutdown()
         // 真正的连接不能放在锁里 —— 它要好几秒,会把 close / 通知栏的全部断开一起堵死。
         val live = connectHost(host, jump, cols, rows)
-        synchronized(lock) {
-            if (closedGeneration != generation) {
-                // 这几秒里用户喊了「全部断开」。刚握完手的这条也算在内,不能让它活下来。
+        var replaced: TerminalSession? = null
+        val session = synchronized(lock) {
+            if (closedGeneration != generation || (closedPerHost[host.id] ?: 0) != hostGeneration) {
+                // 这几秒里用户喊了「全部断开」/ 关掉了这台主机。刚握完手的这条也算在内,不能让它活下来。
                 live.closeAsync()
                 throw Cancelled()
             }
@@ -516,14 +536,20 @@ object SessionRegistry {
                 live.closeAsync()
                 return existing
             }
-            val session = TerminalSession(host, jump, live, scope)
-            _sessions.value = _sessions.value + (host.id to session)
-            return session
+            // 名单里还有一条(参数不同 / 已死的旧会话):换掉之前先记下来,锁外关掉它 ——
+            // 直接覆盖会让一条活着的会话变成没人管得到的孤儿(轮询循环、SSH 连接一直跑)。
+            replaced = _sessions.value[host.id]
+            val fresh = TerminalSession(host, jump, live, scope)
+            _sessions.value = _sessions.value + (host.id to fresh)
+            fresh
         }
+        replaced?.shutdown()
+        return session
     }
 
     fun close(hostId: String) {
         val session = synchronized(lock) {
+            closedPerHost[hostId] = (closedPerHost[hostId] ?: 0) + 1
             _sessions.value[hostId]?.also { _sessions.value = _sessions.value - hostId }
         } ?: return
         session.shutdown()

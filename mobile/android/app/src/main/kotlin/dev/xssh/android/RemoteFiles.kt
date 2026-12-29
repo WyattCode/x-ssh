@@ -106,8 +106,13 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
 
     /** 断线重连:改用新连接,旧通道丢掉,下次用到时在新连接上重开。 */
     fun rebind(newSession: Session) {
-        session = newSession
-        reset()
+        // 换连接和摘掉旧句柄要在同一把锁里:先换 session 再 reset 的话,中间进来的
+        // withSftp 会拿着旧连接的句柄去用(对端已经断了,白等 10 秒超时)。
+        val old = synchronized(lock) {
+            session = newSession
+            sftp.also { sftp = null }
+        }
+        if (old != null) releaseWhenIdle(old)
     }
 
     private val lock = Any()

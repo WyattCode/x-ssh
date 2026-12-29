@@ -243,9 +243,16 @@ class HostStore(context: Context) {
     /** 磁盘上现有的记录,按 id 索引(只读 JSON,不碰密钥库)。读不出来就当没有。 */
     private fun diskRecords(): Map<String, JSONObject> = runCatching {
         val array = JSONArray(prefs.getString(KEY_LIST, "[]"))
-        (0 until array.length()).mapNotNull { i ->
-            array.optJSONObject(i)?.let { it.optString("id") to it }
-        }.toMap()
+        val out = HashMap<String, JSONObject>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            // 空 / 重复 id 的磁盘表:按 id 取旧密文会张冠李戴(把另一台的密文抄过来),
+            // 整张表都不按 id 兜底,只靠 Host 自己带着的 locked* / unreadableSecrets。
+            if (id.isBlank() || id == "null" || out.containsKey(id)) return emptyMap()
+            out[id] = obj
+        }
+        out
     }.getOrDefault(emptyMap())
 
     /** 加载时丢了记录(或整段解析失败)就把原文另存一份,只存第一次,免得被后面的坏状态盖掉。 */
@@ -285,9 +292,14 @@ class HostStore(context: Context) {
             // 每条记录单独兜:一条记录坏了(字段缺失、类型不对)只丢它自己,
             // 不许把整张表拖下水 —— 原来整表一个 runCatching,一条坏记录
             // 就 getOrDefault(空),首页直接变"还没有主机"。
+            val seenIds = HashSet<String>()
             val loaded = (0 until array.length()).mapNotNull { index ->
                 runCatching {
                     val item = array.getJSONObject(index)
+                    val rawId = item.optString("id")
+                    // 空 / 重复 id:每次加载都换一个新的(否则重复 id 在保存时按 id 配对旧密文会串台)。
+                    val id = rawId.takeIf { it.isNotBlank() && it != "null" && seenIds.add(it) }
+                        ?: UUID.randomUUID().toString()
                     // 三条凭据只解一次:解出来的明文进 Host,顺带记下哪条"有密文却解不开"。
                     val sealed = SecretFields.map { item.optString(it) }
                     // 单条凭据解不开(密钥没就绪、密文坏了)也不许炸整条加载:
@@ -295,7 +307,7 @@ class HostStore(context: Context) {
                     // (2026-10-10 真机:整表兜底 + 一次普通删除,曾把用户全部主机抹成空表。)
                     val plain = sealed.map { runCatching { readSecret(it) }.getOrDefault("") }
                     Host(
-                        id = item.optString("id", UUID.randomUUID().toString()),
+                        id = id,
                         name = item.optString("name"),
                         address = item.optString("address"),
                         port = item.optInt("port", 22),

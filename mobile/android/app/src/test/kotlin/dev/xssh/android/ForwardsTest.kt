@@ -74,12 +74,15 @@ class ForwardsTest {
 
         val junk = JSONArray(
             """[{"mode":"local","localPort":0,"remoteHost":"x","remotePort":1},
-                {"mode":"nope","localPort":22,"remoteHost":"","remotePort":22}]""",
+                {"mode":"nope","localPort":22,"remoteHost":"db","remotePort":22},
+                {"mode":"local","localPort":23,"remoteHost":" ","remotePort":22},
+                {"mode":"local","localPort":24,"remoteHost":" db ","remotePort":2222}]""",
         )
         val parsed = parsePortForwards(junk)
         assertEquals(1, parsed.size)
         assertEquals(ForwardMode.LOCAL, parsed[0].mode)
-        assertEquals(22, parsed[0].localPort)
+        assertEquals(24, parsed[0].localPort)
+        assertEquals("db", parsed[0].remoteHost)
     }
 
     @Test
@@ -88,6 +91,7 @@ class ForwardsTest {
         assertEquals("already", forwardErrorKind("forward: already forwarding: 8080"))
         assertEquals("bad_port", forwardErrorKind("forward: bad port"))
         assertEquals("denied", forwardErrorKind("forward: denied: AllowTcpForwarding no"))
+        assertEquals("timeout", forwardErrorKind("forward: timed out"))
         assertEquals("unknown", forwardErrorKind("something else"))
     }
 }

@@ -117,19 +117,31 @@ internal fun encodeSnapshots(list: List<SessionSnapshot>): String {
 /** 反序列化;坏数据整表丢空,单条缺字段用默认。 */
 internal fun decodeSnapshots(raw: String?): List<SessionSnapshot> {
     if (raw.isNullOrBlank()) return emptyList()
-    return runCatching { parseSnapshots(raw) }.getOrDefault(emptyList())
+    return runCatching { parseSnapshots(raw).first }.getOrDefault(emptyList())
 }
 
-/** 严格版:坏 JSON 直接抛(给 [SnapshotStore] 区分「空表」和「解析不了」)。 */
-private fun parseSnapshots(raw: String): List<SessionSnapshot> {
+/** 严格版:坏 JSON 直接抛(给 [SnapshotStore] 区分「空表」和「解析不了」)。返回 (解析出的, 丢掉的条数)。 */
+private fun parseSnapshots(raw: String): Pair<List<SessionSnapshot>, Int> {
     val array = JSONArray(raw)
-    return (0 until array.length()).mapNotNull { index ->
-        val item = array.optJSONObject(index) ?: return@mapNotNull null
+    var dropped = 0
+    val list = (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index)
+        if (item == null) {
+            dropped++
+            return@mapNotNull null
+        }
         val entryArr = item.optJSONArray("entries") ?: JSONArray()
         val entries = (0 until entryArr.length()).mapNotNull { i ->
-            val e = entryArr.optJSONObject(i) ?: return@mapNotNull null
+            val e = entryArr.optJSONObject(i)
+            if (e == null) {
+                dropped++
+                return@mapNotNull null
+            }
             val hostId = e.optString("hostId")
-            if (hostId.isEmpty()) return@mapNotNull null
+            if (hostId.isEmpty()) {
+                dropped++
+                return@mapNotNull null
+            }
             SnapEntry(hostId = hostId, label = e.optString("label"))
         }
         SessionSnapshot(
@@ -140,6 +152,7 @@ private fun parseSnapshots(raw: String): List<SessionSnapshot> {
             activeHostId = item.optString("activeHostId").ifEmpty { null },
         )
     }
+    return list to dropped
 }
 
 /** 快照存盘:SharedPreferences + JSON(不是秘密)。最多 [MAX] 条,新的在前。 */
@@ -166,11 +179,17 @@ class SnapshotStore(context: Context) {
     fun load(): List<SessionSnapshot> {
         loadFailed = false
         val raw = prefs.getString(KEY_LIST, null) ?: return emptyList()
-        return runCatching { parseSnapshots(raw) }.getOrElse {
+        val (list, dropped) = runCatching { parseSnapshots(raw) }.getOrElse {
             loadFailed = true
             keepCorruptCopy(raw)
-            emptyList()
+            return emptyList()
         }
+        if (dropped > 0) {
+            // 有坏条目被跳过:其余照常可用,但原文留一份 —— 下一次保存不会悄悄把跳过的记录抹掉。
+            loadFailed = true
+            keepCorruptCopy(raw)
+        }
+        return list
     }
 
     /** 存盘。用 commit 而不是 apply:写失败(磁盘满、存储被卸载)要能知道,别让界面和磁盘分家。

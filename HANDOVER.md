@@ -1,3 +1,40 @@
+# 会话记录:M3.274(2026-12-30,全面审查项目:Rust FFI/开发工具 + Android 数据/加密层二轮 + 修复 14 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) Rust `xssh-ffi/src/lib.rs`、`xssh-devssh` / `xssh-devpty`、`xssh-core/src/forward.rs`(二轮);2) Android 数据 / 加密层二轮(`HostStore` / `Secrets` / `Session` / `Sessions` / `RemoteFiles` / `Snapshots` / `Snippets` / `Forwards`)。共确认 16 条(Rust 6 + Android 10;P2 3 / P3 13),修复 14 条,2 条经核实不改 / 记录(见下)。
+
+## 改动
+
+### Rust(`mobile/core`)
+- **`socks5_greeting_len` 违反文档契约**(P3,`forward.rs`):缓冲区不够整个 greeting 也返回 `Some(len)`(调用方按这个长度切片会 panic)。补 `buf.len() < len → None`;加 1 项测试。
+- **开发工具 `--cols/--rows` 无界截断**(P3,`xssh-devssh` / `xssh-devpty`):`usize as u16` 把 70000 截成 4464,0 还能发 0×0 PTY;和 FFI 一样夹到 `2..=1000` / `1..=1000`,PTY 与本地 `Terminal::new` 用同一个值。
+- **远端转发超时被报成「服务器拒绝」**(P3,`ssh.rs` `start_remote_forward` + `forward.rs`):加 `ForwardError::Timeout`(Display `forward: timed out`);Android `forwardErrorKind` 认 `timed out` → 新字符串 `fwd_err_timeout`(三语),iOS `ForwardForm` 加 `.timeout` 分类 + 文案 + 测试。
+- **远端转发的目标登记在 `tcpip_forward` 应答之后**(P3,`ssh.rs` `start_remote_forward`):服务端一应答,backlog 里排着的连接可能立刻打开 `forwarded-tcpip`,处理器查不到目标就把第一条连接拒掉。改为先登记、失败再摘掉。
+- **`start_remote_forward` 的 `pending().await` 后面是死代码**(P3,`ssh.rs`):`abort()` 不会执行 await 之后的代码 —— 删掉误导性的 `cancel_tcpip_forward` / `map.remove`(服务端取消本来就在 `remove_forward` / `close_all_forwards` 里做)。
+- 未改(记录):超时的 `open_direct_tcpip` 等待任务(`tokio::spawn`)不随转发拆除 abort —— 它要等服务器回话后关掉半开通道,russh 的 `Handle` 随会话结束一起释放,每个会话有界;写进 `mobile/HANDOVER.md` 已知问题。
+
+### Android(`mobile/android/app/src/main/kotlin/dev/xssh/android`)
+- **并发 `open()` 参数不同时把活会话挤成孤儿**(P2,`Sessions.kt`):最终登记块只在同 `connectKey` 时复用,否则直接覆盖 map 项 —— 被覆盖的会话(轮询循环、SSH 连接)再也关不掉。现在锁内记下被替换的旧会话,锁外 `shutdown()`。
+- **轮询协程在 `outbox` / `writer` 初始化之前启动**(P2,`Sessions.kt`):`job` 声明在 `outbox` / `writer` 之前,对端秒断时轮询线程可能看到未初始化字段(NPE 逃出 `scope.launch`)。把 `outbox` / `writer` 挪到 `job` 之前。
+- **`_frame` / `_linkState` 非原子读-改-写**(P2,`Sessions.kt`):写协程的 `publishFrame` 与轮询线程 / `shutdown` 并发 `copy` 回写,可能把 `alive = false` 盖回 `true`(界面还显示连着、输入静默丢)。全部改 `MutableStateFlow.update { }`。
+- **`rebind()` 先换连接再摘旧句柄**(P3,`RemoteFiles.kt`):中间进来的 `withSftp` 拿旧连接的句柄用(白等 10 秒)。换连接与摘句柄放进同一把锁,锁外 `releaseWhenIdle`。
+- **`parsePortForwards` 把未知 mode 当 LOCAL、不校验主机**(P3,`Forwards.kt`):未知 / 缺失 mode 的 REMOTE 规则会被静默反转成手机监听;空主机进 FFI。改为未知 mode 丢弃、LOCAL/REMOTE 要求非空且无空白主机(与 `validateForward` 一致),删掉不再用的 `ForwardMode.fromWire`;更新测试。
+- **一条坏片段让整张片段表消失**(P3,`Snippets.kt`):逐条解析,坏的跳过,其余照常可用;有跳过时 `loadFailed` + 留坏数据副本。
+- **快照里被跳过的坏条目再保存就永久丢**(P3,`Snapshots.kt`):`parseSnapshots` 返回 (列表, 丢弃数),有丢弃时 `loadFailed` + `keepCorruptCopy`。
+- **主机空 / 重复 id 被接受,`diskRecords()` 按 id 折叠**(P3,`HostStore.kt`):加载时空白 / 重复 id 换新 UUID;磁盘上有重复 / 空 id 时 `diskRecords()` 整表不按 id 兜底(避免把别台的密文抄过来)。
+- **`close(hostId)` 不取消正在握手的 `open()`**(P3,`Sessions.kt`):加每主机关闭代数,握手前后比对,变了就关掉新连接并抛 `Cancelled`(删除 / 关闭主机不再冒出后台会话)。
+- 未改(记录):`withSftp(batch.prepare)` 把本地错误当通道故障 —— 核对 `prepare` 里只有 SFTP 调用与 `File.listFiles/mkdirs`(不抛),`FileTextException` 都发生在 `Step.run` 里、不在 `withSftp` 内;不改。
+
+## 验证
+
+- Rust:`cargo test --workspace` 78 通过(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- iOS:`swiftc -parse *.swift` 通过。
+- Android:本机无法编译;逐行核对 + 审查代理静态审。
+- 未改桌面;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.273(2026-12-30,全面审查项目:桌面 index.ts 二轮 + Android UI 状态层二轮 + 修复 12 条)
 
 ## 审查方式

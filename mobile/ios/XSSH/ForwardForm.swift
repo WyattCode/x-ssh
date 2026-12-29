@@ -54,6 +54,7 @@ enum ForwardForm {
         case portInUse(UInt16)
         case already(UInt16)
         case denied
+        case timeout
         case notFound
         case unavailable
         case other
@@ -77,6 +78,7 @@ enum ForwardForm {
         if let p = port(after: "port in use: ") { return .portInUse(p) }
         if let p = port(after: "already forwarding: ") { return .already(p) }
         if rest.hasPrefix("denied") { return .denied }
+        if rest.hasPrefix("timed out") { return .timeout }
         if rest.hasPrefix("not found") { return .notFound }
         return .other
     }
@@ -88,6 +90,7 @@ enum ForwardForm {
         case .portInUse(let p): String(localized: "Port \(String(p)) is already in use on this device.")
         case .already(let p): String(localized: "Port \(String(p)) is already being forwarded.")
         case .denied: String(localized: "The server refused this forward.")
+        case .timeout: String(localized: "Timed out. The connection may have dropped.")
         case .notFound: String(localized: "That forward no longer exists.")
         case .unavailable: String(localized: "The session is not connected.")
         case .other: String(localized: "Couldn't set up the forward.")

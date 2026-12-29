@@ -42,12 +42,16 @@ fn main() -> anyhow::Result<()> {
     let mut ssh = Ssh::connect(&target)?;
     eprintln!("[devssh] connected; server key {}", ssh.server_key());
 
+    // Same bounds as the FFI layer: the PTY size and the local grid must agree,
+    // and a bare `usize as u16` wraps (70000 → 4464).
+    let cols = cli.cols.clamp(2, 1000);
+    let rows = cli.rows.clamp(1, 1000);
     let shell = match cli.command {
-        Some(command) => ssh.open_exec(cli.cols as u16, cli.rows as u16, "xterm-256color", &command)?,
-        None => ssh.open_shell(cli.cols as u16, cli.rows as u16, "xterm-256color")?,
+        Some(command) => ssh.open_exec(cols as u16, rows as u16, "xterm-256color", &command)?,
+        None => ssh.open_shell(cols as u16, rows as u16, "xterm-256color")?,
     };
 
-    let mut term = Terminal::new(cli.cols, cli.rows);
+    let mut term = Terminal::new(cols, rows);
     let mut last_draw = Instant::now();
     let mut received: usize = 0;
     let mut exit_status: Option<u32> = None;
