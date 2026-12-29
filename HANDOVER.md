@@ -33,6 +33,7 @@
 
 - 渲染层改动无缺陷;Rust 挑出 1 条并已修:超时取消 `channel_open_direct_tcpip` 后 russh 仍把半开通道留在表里(确认晚到时没人读,通道直到会话结束才释放)—— 改为在后台任务里继续等打开结果,没人等就 `channel.close()` 掉;`pipe_direct` / `pipe_socks` 共用 `open_direct_tcpip` 助手。
 - 复跑:`cargo test --workspace` 78 通过;`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- `main` CI `52609356262`(`0d04a73`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
