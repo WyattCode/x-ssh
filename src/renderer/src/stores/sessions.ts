@@ -225,7 +225,9 @@ function serializeTab(
     tree: plainLayout(t.layout),
     activeIndex: Math.max(0, ordered.findIndex((p) => p.id === t.activePaneId)),
     panes: ordered.map((p) => {
-      const params = { ...toRaw(p.params) }
+      // 深拷贝:浅拷贝后嵌套数组(portForwards 等)里还可能是 Vue 代理,跨 IPC 结构化克隆
+      // 会失败 —— openTabs 就一直存不下去。
+      const params = toPlain(p.params)
       if (stripSecrets) {
         delete params.password
         delete params.passphrase
@@ -1306,7 +1308,8 @@ export const useSessions = defineStore('sessions', {
         const panes = panesList.map((p, i) => ({
           id: paneIds[i],
           status: 'closed' as const,
-          params: p.params,
+          // 克隆一份:直接引用快照里的 params 时,之后对窗格的修改会改到内存里的快照本身。
+          params: toPlain(p.params),
           lastSftpPath: p.cwd
         }))
         this.tabs.push({

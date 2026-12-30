@@ -1,3 +1,32 @@
+# 会话记录:M3.282(2026-12-30,全面审查项目:Android Files.kt + 桌面 sessions store 余下部分审查 + 修复 7 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) Android `Files.kt` 及其与 `RemoteFiles.kt` / `Session.kt` / `Duo.kt` 的契约;2) 桌面 `stores/sessions.ts` 余下部分(标签 / 窗格生命周期、重连、锁、设置加载、快照、广播)。确认 Android 6 条(P2 2 / P3 4)+ 桌面 2 条(P2 1 / P3 1),修复 7 条(Android 改名冲突一条为服务器相关,记入已知问题)。
+
+## 改动
+
+### Android(`Files.kt` / `Duo.kt`)
+- **Duo 文件页永远拿不到键盘焦点**(P2):`Duo.kt` 给 `FilesPane` 传 `focusRequest = 1`(0 是「这一栏正在退场」哨兵,`Files.kt` 的 `LaunchedEffect` 遇到 0 直接返回)。
+- **手机页 / Duo 菜单关闭后焦点不恢复**(P2):`FilesPane` 用 `CompositionLocalProvider(LocalRestoreFocus provides { paneFocus.requestFocus() })` 包住整个页面,`ContextMenu` 关闭时焦点回到列表。
+- **CancellationException 被报成操作失败**(P2):重命名 / 新建文件夹 / 删除 / 文件夹遍历 / 重试五处 `onFailure` 判断取消后不再发假报错(删除也不在已取消的 scope 里 `refresh`)。
+- **手机单栏键盘光标不可见**(P3):行高亮条件加上 `entry.path == cursor`(否则方向键 / 首字母跳转选中了看不见的一行)。
+- **Escape 退多选 / `clearSelection` 后 `anchor` 过期**(P3):Escape 收起时 `anchor = cursor`,清空选区时 `anchor = null`。
+- **菜单「打开」后仍停在勾选模式**(P3):`open()` 清 `selectMode`。
+- 已知问题(记录,未改):重命名到已存在名字没有冲突确认(依赖服务器行为,SFTP v3 下会直接失败并显示原始报错)。
+
+### 桌面(`stores/sessions.ts`)
+- **`persistTabs` 可能因嵌套代理结构化克隆失败导致 openTabs 一直存不下去**(P2):`serializeTab` 的 `params` 改为 `toPlain(p.params)` 深拷贝(浅拷贝后 `portForwards` 等嵌套数组仍是 Vue 代理)。
+- **`restoreTabsFrom` 直接引用快照的 params**(P3):改为 `toPlain(p.params)` 克隆,之后对窗格的修改不再改到内存里的快照。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` / `lint-i18n-mobile`、`check-esm-imports`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对;`LocalRestoreFocus` 同包可见、`CancellationException` 已导入)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.281(2026-12-30,全面审查项目:iOS 小组件 + Rust FFI 契约审查 + 修复 9 条)
 
 ## 审查方式

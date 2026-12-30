@@ -450,6 +450,8 @@ fun FilesPane(
         scope.launch {
             val (dirs, items) = runCatching { withContext(Dispatchers.IO) { walkLocalTree(resolver, tree) } }
                 .getOrElse { e ->
+                    // 离开页面时协程被取消:不是读不了文件夹,别发一条假报错。
+                    if (e is CancellationException) return@launch
                     files.notify(FileText.of(R.string.files_cannot_read_folder, e.reason()), error = true)
                     return@launch
                 }
@@ -476,6 +478,8 @@ fun FilesPane(
     }
 
     fun open(entry: RemoteEntry) {
+        // 从多选里长按「打开」:打开文件后回列表不该还停在勾选模式。
+        selectMode = false
         only(entry.path)
         when {
             entry.isDir -> load(entry.path)
@@ -607,6 +611,7 @@ fun FilesPane(
     fun clearSelection() {
         selectMode = false
         marked = emptySet()
+        anchor = null
     }
 
     val onKey: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = handler@{ event ->
@@ -668,9 +673,12 @@ fun FilesPane(
                 if (selectMode || marked.size > 1) {
                     selectMode = false
                     marked = setOfNotNull(cursor)
+                    // 连选起点跟着收回到光标:否则之后 Shift+方向键会从旧起点拉出一大段。
+                    anchor = cursor
                 } else {
                     marked = emptySet()
                     cursor = null
+                    anchor = null
                 }
             }
             else -> {
@@ -722,7 +730,7 @@ fun FilesPane(
         if (start != null) load(start) else scope.launch {
             runCatching { files.home() }
                 .onSuccess { load(it) }
-                .onFailure { e -> failure = e.reason() }
+                .onFailure { e -> if (e !is CancellationException) failure = e.reason() }
         }
     }
     // 底部的条和列表的文字对齐:手机页的文字从 32dp 起,平板表格约 20dp 起。
@@ -759,6 +767,9 @@ fun FilesPane(
             target = dropTarget,
         )
 
+    // 菜单关掉后把焦点还给文件列表:手机页 / Duo 没有外层提供 LocalRestoreFocus,菜单卸载后
+    // 焦点落到 body,键盘快捷键就全断了。
+    CompositionLocalProvider(LocalRestoreFocus provides { runCatching { paneFocus.requestFocus() } }) {
     if (chrome is FilesChrome.Phone) {
         // 手机:返回键先一级一级退回走过的目录,退完了才回终端(由外层的页面流接管)。
         BackHandler(enabled = history.isNotEmpty() && dialog == null) { back() }
@@ -952,7 +963,10 @@ fun FilesPane(
                         .onSuccess {
                             if (path?.trimEnd('/')?.ifEmpty { "/" } == dir.trimEnd('/').ifEmpty { "/" }) load(dir, select = to)
                         }
-                        .onFailure { e -> files.notify(FileText.of(R.string.files_rename_failed, e.reason()), error = true) }
+                        .onFailure { e ->
+                            if (e is CancellationException) return@onFailure
+                            files.notify(FileText.of(R.string.files_rename_failed, e.reason()), error = true)
+                        }
                 }
             },
             onDismiss = { dialog = null },
@@ -971,7 +985,10 @@ fun FilesPane(
                         .onSuccess {
                             if (path?.trimEnd('/')?.ifEmpty { "/" } == dir.trimEnd('/').ifEmpty { "/" }) load(dir, select = at)
                         }
-                        .onFailure { e -> files.notify(FileText.of(R.string.files_create_failed, e.reason()), error = true) }
+                        .onFailure { e ->
+                            if (e is CancellationException) return@onFailure
+                            files.notify(FileText.of(R.string.files_create_failed, e.reason()), error = true)
+                        }
                 }
             },
             onDismiss = { dialog = null },
@@ -996,6 +1013,9 @@ fun FilesPane(
                     runCatching { files.remove(d.entries) }
                         .onSuccess { path?.let { load(it, select = next) } }
                         .onFailure { e ->
+                            // 离开页面时协程被取消:操作可能已经在服务器上完成,别报失败,也别在
+                            // 已取消的 scope 里 refresh(会把 loading 置 true 再也没人复位)。
+                            if (e is CancellationException) return@onFailure
                             files.notify(FileText.of(R.string.files_delete_failed, e.reason()), error = true)
                             refresh()
                         }
@@ -1014,6 +1034,7 @@ fun FilesPane(
             },
             onDismiss = { dialog = null },
         )
+    }
     }
 }
 
@@ -1200,7 +1221,8 @@ private fun PhoneFiles(
                                 end = endPad,
                                 checkMode = selectMode,
                                 // 双栏:右栏正在显示的那一项要看得出来(和主机页一样)。
-                                selected = entry.path in marked && (selectMode || twoPane),
+                                // 单栏键盘移动光标时也要看得见选中项(否则回车 / Delete 作用在看不见的一行上)。
+                                selected = (entry.path in marked && (selectMode || twoPane)) || entry.path == cursor,
                                 link = entry.isLink,
                                 accentIcon = entry.isDir,
                                 onClick = {

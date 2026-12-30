@@ -406,7 +406,9 @@ fun DuoApp(
                                             onToggleSidebar = { drawerOpen = !drawerOpen },
                                             onShowTerminal = { filesOpen = false },
                                         ),
-                                        focusRequest = 0,
+                                        // 非 0:文件页一进来就请求焦点(0 是「这一栏正在退场」的哨兵,
+                                        // 原来传 0 导致 Duo 里文件页永远拿不到键盘焦点)。
+                                        focusRequest = 1,
                                     )
                                 }
                             }
