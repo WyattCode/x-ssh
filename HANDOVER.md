@@ -1,4 +1,4 @@
-# 会话记录:M3.285(2026-12-30,全面审查项目:iOS HostsView + 桌面 ssh.ts 持续同步 / 传输 / 暂存上传审查 + 修复 10 条)
+# 会话记录:M3.285(2026-12-30,全面审查项目:iOS HostsView + 桌面 ssh.ts 持续同步 / 传输 / 暂存上传审查 + 修复 15 条)
 
 ## 审查方式
 
@@ -25,6 +25,18 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - iOS:`swiftc -parse HostsView.swift XSSHApp.swift` 通过;`Localizable.xcstrings` JSON 合法(119 条)。
 - 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52784470539`(`4169a8f`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`e27962d..4169a8f`):确认 5 条并全部修复 ——
+  - `walkLocalTree` 符号链接分支调了 `assertLocal`(经 `realpath` 跟随链接),指向授权目录外的符号链接会让整棵树遍历失败、同步停摆;去掉该调用(父目录已断言、`lstat` 不跟随链接)。
+  - 把 `editing` 提升到 `RootView` 仍不够:`.sheet` 修饰符还在被 `.id(sizeClass == .compact)` 重建的子树里,折叠时 `HostEditor` 连同 `@State` 草稿一起重建;`.sheet` 移到 `RootView.body`(`content` 之外)。
+  - 解析进行中设置的动作错误(空剪贴板 / 导入失败 / 生成失败)会被晚到的解析成功 `keyProblem = nil` 吞掉;新增 `keyProblemFromParse`,解析成功只清自己报的错。
+  - `both` 模式同步期间的删除在 `keepChanged` 的 `allow` 回调里因 post 快照缺条目返回 false,不会被重新检出;改为 `!l || !r || l.mtimeMs > r.mtimeMs`(远端对称)。
+  - 读屏自定义操作挂在了所有行上;改为 `ClockToggleAction` 只在连着的行上暴露。
+- 其余复核点(iOS 成员初始化顺序、`applyTarget` 调用点、xcstrings、`TreeEntry` 迁移、`replaceRemote` 类型、共享限速桶数学 / 清理、`both` 模式快照先取快照再比较)无缺陷。
+- 复核后验证:桌面 `tsc`(node)/ `vue-tsc` 通过 + vitest **129 文件 1175 通过 | 2 skip**;iOS `swiftc -parse HostsView.swift XSSHApp.swift` 通过;`git diff --check` 干净。
 
 ---
 

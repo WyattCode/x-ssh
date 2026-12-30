@@ -64,6 +64,9 @@ struct HostsView: View {
     @State private var pendingDelete: Host?
     /// 删除写盘失败(磁盘满 / 空表护栏):弹一句,别让弹窗关了之后什么都没发生。
     @State private var deleteFailed = false
+    /// keyProblem 是私钥解析本身报的(true)还是别的动作(导入 / 粘贴 / 生成)报的(false):
+    /// 解析晚到的成功只清自己报的错,不吞掉动作的错误提示。
+    @State private var keyProblemFromParse = false
     @FocusState private var searchFocused: Bool
     /// 列表卡片的实际左边缘和宽度(量出来的,不是估的):搜索框按它对齐。
     @State private var cardX: CGFloat?
@@ -272,13 +275,6 @@ struct HostsView: View {
         .onChange(of: addRequested) { _, requested in
             if requested { addRequested = false; startAdding() }
         }
-        .sheet(item: $editing) { host in
-            HostEditor(host: host, credentials: editingIsNew ? Credentials() : store.credentials(for: host), elevated: splitLayout) { saved, credentials in
-                store.save(saved, credentials: credentials)
-            }
-            // 内屏:弹层是浮在黑色终端上的一张面,要比黑色亮一档、里面的卡片再亮一档,层次才出得来;窄屏沿用纯黑。
-            .presentationBackground(splitLayout ? Color.appSheet : Color.appBackground)
-        }
         .alert("Delete Host?", isPresented: Binding(get: { pendingDelete != nil },
                                                      set: { if !$0 { pendingDelete = nil } }),
                presenting: pendingDelete) { host in
@@ -410,10 +406,8 @@ struct HostsView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: host.displayName))
         .accessibilityValue(featured ? (activeClosing ? (connectedSince == nil ? Text("Cancelled") : Text("Disconnected")) : (activeConnecting ? (activeNeedsConfirm ? Text("Waiting for confirmation") : Text("Connecting…")) : Text("Connected"))) : Text(verbatim: ""))
-        // 状态行里的「点一下切换时刻 / 时长」是手势,读屏读不到;补一个自定义操作。
-        .accessibilityAction(named: Text("Toggle connected time")) {
-            if featured, !activeConnecting, !activeClosing { onToggleClock?() }
-        }
+        // 状态行里的「点一下切换时刻 / 时长」是手势,读屏读不到;只在连着的行上补一个自定义操作。
+        .modifier(ClockToggleAction(enabled: featured && !activeConnecting && !activeClosing, action: onToggleClock))
         .padding(.horizontal, 0).padding(.vertical, rowPad)   // 每行的 `❯` 和标题的 `$`、logo、虚线起点同一条竖线
         // 内容贴着单元格顶边(不居中):状态行收起时单元格高度是一下子变的、内容是慢慢缩的,居中的话名字会先被顶上去再落回来。
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -860,8 +854,8 @@ struct HostEditor: View {
 
     private func refreshKeyInfo(debounce: Bool = true, clear: Bool = false) {
         keyInspect?.cancel()
-        if clear { keyInfo = nil; keyProblem = nil }
-        guard !credentials.privateKey.isEmpty else { keyInfo = nil; keyProblem = nil; return }
+        if clear { keyInfo = nil; keyProblem = nil; keyProblemFromParse = false }
+        guard !credentials.privateKey.isEmpty else { keyInfo = nil; keyProblem = nil; keyProblemFromParse = false; return }
         let pem = credentials.privateKey
         let pass = credentials.passphrase.isEmpty ? nil : credentials.passphrase
         // Debounce and move the key parse + passphrase derivation off the main
@@ -879,13 +873,15 @@ struct HostEditor: View {
             switch outcome {
             case .ok(let info):
                 keyInfo = info
-                keyProblem = nil
+                if keyProblemFromParse { keyProblem = nil; keyProblemFromParse = false }
             case .ffi(let e):
                 keyInfo = nil
+                keyProblemFromParse = true
                 if case .KeyEncrypted = e { keyProblem = String(localized: "This key is protected. Enter its passphrase below.") }
                 else { keyProblem = String(localized: "Couldn't read this key: \(e.userMessage)") }
             case .other(let message):
                 keyInfo = nil
+                keyProblemFromParse = true
                 keyProblem = String(localized: "Couldn't read this key: \(message)")
             }
         }
@@ -907,6 +903,7 @@ struct HostEditor: View {
             // 旧私钥还在 credentials 里:别把它的 keyInfo 清掉(Save 会一直灰着),只报生成失败;
             // 若旧密钥的解析结果还没回来(刚被取消)就重新解析一次。
             keyProblem = String(localized: "Couldn't generate a key: \(error.localizedDescription)")
+            keyProblemFromParse = false
             if keyInfo == nil, !credentials.privateKey.isEmpty { refreshKeyInfo(debounce: false) }
         }
     }
@@ -915,6 +912,7 @@ struct HostEditor: View {
         guard let text = UIPasteboard.general.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             // 空剪贴板不该打断对「没变的旧私钥」还在跑的解析(取消了 keyInfo 会一直是 nil,Save 一直灰着)。
             keyProblem = String(localized: "The clipboard is empty.")
+            keyProblemFromParse = false
             return
         }
         if credentials.privateKey != text {
@@ -932,12 +930,14 @@ struct HostEditor: View {
             // 取消选择文件不是错误;也不能因此取消对没变的旧私钥还在跑的解析。
             if (e as NSError).code == NSUserCancelledError { return }
             keyProblem = String(localized: "Couldn't read this key: \(e.localizedDescription)")
+            keyProblemFromParse = false
         case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), data.count < 64 * 1024,
                   let text = String(data: data, encoding: .utf8) else {
                 keyProblem = String(localized: "That file doesn't look like a private key.")
+                keyProblemFromParse = false
                 return
             }
             if credentials.privateKey != text {
@@ -975,6 +975,19 @@ struct HostEditor: View {
         var h = host
         h.port = port ?? 0
         if onSave(h, credentials) { dismiss() } else { saveFailed = true }
+    }
+}
+
+/// 只在连着的行上暴露「切换连接时间」读屏操作(别的行没有这个操作)。
+private struct ClockToggleAction: ViewModifier {
+    let enabled: Bool
+    let action: (() -> Void)?
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.accessibilityAction(named: Text("Toggle connected time")) { action?() }
+        } else {
+            content
+        }
     }
 }
 

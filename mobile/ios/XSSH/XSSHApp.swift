@@ -237,6 +237,15 @@ struct RootView: View {
         content
             .opacity(dip ? 0 : 1)
             .allowsHitTesting(!dip)   // 过渡里内容是看不见的,别让手指点到看不见的东西
+            // 编辑页挂在 `.id(sizeClass == .compact)` 外面:折叠 / 展开会重建 content 子树,
+            // 挂在里面会让 HostEditor 连同没保存的草稿一起被拆掉重来。
+            .sheet(item: $editingHost) { host in
+                HostEditor(host: host, credentials: editingIsNew ? Credentials() : hosts.credentials(for: host), elevated: sizeClass == .regular) { saved, credentials in
+                    hosts.save(saved, credentials: credentials)
+                }
+                // 内屏:弹层是浮在黑色终端上的一张面,要比黑色亮一档、里面的卡片再亮一档,层次才出得来;窄屏沿用纯黑。
+                .presentationBackground(sizeClass == .regular ? Color.appSheet : Color.appBackground)
+            }
             // 容器尺寸只用来判断横 / 竖,必须不受软键盘影响:搜索 / 输入时键盘把可用高度压矮,
             // 竖屏会被误判成横屏,侧栏跟着来回跳。所以量一块忽略键盘的背景。
             .background {

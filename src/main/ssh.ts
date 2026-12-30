@@ -2590,9 +2590,11 @@ export class SshManager {
         // A local symlink is recorded as "present" (link: true) without being
         // followed: leaving it out of the map made deleteExtras treat a remote
         // file with the same name as an extra and delete it. syncJob never
-        // uploads a link entry.
+        // uploads a link entry. No assertLocal here: it resolves the link
+        // (realpath) and would refuse a link pointing outside the granted dir,
+        // failing the whole walk; the parent dir was already asserted and lstat
+        // does not follow the link.
         try {
-          await this.assertLocal?.(abs)
           const st = await lstat(this.longPath(abs))
           map.set(rel, { size: st.size, mtimeMs: st.mtimeMs, link: true })
         } catch {
@@ -2968,16 +2970,23 @@ export class SshManager {
           // both: re-sync an edit made during the sync only when it is
           // unambiguously newer than the other side — remote mtimes are stamped
           // with the transfer time, so an in-flight edit can look older and a
-          // re-sync would overwrite it with the old content.
+          // re-sync would overwrite it with the old content. Compare against
+          // the untouched post-sync snapshots (the first keepChanged mutates
+          // postLocal).
+          const postLocalSnap = new Map(postLocal)
+          const postRemoteSnap = new Map(postRemote)
+          // A deletion during the sync (missing from the post-sync snapshot) is
+          // eligible too: the other side still has the file, so the next pass
+          // must see the difference instead of leaving the sides divergent.
           SshManager.keepChanged(local, postLocal, (rel) => {
-            const l = postLocal.get(rel)
-            const r = postRemote.get(rel)
-            return !!l && (!r || l.mtimeMs > r.mtimeMs)
+            const l = postLocalSnap.get(rel)
+            const r = postRemoteSnap.get(rel)
+            return !l || !r || l.mtimeMs > r.mtimeMs
           })
           SshManager.keepChanged(remote, postRemote, (rel) => {
-            const r = postRemote.get(rel)
-            const l = postLocal.get(rel)
-            return !!r && (!l || r.mtimeMs > l.mtimeMs)
+            const r = postRemoteSnap.get(rel)
+            const l = postLocalSnap.get(rel)
+            return !r || !l || r.mtimeMs > l.mtimeMs
           })
         }
         state.baselineLocal = postLocal
