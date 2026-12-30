@@ -202,13 +202,16 @@ export function parseSshConfig(raw: string, home = ''): SshConfigHost[] {
         break
       case 'serveraliveinterval': {
         const v = unquoteConfigValue(rest)
-        const n = v ? Number(v.split(/\s+/)[0]) : Number.NaN
+        // OpenSSH 只认十进制整数(1e1 / 0x1e / +30 都会被 ssh 拒绝并按默认处理)。
+        const tok = v ? v.split(/\s+/)[0] : ''
+        const n = /^\d+$/.test(tok) ? Number(tok) : Number.NaN
         if (Number.isInteger(n) && n >= 0 && n <= 600) setOnce(target, 'keepaliveSec', n)
         break
       }
       case 'connecttimeout': {
         const v = unquoteConfigValue(rest)
-        const n = v ? Number(v.split(/\s+/)[0]) : Number.NaN
+        const tok = v ? v.split(/\s+/)[0] : ''
+        const n = /^\d+$/.test(tok) ? Number(tok) : Number.NaN
         if (Number.isInteger(n) && n >= 1 && n <= 300) setOnce(target, 'connectTimeoutSec', n)
         break
       }

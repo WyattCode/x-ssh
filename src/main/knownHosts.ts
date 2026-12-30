@@ -66,7 +66,11 @@ export class KnownHosts {
   }
 
   static key(host: string, port: number): string {
-    return `${host}:${port || 22}`
+    // 主机名大小写不敏感、IPv6 的方括号不属于主机名:不归一化时 `Example.COM` 与
+    // `example.com`(或 `[::1]` 与 `::1`)各存一条,信任了也认不出来。
+    let h = host.trim().toLowerCase()
+    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1)
+    return `${h}:${port || 22}`
   }
 
   /** Primary (oldest-listed) fingerprint, if any — used as "is anything recorded?". */
@@ -95,7 +99,8 @@ export class KnownHosts {
     const k = KnownHosts.key(host, port)
     const fp = fingerprint.trim().toLowerCase()
     if (!fp) return
-    const existing = this.map[k]
+    const before = this.map[k]
+    const existing = before
     if (existing) {
       if (existing.fps.includes(fp)) {
         // already trusted — keep ages
@@ -106,13 +111,28 @@ export class KnownHosts {
     } else {
       this.map[k] = { fps: [fp], firstSeen: Date.now() }
     }
-    await this.persist()
+    try {
+      await this.persist()
+    } catch (e) {
+      // 写盘失败:内存里也不能留下这条信任(否则这次会话里 accepts() 放行,
+      // 重启后又没了 —— 报告失败却生效了)。
+      if (before === undefined) delete this.map[k]
+      else this.map[k] = before
+      throw e
+    }
   }
 
   async forget(host: string, port: number): Promise<void> {
     if (this.loadFailed) throw new KnownHostsCorruptError()
-    delete this.map[KnownHosts.key(host, port)]
-    await this.persist()
+    const k = KnownHosts.key(host, port)
+    const before = this.map[k]
+    delete this.map[k]
+    try {
+      await this.persist()
+    } catch (e) {
+      if (before !== undefined) this.map[k] = before
+      throw e
+    }
   }
 
   /** Merges imported entries without dropping any existing trust (rotation-safe).
@@ -128,6 +148,10 @@ export class KnownHosts {
   ): Promise<{ addedHosts: number; addedKeys: number }> {
     await this.load()
     if (this.loadFailed) throw new KnownHostsCorruptError()
+    // 写盘失败要把内存整个还原(包括已存在记录里 push 进去的指纹)。
+    const before = Object.fromEntries(
+      Object.entries(this.map).map(([k, v]) => [k, { fps: [...v.fps], firstSeen: v.firstSeen }])
+    )
     let addedHosts = 0
     let addedKeys = 0
     for (const e of entries) {
@@ -154,7 +178,14 @@ export class KnownHosts {
       }
       if (added && existing.firstSeen === undefined) existing.firstSeen = Date.now()
     }
-    if (addedKeys > 0) await this.persist()
+    if (addedKeys > 0) {
+      try {
+        await this.persist()
+      } catch (e) {
+        this.map = before
+        throw e
+      }
+    }
     return { addedHosts, addedKeys }
   }
 
@@ -177,8 +208,16 @@ export class KnownHosts {
         firstSeen: typeof e.firstSeen === 'number' && Number.isFinite(e.firstSeen) ? e.firstSeen : undefined
       }
     }
+    const before = this.map
+    const failedBefore = this.loadFailed
     this.map = map
-    await this.persist(true)
+    try {
+      await this.persist(true)
+    } catch (e) {
+      this.map = before
+      this.loadFailed = failedBefore
+      throw e
+    }
   }
 
   /** All known hosts, sorted by host for the settings page. */
@@ -243,6 +282,9 @@ function collectEntryFps(e: { fingerprint?: string; fingerprints?: string[] }): 
   const seen = new Set<string>()
   const out: string[] = []
   for (const x of raw) {
+    // 备份文件里可能混着非字符串(数字 / null):原来直接 x.trim() 会在恢复中途抛出,
+    // 主机和设置已经换掉一半。
+    if (typeof x !== 'string') continue
     const fp = x.trim().toLowerCase()
     if (!fp || seen.has(fp)) continue
     seen.add(fp)

@@ -541,6 +541,7 @@ const zh: Dict = {
   'hello.testFail': '验证失败或已取消',
   'hello.canceled': '系统验证已取消',
   'hello.failed': '系统验证失败',
+  'hello.saveFail': '设置保存失败',
 
   // shortcut groups
   'group.connect': '连接与标签',
@@ -1692,6 +1693,7 @@ const en: Dict = {
   'hello.testFail': 'Verification failed or was canceled',
   'hello.canceled': 'System verification canceled',
   'hello.failed': 'System verification failed',
+  'hello.saveFail': "Couldn't save the setting",
 
   'group.connect': 'Connect & Tabs',
   'group.split': 'Split',
@@ -2848,6 +2850,7 @@ const zhTW: Dict = {
   'hello.testFail': '驗證失敗或已取消',
   'hello.canceled': '系統驗證已取消',
   'hello.failed': '系統驗證失敗',
+  'hello.saveFail': '設定儲存失敗',
 
   // shortcut groups
   'group.connect': '連線與分頁',

@@ -143,8 +143,14 @@ export function registerUserVerifyIpc(opts: {
     // Same sanitized answer as userVerifyStatus for an untrusted frame: no real
     // status leak, and no PowerShell probe spawned on its behalf.
     if (!guard(e)) return { supported: false, enabled: false, available: 'unsupported' as const, sessionUnlocked: false }
-    await uv.setEnabled(on === true)
-    return status()
+    try {
+      await uv.setEnabled(on === true)
+      return await status()
+    } catch {
+      // settings.set 写盘失败:别让 invoke 直接 reject(渲染层没有 catch,开关静默不动),
+      // 回带错误码 + 当前真实状态。
+      return { ...(await status()), ok: false as const, error: 'settings-write-failed' }
+    }
   })
   ipcMain.handle(IPC.userVerifyTest, async (e) => {
     if (!guard(e)) return { outcome: 'unsupported' as const }

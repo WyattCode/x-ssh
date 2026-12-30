@@ -116,6 +116,19 @@ export async function writeFileAtomic(path: string, data: string | Buffer, mode?
   }
   try {
     await writeFile(tmp, data, fileMode === undefined ? undefined : { mode: fileMode })
+    // Same retry as writeNow(): AV / indexer / OneDrive briefly hold the target
+    // on Windows and rename fails with EPERM / EBUSY / EACCES.
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        await rename(tmp, path)
+        return
+      } catch (e) {
+        if (!RETRYABLE.has((e as NodeJS.ErrnoException).code ?? '')) break
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)))
+      }
+    }
+    // Retryable errors exhausted (or a non-retryable failure): report the last
+    // rename error instead of silently falling through.
     await rename(tmp, path)
   } catch (e) {
     await unlink(tmp).catch(() => undefined)

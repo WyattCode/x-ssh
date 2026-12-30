@@ -1,3 +1,48 @@
+# 会话记录:M3.278(2026-12-30,全面审查项目:桌面主进程核心(store/keyManager/lock/knownHosts/sshConfigParse) + Android Tablet/HomeScreen 审查 + 修复 25 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面主进程核心 `store.ts` / `keyManager.ts` / `lock.ts` / `settings.ts` / `knownHosts.ts` / `knownHostsImport.ts` / `userVerify.ts` / `sshConfigParse.ts`;2) Android `Tablet.kt` / `HomeScreen.kt`。确认桌面 14 条(P2 3 / P3 11)+ Android 11 条(P2 7 / P3 4),全部修复。
+
+## 改动
+
+### 桌面主进程(`src/main`)
+- **hosts.json 与钥匙库同时损坏时恢复按钮死锁**(P2,`store.ts`):`resetSecrets()` 改走只写钥匙库(不经 `persist()` 的主机列表守卫);`resetHosts()` 只在 `hostsUnwritten` 时回滚并恢复守卫(钥匙库写失败不再把刚修好的 hosts.json 又标回损坏)。
+- **导出 / 自动备份把读不出来的数据当空的写出去**(P2):`exportJson()` 在 `hostsLoadFailed` 抛 `hosts-load-failed`、`secretsLoadFailed` 抛 `secrets-unreadable`;`exportSshConfig()` 在 `hostsLoadFailed` 抛 `hosts-load-failed`(不再用空配置覆盖 `~/.ssh/config`)。
+- **无 OS 加密时导入带密码的备份假成功**(P2):`importJson()` 在 `newSecrets` 非空且 `!safeStorage.isEncryptionAvailable()` 时抛 `secrets-unavailable`,不动现有数据。
+- **非空但全部无效的备份被当成空列表恢复**(P3):`data.hosts.length > 0 && imported.length === 0` 抛 `invalid-backup`。
+- **解密后的钥匙库 JSON 不做形状校验**(P3):`null` / 数组 / 非字符串值按读不出来处理(走 `.bak` 或 `secretsLoadFailed`),不再让后续保存把密码写成 `[]`。
+- **`KnownHosts` 写盘失败内存不回滚**(P3,`knownHosts.ts`):`set` / `forget` / `merge` / `importAll` 失败时还原 `map`(及 `importAll` 的 `loadFailed`)。
+- **备份里非字符串指纹让恢复中途抛错**(P3):`collectEntryFps` 跳过非字符串。
+- **主机键大小写 / IPv6 方括号不归一**(P3):`KnownHosts.key` trim + 小写 + 去方括号;渲染层 `hostKeyKnown` 同一套归一化。
+- **锁屏下 `disable` / `reset` 写盘失败后半解锁**(P3,`lock.ts`):`unlockedBefore` 在 `verify()` 之前取。
+- **生成 / 导入私钥非原子写**(P3,`keyManager.ts`):`writePrivateKey` 临时文件 + rename,失败不留半截私钥。
+- **带口令私钥没有 `.pub` 导入后公钥永远不可用**(P3):缺 `.pub` 时先 `ssh-keygen -y -P ''` 探测,带口令的拒为 `invalid-key`(和 `.pub` 格式不对的分支一致)。
+- **`ServerAliveInterval` / `ConnectTimeout` 接受 `1e1` / `0x1e` / `+30`**(P3,`sshConfigParse.ts`):只认 `/^\d+$/`(和 `Port` 一致)。
+- **`userVerify:setEnabled` 写设置失败直接 reject**(P3,`userVerifyIpc.ts`):改为返回 `{ ...status, ok:false, error:'settings-write-failed' }`;preload 类型补 `ok?` / `error?`;SettingsDialog 弹 `hello.saveFail` 提示(三语新增 key)。
+- **`writeFileAtomic` 不重试 Windows 瞬态 rename 锁**(P3,`durableFile.ts`):和 `writeNow` 同一套 8 次重试。
+
+### Android(`Tablet.kt` / `HomeScreen.kt` / `MainActivity.kt`)
+- **返回键先关终端而不是清搜索**(P2,`Tablet.kt`):两个 `BackHandler` 合成一个(先清搜索并还焦点,再关终端)。
+- **终端开着时搜索 / 键盘选中不可见且不滚动**(P2):`detailId` 在搜索中 / 搜索框聚焦时跟 `shown`;列表滚动效果同时看 `detailId` 与 `terminalId`(会话行也滚进视野)。
+- **右栏 / 回车 / 编辑 / 删除指向被筛掉的主机**(P2):`shown` 改为从 `filtered` 取。
+- **删除主机先断活会话再写盘**(P2):`TabletApp.onDelete` 改返回 `Boolean`,写盘成功才 `disconnect`。
+- **设置浮层关闭后不还焦点**(P2):焦点效果 keys 加 `fontSheet` 并加守卫。
+- **HomeScreen 搜索框不赶在输入法前拦导航键 / 不跟踪组词**(P2):`ImeBuffer` + `TextFieldValue` composition 跟踪,`SearchNavKeys` 在没组词时拦截;`SearchNavKeys` 改为包内可见复用。
+- **HomeScreen 鼠标点击后根焦点丢失**(P2):加 `onFocusChanged` 兜底(同平板)。
+- **没有主机时进不了设置**(P3):`FirstRun` 字标可点进设置(同列表页)。
+- **平板搜索清空按钮抢焦点**(P3):`focusProperties { canFocus = false }`。
+- **终端占键盘时右键菜单提示错误**(P3):`inTerminal` 时不写 Enter / Delete,编辑写 `Ctrl+Shift+E`。
+- **`lastSessions` / `deadFor` 留着已删主机的会话**(P3):按 `hosts` 清理。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.277(2026-12-30,全面审查项目:iOS HostsView/KeyCapture 审查 + 修复 5 条)
 
 ## 审查方式

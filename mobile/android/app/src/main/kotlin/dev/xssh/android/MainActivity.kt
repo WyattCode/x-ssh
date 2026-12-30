@@ -325,7 +325,8 @@ fun App(devTarget: DevTarget? = null) {
                     if (persist(hosts.filterNot { it.id == host.id })) {
                         if (selectedId == host.id) selectedId = null
                         if (termHostId == host.id) termHostId = null
-                    }
+                        true
+                    } else false
                 },
                 onTrustKey = { host, fingerprint ->
                     // 换一个 Host 实例 → 终端的 remember(host) 失效 → 带着新指纹重连。

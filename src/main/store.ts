@@ -90,9 +90,17 @@ export class HostStore {
     this.hosts = hosts.status === 'ok' ? hosts.value : []
     this.hostsLoadFailed = hosts.status === 'bad'
     if (safeStorage.isEncryptionAvailable()) {
-      const secrets = await readDurable(this.secretsFile, (buf) =>
-        JSON.parse(safeStorage.decryptString(buf)) as Record<string, string>
-      )
+      const secrets = await readDurable(this.secretsFile, (buf) => {
+        const v = JSON.parse(safeStorage.decryptString(buf)) as unknown
+        // 形状校验:null / 数组 / 非字符串值都不算有效钥匙库(数组被 JSON.stringify
+        // 写回成 [] 会丢掉全部密码,读取端也会抛 TypeError)。坏形状按「读不出来」处理,
+        // 走 .bak 或标 secretsLoadFailed,绝不让后续保存把它覆盖掉。
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not a secrets map')
+        for (const val of Object.values(v as Record<string, unknown>)) {
+          if (typeof val !== 'string') throw new Error('not a secrets map')
+        }
+        return v as Record<string, string>
+      })
       this.secrets = secrets.status === 'ok' ? secrets.value : {}
       // The file exists but could not be decrypted — do NOT let a later
       // persist() overwrite it with an empty object and lose the passwords.
@@ -374,7 +382,13 @@ export class HostStore {
     this.secrets = {}
     this.secretsLoadFailed = false
     try {
-      await this.persist()
+      // 只写钥匙库,不走 persist():persist() 在 hosts.json 读不出来时会拒绝,
+      // 但清空钥匙库跟主机列表没关系 —— 两个文件同时坏掉时原来这个按钮永远点不动。
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error('secrets-unavailable: no OS encryption, vault not reset')
+      }
+      const enc = safeStorage.encryptString(JSON.stringify(this.secrets))
+      await writeDurable(this.secretsFile, enc)
     } catch (e) {
       this.secrets = secretsBefore
       this.secretsLoadFailed = true
@@ -401,11 +415,13 @@ export class HostStore {
     try {
       await this.persist()
     } catch (e) {
-      // Same reasoning as resetSecrets(): an in-memory empty list plus a
-      // cleared guard would let the next save overwrite the unreadable file —
-      // and every host in it — with `[]`.
-      this.hosts = hostsBefore
-      this.hostsLoadFailed = true
+      // persist() 先写 hosts.json 再写钥匙库:只有 hosts.json 没写成才回滚并恢复
+      // 「读不出来」的守卫;钥匙库写失败时 hosts.json 已经修好了,守卫不能恢复
+      // (否则界面还报主机列表损坏,每次重试都把刚修好的文件再复制一份)。
+      if ((e as DiskError).hostsUnwritten) {
+        this.hosts = hostsBefore
+        this.hostsLoadFailed = true
+      }
       throw e
     }
   }
@@ -512,6 +528,10 @@ export class HostStore {
   async exportJson(): Promise<string> {
     await this.ensureLoaded()
     if (this.locked) throw new Error('app-locked')
+    // 读不出来的主机列表 / 钥匙库不能当成空的导出去:自动备份和手动导出都会
+    // 用一份空备份覆盖掉原本好好的文件(恢复后主机全没了)。
+    if (this.hostsLoadFailed) throw new Error('hosts-load-failed: hosts.json could not be read')
+    if (this.secretsLoadFailed) throw new Error('secrets-unreadable: vault could not be read')
     const hosts = this.hosts.map((h) => ({
       ...h,
       password: this.secrets[h.id] ?? '',
@@ -541,6 +561,14 @@ export class HostStore {
       if (password) newSecrets[h.id as string] = password
       if (passphrase) newSecrets[this.ppKey(h.id as string)] = passphrase
       if (proxySecret) newSecrets[this.proxyKey(h.id as string)] = proxySecret
+    }
+    // 非空备份却一条有效主机都没有:多半是别的应用 / 坏文件,不能当成「恢复成空列表」
+    // 把现有主机和密码全删光。
+    if (data.hosts.length > 0 && imported.length === 0) throw new Error('invalid-backup')
+    // 没有 OS 加密时 persist() 会跳过钥匙库:带密码的备份导入后看着成功,重启后
+    // 密码全没。和 save() 一样直接报 secrets-unavailable,不动现有数据。
+    if (Object.keys(newSecrets).length > 0 && !safeStorage.isEncryptionAvailable()) {
+      throw new Error('secrets-unavailable: no OS encryption, secrets not stored')
     }
     // An import replaces *everything*. If the write fails, leave both stores
     // and both "unreadable" guards exactly as they were — in particular, do not
@@ -589,6 +617,8 @@ export class HostStore {
   async exportSshConfig(): Promise<string> {
     await this.ensureLoaded()
     if (this.locked) throw new Error('app-locked')
+    // 读不出来的主机列表不能导成空配置覆盖用户的 ~/.ssh/config。
+    if (this.hostsLoadFailed) throw new Error('hosts-load-failed: hosts.json could not be read')
     return buildSshConfig(this.hosts)
   }
 }

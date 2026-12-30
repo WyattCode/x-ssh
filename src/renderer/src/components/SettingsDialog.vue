@@ -1211,6 +1211,7 @@ async function toggleHello(): Promise<void> {
     const s = await window.api.userVerify.setEnabled(!helloEnabled.value)
     helloEnabled.value = s.enabled
     helloAvailable.value = s.available
+    if (s.ok === false) toast(t('hello.saveFail'), 'error')
   } finally { helloBusy.value = false }
 }
 async function testHello(): Promise<void> {

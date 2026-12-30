@@ -212,6 +212,10 @@ export class MasterLock {
   private async forget(passphrase: string): Promise<boolean> {
     return this.enqueueStateWrite(async () => {
       const epoch = this.lockEpoch
+      // Capture before verify(): verify() sets unlocked = true on success, so
+      // reading it afterwards and restoring on a failed settings write left the
+      // app half-unlocked (hash restored, unlocked still true) despite the error.
+      const unlockedBefore = this.unlocked
       if (!(await this.verify(passphrase))) return false
       if (this.lockEpoch !== epoch) {
         this.unlocked = false
@@ -222,7 +226,6 @@ export class MasterLock {
       // the lock record — and the caller only saw an error.
       const hashBefore = this.hash
       const saltBefore = this.salt
-      const unlockedBefore = this.unlocked
       this.hash = null
       this.salt = ''
       this.unlocked = true

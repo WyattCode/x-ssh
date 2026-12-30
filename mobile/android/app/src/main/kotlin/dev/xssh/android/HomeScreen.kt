@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -119,12 +120,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -184,6 +187,12 @@ fun HomeScreen(
     // 注意:折痕位置是**窗口**坐标,所以这一层不能先加安全区内边距 —— 否则挖孔在侧边时
     // (内屏横屏挖孔占 51dp)分界线会整体右移,正好压不在折痕上。内边距放进各栏自己加。
     var searching by remember { mutableStateOf(false) }
+    // 搜索框里输入法是否在组词(标准输入法报 composition;小米输入法不报,用 ImeBuffer 推断)。
+    var searchComposing by remember { mutableStateOf(false) }
+    val searchIme = remember { ImeBuffer() }
+    val windowInfo = LocalWindowInfo.current
+    val refocusScope = rememberCoroutineScope()
+    var homeFocused by remember { mutableStateOf(false) }
     // 折叠的分组:列表(HostListPane)和两栏的 ↑↓ 键共用 —— 键要按屏幕上真正显示的顺序走,
     // 不能落在被折叠起来、看不见的主机上(原来直接用 filtered,和显示顺序不一致)。
     var collapsed by rememberSaveable { mutableStateOf(emptySet<String>()) }
@@ -271,13 +280,33 @@ fun HomeScreen(
         Modifier
             .fillMaxSize()
             .background(p.bg)
-            // 搜索框开着时中文输入法会先吃按键;Ctrl 组合键赶在它前面拿(组词不用 Ctrl)。
-            // Esc 只在搜索框是空的时候抢:组词中的拼音也会进 query,空着就一定没在组词。
+            // 搜索框开着时中文输入法会先吃按键:Ctrl 组合键和(没在组词时的)导航键赶在它前面拿。
             .onInterceptKeyBeforeSoftKeyboard {
-                val esc = it.key == Key.Escape && searching && query.isEmpty()
-                if (it.isCtrlPressed || esc) onKey(it) else false
+                // Ctrl 组合键赶在输入法前面拿(组词不用 Ctrl)。
+                if (it.isCtrlPressed) return@onInterceptKeyBeforeSoftKeyboard onKey(it)
+                if (!searching) return@onInterceptKeyBeforeSoftKeyboard false
+                // 搜索框里没在组词时,↑↓ / 回车 / Esc 是列表导航,要赶在输入法前面拿 ——
+                // 小米输入法开着时连方向键和回车都先被它拿走;组词中(拼音还攒在输入法里)
+                // 这些键归输入法:回车上屏、方向键选候选、Esc 取消。
+                val composing = searchComposing || searchIme.holding
+                if (it.key in SearchNavKeys && !composing && onKey(it)) return@onInterceptKeyBeforeSoftKeyboard true
+                searchIme.observe(it.nativeKeyEvent)
+                false
             }
             .onPreviewKeyEvent(onKey)
+            // 焦点兜底(同平板):鼠标按一下非聚焦区域后 Compose 会把焦点清掉,实体键盘快捷键
+            // 就没地方去了 —— 整棵界面没了焦点、窗口还拿着焦点、也没在搜索时,把焦点还给根节点。
+            .onFocusChanged { state ->
+                homeFocused = state.hasFocus
+                if (!state.hasFocus) {
+                    refocusScope.launch {
+                        delay(60)
+                        if (!homeFocused && windowInfo.isWindowFocused && !searching) {
+                            runCatching { homeFocus.requestFocus() }
+                        }
+                    }
+                }
+            }
             .focusRequester(homeFocus)
             .focusable(),
     ) {
@@ -334,6 +363,7 @@ fun HomeScreen(
                     onQuery = { query = it },
                     searching = searching,
                     onSearching = { searching = it },
+                    onSearchComposing = { searchComposing = it; searchIme.onTextChanged() },
                     running = running.keys,
                     sessions = sessions,
                     onOpenSession = onConnect,
@@ -384,7 +414,7 @@ fun HomeScreen(
                 }
             }
         } else if (hosts.isEmpty()) {
-            FirstRun(Modifier.fillMaxSize().windowInsetsPadding(stableSafeDrawing()), onNew = onNew)
+            FirstRun(Modifier.fillMaxSize().windowInsetsPadding(stableSafeDrawing()), onNew = onNew, onSettings = onFonts)
         } else {
             HostListPane(
                 grid = grid,
@@ -408,6 +438,7 @@ fun HomeScreen(
                 onQuery = { query = it },
                 searching = searching,
                 onSearching = { searching = it },
+                onSearchComposing = { searchComposing = it; searchIme.onTextChanged() },
                 running = running.keys,
                 sessions = sessions,
                 onOpenSession = onConnect,
@@ -519,6 +550,8 @@ internal fun HostListPane(
     onQuery: (String) -> Unit,
     searching: Boolean,
     onSearching: (Boolean) -> Unit,
+    /** 搜索框里输入法开始 / 结束组词(用于赶在输入法前面拦截导航键)。 */
+    onSearchComposing: (Boolean) -> Unit = {},
     running: Set<String>,
     /** 活着的会话(会话区),已按最后输出排序。 */
     sessions: List<TerminalSession>,
@@ -694,6 +727,7 @@ internal fun HostListPane(
                             Modifier.padding(top = GapItem),
                             query = query,
                             onQuery = onQuery,
+                            onComposing = onSearchComposing,
                             onClose = {
                                 onQuery("")
                                 onSearching(false)
@@ -928,10 +962,18 @@ private fun BlinkingCursor(modifier: Modifier = Modifier, height: Dp = 14.dp) {
  * 搜索框也是一行命令:`❯ grep ▍输入`,没有圆角底,下面一条虚线;`❯` 和列表行的 `❯` 在同一条竖线上。
  */
 @Composable
-private fun SearchField(modifier: Modifier, query: String, onQuery: (String) -> Unit, onClose: () -> Unit) {
+private fun SearchField(
+    modifier: Modifier,
+    query: String,
+    onQuery: (String) -> Unit,
+    onComposing: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
     val p = LocalXssh.current
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    var field by remember { mutableStateOf(TextFieldValue(query)) }
+    val shown = syncedField(field, query)
     val closeLabel = stringResource(R.string.host_close_search)
     val searchLabel = stringResource(R.string.host_search_hosts)
     val font = 17.sp
@@ -958,8 +1000,12 @@ private fun SearchField(modifier: Modifier, query: String, onQuery: (String) -> 
                     )
                 }
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQuery,
+                    value = shown,
+                    onValueChange = {
+                        field = it
+                        onComposing(it.composition != null)
+                        if (it.text != query) onQuery(it.text)
+                    },
                     singleLine = true,
                     textStyle = mono,
                     cursorBrush = SolidColor(p.ok),
@@ -984,9 +1030,10 @@ private fun SearchField(modifier: Modifier, query: String, onQuery: (String) -> 
  * 也不放按钮:新建就在右边缘轨道上,这里再来一个就是重复。
  */
 @Composable
-private fun FirstRun(modifier: Modifier, onNew: () -> Unit) {
+private fun FirstRun(modifier: Modifier, onNew: () -> Unit, onSettings: () -> Unit) {
     val p = LocalXssh.current
     val font = 22.sp
+    val settingsLabel = stringResource(R.string.set_title)
     // 内容不满一屏也包在滚动容器里:往下拖有回弹,不会像卡死一样纹丝不动。
     BoxWithConstraints(modifier) {
     Column(
@@ -997,7 +1044,14 @@ private fun FirstRun(modifier: Modifier, onNew: () -> Unit) {
             .padding(horizontal = Gutter + BoxPad),
         verticalArrangement = Arrangement.Center,
     ) {
-        BrandLockup(BrandTitleHeight)
+        // 没有主机时也要能进设置(语言 / 字体 / 更新):字标点和列表里一样进设置页。
+        BrandLockup(
+            BrandTitleHeight,
+            Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onSettings)
+                .semantics { contentDescription = settingsLabel },
+        )
         Spacer(Modifier.height(24.dp))
         NewHostPrompt(onNew)
     }

@@ -136,6 +136,8 @@ const api = {
       enabled: boolean
       available: 'available' | 'unavailable' | 'unsupported'
       sessionUnlocked: boolean
+      ok?: boolean
+      error?: string
     }> => ipcRenderer.invoke(IPC.userVerifySetEnabled, on),
     test: (): Promise<{ outcome: 'verified' | 'canceled' | 'unavailable' | 'failed' | 'unsupported'; detail?: string }> =>
       ipcRenderer.invoke(IPC.userVerifyTest)

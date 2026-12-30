@@ -1,6 +1,6 @@
 import { validatePublicKey } from '../shared/publicKey'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -484,7 +484,7 @@ export class KeyManager {
         )
       })
     }
-    await writeFile(priv, pair.private, { mode: 0o600 })
+    await this.writePrivateKey(priv, pair.private)
     const pub = `${priv}.pub`
     let pubText: string
     try {
@@ -542,18 +542,26 @@ export class KeyManager {
     const srcInfo = await stat(srcPath)
     if (!srcInfo.isFile() || srcInfo.size > 1024 * 1024) throw new Error('invalid-key')
     const buf = await readFile(srcPath)
-    await writeFile(priv, buf, { mode: 0o600 })
+    await this.writePrivateKey(priv, buf)
     const pubSrc = `${srcPath}.pub`
     let pubText: string | undefined
     try {
       pubText = await readFile(pubSrc, 'utf8')
     } catch (error) {
-      // A missing companion .pub is allowed (publicKey() can derive it for an
-      // unprotected key). Other read errors are real failures, not silently
-      // imported keys with no public half.
+      // A missing companion .pub is allowed only when the public half can still
+      // be derived later (unprotected key). Other read errors are real failures,
+      // not silently imported keys with no public half.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         await rm(priv, { force: true }).catch(() => {})
         throw error
+      }
+      // 带口令的私钥没有 .pub 就永远算不出公钥(查看 / 发布都会失败):和下面
+      // 「.pub 格式不对」的分支一样直接拒掉,别导进一把永远用不了公钥的密钥。
+      try {
+        await this.sshKeygen(['-y', '-P', '', '-f', priv])
+      } catch {
+        await rm(priv, { force: true }).catch(() => {})
+        throw new Error('invalid-key')
       }
     }
     if (pubText !== undefined) {
@@ -600,6 +608,19 @@ export class KeyManager {
       throw e
     }
     return this.describe(priv, id, label)
+  }
+
+  /** 写私钥文件:先写同目录临时文件再 rename —— 写失败(磁盘满等)不会在 keys/ 里
+   *  留下半截私钥被 list() 当成一把密钥。 */
+  private async writePrivateKey(path: string, data: string | Buffer): Promise<void> {
+    const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+    try {
+      await writeFile(tmp, data, { mode: 0o600 })
+      await rename(tmp, path)
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {})
+      throw e
+    }
   }
 
   /** Returns the public key line for a managed key (from the .pub file, or

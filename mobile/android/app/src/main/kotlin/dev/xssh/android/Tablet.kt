@@ -74,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -212,7 +213,7 @@ class ImeBuffer {
 }
 
 /** 搜索框里当作列表导航的键(没在组词时)。 */
-private val SearchNavKeys = setOf(Key.Escape, Key.DirectionUp, Key.DirectionDown, Key.Enter, Key.NumPadEnter)
+internal val SearchNavKeys = setOf(Key.Escape, Key.DirectionUp, Key.DirectionDown, Key.Enter, Key.NumPadEnter)
 
 internal sealed interface SheetTarget {
     data object New : SheetTarget
@@ -243,7 +244,8 @@ fun TabletApp(
     onCloseTerminal: () -> Unit,
     /** 返回 false = 写盘失败(已提示):浮层留着让用户重试。 */
     onSave: (Host) -> Boolean,
-    onDelete: (Host) -> Unit,
+    /** 返回 false = 写盘失败:调用方不能把活会话先断掉(删没成功,会话不该陪葬)。 */
+    onDelete: (Host) -> Boolean,
     onTrustKey: (Host, String) -> Unit,
     onPin: (Host) -> Unit,
     onConnected: (String) -> Unit,
@@ -318,13 +320,20 @@ fun TabletApp(
     }
     val sessions = hosts.filter { running.containsKey(it.id) }
     val termHost = termHostId?.let { id -> hosts.firstOrNull { it.id == id } }
-    val shown = hosts.firstOrNull { it.id == selectedId } ?: hosts.firstOrNull()
+    // 和左栏过滤后的列表一致:搜索时右栏 / 回车 / 编辑 / 删除不能指向被筛掉的那台主机。
+    val shown = filtered.firstOrNull { it.id == selectedId } ?: filtered.firstOrNull()
 
     // 焦点必须有个落点,实体键盘的方向键、回车、快捷键才有地方去。终端开着时由终端自己拿焦点。
-    LaunchedEffect(termHost?.id, sheet, deleting) {
-        if (sheet != null || deleting != null || searchFocused) return@LaunchedEffect
+    LaunchedEffect(termHost?.id, sheet, deleting, fontSheet) {
+        if (sheet != null || deleting != null || fontSheet || searchFocused) return@LaunchedEffect
         // 浮层关掉之后焦点要回来:开着终端就回终端,否则回列表。
         if (termHost == null) runCatching { rootFocus.requestFocus() } else terminalFocus++
+    }
+    // 删掉的主机:它留下的「最后会话 / 已断会话」也一起清掉,不然内存里越攒越多。
+    LaunchedEffect(hosts) {
+        val ids = hosts.map { it.id }.toSet()
+        if (lastSessions.keys.any { it !in ids }) lastSessions = lastSessions.filterKeys { it in ids }
+        if (deadFor.keys.any { it !in ids }) deadFor = deadFor.filterKeys { it in ids }
     }
     // 搜索时选中项跟着结果走:当前选中的不在结果里,就选第一条(回车连的就是它,右栏看到的也是它)。
     LaunchedEffect(ordered) {
@@ -340,8 +349,15 @@ fun TabletApp(
     }
 
     // 返回:先清搜索,再从终端回到详情(会话照跑,侧边栏里还在)。
-    BackHandler(enabled = termHost == null && query.isNotEmpty()) { query = "" }
-    BackHandler(enabled = termHost != null) { onCloseTerminal() }
+    // 合成一个 BackHandler:两个都 enabled 时后注册的(终端)赢,搜索里有字时按返回会把终端直接关掉。
+    BackHandler(enabled = termHost != null || query.isNotEmpty()) {
+        if (query.isNotEmpty()) {
+            query = ""
+            if (termHost != null) terminalFocus++ else runCatching { rootFocus.requestFocus() }
+        } else {
+            onCloseTerminal()
+        }
+    }
 
     fun connect(host: Host) {
         // 明确点主机打开终端:自动拨号,不继承文件页断线留下的「已断开」状态。
@@ -374,13 +390,15 @@ fun TabletApp(
     }
     fun menuFor(host: Host): List<MenuAction> = buildList {
         val live = running.containsKey(host.id)
+        // 终端占着键盘时 Enter / Delete 是发给远端的,应用快捷键只有 Ctrl+Shift+E:菜单上别写错提示。
+        val inTerminal = termHost != null && !searchFocused
         add(
             MenuAction(
                 context.getString(if (live) R.string.tab_open_session else R.string.tab_connect),
-                shortcut = context.getString(R.string.tab_key_enter),
+                shortcut = if (inTerminal) null else context.getString(R.string.tab_key_enter),
             ) { connect(host) },
         )
-        add(MenuAction(context.getString(R.string.tab_menu_edit), shortcut = "Ctrl+E") { sheet = SheetTarget.Edit(host) })
+        add(MenuAction(context.getString(R.string.tab_menu_edit), shortcut = if (inTerminal) "Ctrl+Shift+E" else "Ctrl+E") { sheet = SheetTarget.Edit(host) })
         add(MenuAction(context.getString(R.string.tab_copy_address)) {
             if (!copyText(context, host.subtitle)) {
                 android.widget.Toast.makeText(
@@ -391,7 +409,7 @@ fun TabletApp(
             }
         })
         if (live) add(MenuAction(context.getString(R.string.tab_disconnect), danger = true) { disconnect(host) })
-        add(MenuAction(context.getString(R.string.tab_menu_delete), danger = true, shortcut = "Delete") { deleting = host })
+        add(MenuAction(context.getString(R.string.tab_menu_delete), danger = true, shortcut = if (inTerminal) null else "Delete") { deleting = host })
     }
 
     val onKey: (KeyEvent) -> Boolean = handler@{ event ->
@@ -514,9 +532,10 @@ fun TabletApp(
                             searchIme.onTextChanged()
                         },
                         // 主机区高亮"右栏正在显示的那台":详情、或者还没连上的连接页 / 错误页;
-                        // 已经是会话的,高亮落在会话区那一行。
+                        // 已经是会话的,高亮落在会话区那一行。搜索时(或在搜索框里用方向键选主机时)
+                        // 高亮跟着 shown —— 终端开着时也要看得见选中的是哪一行。
                         detailId = when {
-                            termHost == null -> shown?.id
+                            termHost == null || searchFocused || query.isNotBlank() -> shown?.id
                             running.containsKey(termHost.id) -> null
                             else -> termHost.id
                         },
@@ -674,8 +693,8 @@ fun TabletApp(
             danger = true,
             onConfirm = {
                 deleting = null
-                disconnect(host)
-                onDelete(host)
+                // 写盘成功才断开会话:删除失败时主机还在,活会话不能陪葬。
+                if (onDelete(host)) disconnect(host)
             },
             onDismiss = { deleting = null },
         )
@@ -745,13 +764,23 @@ private fun Sidebar(
                 modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
             )
         }
-        // 键盘上下键把选中项移出了可见区时,列表跟着滚过去(点击选中的本来就看得见,不会动)。
+        // 键盘上下键 / Ctrl+Tab 把选中项移出了可见区时,列表跟着滚过去(点击选中的本来就看得见,不会动)。
+        // 主机行看 detailId,会话行(终端在跑时)看 terminalId。
         val listState = rememberLazyListState()
-        LaunchedEffect(detailId) {
-            val id = detailId ?: return@LaunchedEffect
-            val at = entries.indexOfFirst { it is HostEntry.Row && it.host.id == id }
-            if (at < 0) return@LaunchedEffect
-            val index = at + (if (sessions.isNotEmpty()) 1 + sessions.size else 0) + (if (total > 0) 1 else 0)
+        LaunchedEffect(detailId, terminalId) {
+            val index = when {
+                detailId != null -> {
+                    val at = entries.indexOfFirst { it is HostEntry.Row && it.host.id == detailId }
+                    if (at < 0) return@LaunchedEffect
+                    at + (if (sessions.isNotEmpty()) 1 + sessions.size else 0) + (if (total > 0) 1 else 0)
+                }
+                terminalId != null -> {
+                    val at = sessions.indexOfFirst { it.id == terminalId }
+                    if (at < 0) return@LaunchedEffect
+                    1 + at
+                }
+                else -> return@LaunchedEffect
+            }
             val info = listState.layoutInfo
             val row = info.visibleItemsInfo.firstOrNull { it.index == index }
             when {
@@ -879,6 +908,8 @@ private fun SidebarSearch(
                     .minimumInteractiveComponentSize()
                     .size(24.dp)
                     .clip(RoundedCornerShape(12.dp))
+                    // 清空按钮不拿焦点:点它一下不该把焦点从搜索框抢走(之后继续打字就打到终端去了)。
+                    .focusProperties { canFocus = false }
                     .clickable { onQuery("") }
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics { contentDescription = clearLabel },
