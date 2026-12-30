@@ -335,6 +335,7 @@ async function clearAccent(): Promise<void> {
   const prev = store.accentColor
   store.accentColor = ''
   if (!(await store.saveSetting('accentColor', ''))) store.accentColor = prev
+  else savedAccent = ''
 }
 
 /** Swatch shown when no custom accent is set — must match the theme default
@@ -361,7 +362,8 @@ function fixAccent(): void {
   store.accentColor = nudgeToContrast(store.accentColor, accentBg.value)
   const v = store.accentColor
   void store.saveSetting('accentColor', v).then((ok) => {
-    if (!ok && store.accentColor === v) store.accentColor = prev
+    if (ok) savedAccent = v
+    else if (store.accentColor === v) store.accentColor = prev
   })
 }
 
@@ -1004,7 +1006,7 @@ async function forgetKnownHost(k: KnownHostEntry): Promise<void> {
   if (!r?.ok) {
     toast(
       r?.error === 'known-hosts-corrupt'
-        ? t('set.sec.knownImportCorrupt')
+        ? t('err.knownHostsUnreadable')
         : mainErrorOr(r?.error, 'set.sec.forgetFail', t),
       'error'
     )

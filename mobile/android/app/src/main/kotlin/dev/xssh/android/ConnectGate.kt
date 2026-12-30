@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,6 +111,8 @@ fun HostKeyGate(
     inDrawer: Boolean = false,
     /** 双栏里这一侧是否聚焦:没聚焦时不抢焦点、不画轨道。 */
     focused: Boolean = true,
+    /** 双栏里点到没聚焦的这一侧时向外层要焦点。 */
+    onFocusRequest: () -> Unit = {},
     onTrust: () -> Unit,
     onExit: () -> Unit,
 ) {
@@ -181,7 +185,7 @@ fun HostKeyGate(
             )
         },
     )
-    GatePage(host, content, tablet, inDrawer, focused, onExit)
+    GatePage(host, content, tablet, inDrawer, focused, onFocusRequest, onExit)
 }
 
 /** 正在连接 / 连接失败。[failure] 为 null 时是连接中,[waited] 是已经等了几秒。 */
@@ -207,6 +211,8 @@ fun ConnectGate(
     needsTitle: String? = null,
     /** 双栏里这一侧是否聚焦:没聚焦时不抢焦点、不画轨道。 */
     focused: Boolean = true,
+    /** 双栏里点到没聚焦的这一侧时向外层要焦点。 */
+    onFocusRequest: () -> Unit = {},
 ) {
     val p = LocalXssh.current
     // Retry / fix both reconnect: remember must be unconditional (Compose).
@@ -296,7 +302,7 @@ fun ConnectGate(
             },
         )
     }
-    GatePage(host, content, tablet, inDrawer, focused, onExit)
+    GatePage(host, content, tablet, inDrawer, focused, onFocusRequest, onExit)
 }
 
 /** 按设备摆放:平板卡片、折叠屏内屏双栏、其余单栏;附带 ‹ 与键盘。 */
@@ -307,14 +313,28 @@ private fun GatePage(
     tablet: Boolean,
     inDrawer: Boolean,
     focused: Boolean,
+    onFocusRequest: () -> Unit,
     onExit: () -> Unit,
 ) {
     val p = LocalXssh.current
     val focus = remember { FocusRequester() }
     // 内屏抽屉里左边可能正有搜索框在打字;双栏里没聚焦的那一侧也不能抢焦点:
     // 状态页(连接中 → 失败)出现时不能把键盘从正在用的那一侧抢走。
-    LaunchedEffect(Unit) { if (!inDrawer && focused) runCatching { focus.requestFocus() } }
+    // 聚焦变化时重跑:双栏里点到这一侧(见下面的 focusTap)后要把焦点拿过来。
+    LaunchedEffect(inDrawer, focused) { if (!inDrawer && focused) runCatching { focus.requestFocus() } }
+    // 双栏里点到没聚焦的这一侧:向外层要焦点(否则它永远不聚焦、没有轨道 / 回车 / Esc)。
+    val focusTap = if (!focused) {
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.any { it.pressed }) onFocusRequest()
+                }
+            }
+        }
+    } else Modifier
     val keys = Modifier
+        .then(focusTap)
         .focusRequester(focus)
         .focusable()
         .onKeyEvent { event ->

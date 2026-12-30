@@ -29,11 +29,23 @@
 - **校验错误滚在下面看不到**(P3):`LaunchedEffect(error)` 把表单滚回顶部。
 - **插上实体键盘时抢走正在输入的输入框焦点**(P3):根焦点只在首次进入时请求一次。
 
+## 复核后补修(差异复核 8 条,`d36e981` 之上)
+
+- **双栏里未聚焦一侧的确认页 / 连接页永远拿不到焦点**(P2,`ConnectGate.kt` / `TerminalScreen.kt`):`GatePage` 增加 `onFocusRequest` 与点击要焦点的 `pointerInput`(同 `TerminalView`),焦点效果改为 `LaunchedEffect(inDrawer, focused)`;`HostKeyGate` / `ConnectGate` 透传,`TerminalScreen` 五处调用传 `onFocusRequest`。
+- **导入无效 / 被取代的密钥前就把旧口令与口令格清掉**(P2,`HostEditorScreen.kt`):只在 `op == keyOpSeq` 通过后写 `keyPassphrase` / `keyLocked`;`catch (Exception)` 也做序号检查。
+- **keyPath / 加锁私钥新露出的口令格保存时被丢掉**(P2):`build()` 里 `keyPassphrase.isNotEmpty()` 也算 `keyLocked`。
+- **首次插上实体键盘仍抢输入焦点**(P2):根焦点只在进页面时(且当时接着键盘)请求一次。
+- **`clearAccent` / `fixAccent` 成功后不更新 `savedAccent`**(P3):成功后同步记录。
+- **`keyOpSeq` 非原子 `++`**(P3):改 `AtomicInteger`(`incrementAndGet()` / `get()`)。
+- **被取代的生成密钥被报成「生成失败」**(P3):`generateKey` 被取代返回空串,调用方静默;`importKey` 取代时也不报无效文件。
+- **known_hosts 损坏时「忘记」用了导入专属文案**(P3):改 `err.knownHostsUnreadable`。
+
 ## 验证
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` / `lint-i18n-mobile` / `lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
-- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对;全部 `ConnectGate`/`HostKeyGate` 调用点均为具名参数)。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对;`ConnectGate.kt` 补 pointer 相关 import)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52679865822`(`d36e981`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
