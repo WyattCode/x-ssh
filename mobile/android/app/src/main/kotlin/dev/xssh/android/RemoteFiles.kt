@@ -153,6 +153,8 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
     )
 
     private val batches = TransferQueue<Batch>()
+    /** 当前批的取消句柄;读写都在 [lock] 里(取消侧无锁读,所以 @Volatile)。 */
+    @Volatile
     private var currentCancel: AtomicBoolean? = null
 
     fun notify(text: FileText, error: Boolean = false, action: Pair<FileText, () -> Unit>? = null) {
@@ -331,17 +333,23 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
         finish: suspend (sent: Int, steps: List<Step>, failure: Throwable?, cancelled: Boolean) -> Unit,
     ) {
         val batch = Batch(upload, label, prepare, finish)
-        val position = batches.offer(batch)
+        // 队列的空闲判定和 currentCancel 的赋值在同一把锁里:否则上一批的 finally 在
+        // poll() 返回 null 之后、清 currentCancel 之前,新一批可能已经写好了自己的取消
+        // 句柄,再被上一批清成 null,取消就失效了。
+        val position: Int? = synchronized(lock) {
+            val pos = batches.offer(batch)
+            if (pos == null) currentCancel = batch.cancelled
+            pos
+        }
         _queued.value = batches.pendingCount
         if (position != null) {
             notify(FileText.plural(R.plurals.files_transfer_queued, position, position))
             return
         }
-        startBatch(batch)
+        launchBatch(batch)
     }
 
-    private fun startBatch(batch: Batch) {
-        currentCancel = batch.cancelled
+    private fun launchBatch(batch: Batch) {
         _transfer.value = Transfer(batch.label, batch.upload, 0, 0, 0, 0)
         scope.launch(Dispatchers.IO) {
             var steps = emptyList<Step>()
@@ -390,9 +398,14 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
             } catch (t: Throwable) {
                 Log.w(TAG, "batch finish failed: ${t.message}")
             } finally {
-                val next = batches.poll()
-                _queued.value = batches.pendingCount
-                if (next != null) startBatch(next) else currentCancel = null
+                var next: Batch? = null
+                synchronized(lock) {
+                    next = batches.poll()
+                    _queued.value = batches.pendingCount
+                    if (next != null) currentCancel = next!!.cancelled
+                    else if (currentCancel === batch.cancelled) currentCancel = null
+                }
+                next?.let { launchBatch(it) }
             }
         }
     }
@@ -714,7 +727,9 @@ class RemoteFiles(session: Session, private val scope: CoroutineScope) {
             closed = true
             sftp.also { sftp = null }
         } ?: return
-        release(old)
+        // 在途传输还在用这个句柄:等它们退出再释放(和 reset / rebind 一样),
+        // 直接 release 会和阻塞中的 SFTP 调用并发 shutdown / destroy。
+        releaseWhenIdle(old)
     }
 
     fun closeAsync() {

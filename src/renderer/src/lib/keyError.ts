@@ -1,4 +1,5 @@
 import type { KeyErrorCode } from '../../../shared/types'
+import { mainErrorText } from './mainError'
 
 /**
  * Turns a `keys:*` IPC failure into a translated message.
@@ -24,6 +25,8 @@ export function keyErrorMessage(
     case 'labels-corrupt':
       return t('host.keyLabelsLoadFail')
     default:
-      return r.error || t('host.keyOpFail')
+      // Main also reports stable codes here (keygen-failed, access-denied, …)
+      // and raw-error: prefixes; translate them instead of printing the code.
+      return mainErrorText(r.error, t) || t('host.keyOpFail')
   }
 }

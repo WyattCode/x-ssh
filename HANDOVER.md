@@ -1,3 +1,36 @@
+# 会话记录:M3.288(2026-12-31,全面审查项目:桌面 HostEditor.vue 余下部分 + Android HomeScreen / RemoteFiles 余下部分审查 + 修复 13 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `HostEditor.vue`(2383 行)余下部分(表单状态 / 保存 / 密钥管理 / 错误映射 / 焦点 / 异步竞态);2) Android `HomeScreen.kt` 与 `RemoteFiles.kt` 余下部分。确认桌面 11 条(P2 4 / P3 7)+ Android 2 条(P2 2;`HomeScreen.kt` 无确认缺陷),修复 13 条。
+
+## 改动
+
+### 桌面(`HostEditor.vue` / `lib/keyError.ts`)
+- **输入法组词时 Esc 关掉编辑页 / 生成密钥浮层**(P2):`onEsc` / `onSheetEsc` 加 `isImeKey` 守卫。
+- **未提交的标签 / 新组草稿漏到另一台主机、Esc 不提示**(P2):打开时清空 `tagDraft` / `newGroupDraft`,两者纳入 `formSnapshot`。
+- **密钥错误码不翻译 / 删除密钥失败提示为空**(P2):删掉过时的 `keyOpError`,`deleteKey` 改用 `keyErrorMessage(r, t)`;`keyError.ts` 默认分支走 `mainErrorText`(`keygen-failed` / `access-denied` / `raw-error:` 正确本地化 / 去前缀)。
+- **`pickKey` 无并发 / 过期守卫**(P2):加 `picking` 守卫与 `openSeq` / `props.open` 检查(双击不开两个对话框,迟到结果丢弃)。
+- **密钥口令检查信任未加载的密钥列表**(P2):新增 `keysLoaded`,列表加载中且未失败时对非空 `keyPath` 视为未知 → 阻止保存(导入加密密钥后不等列表就保存的问题);列表读取失败维持旧行为。
+- **`save()` 被阻止时静默返回**(P3):改 toast `saveBlockReason()`(口令缺失等也有提示)。
+- **保存提示聚焦错字段**(P3):`goToMissing` 按 `saveBlockReason()` 聚焦端口 / 密钥口令输入框。
+- **生成密钥浮层里 Ctrl/Cmd+Enter 保存了主机**(P3):`onEnter` 在 `keyModal.open` 时返回;打开时复位 `keyModal.open` / `error` / `busy`;`generateKey` 加 `openSeq` 守卫。
+- **新组 / 标签输入吞掉 Ctrl/Cmd+Enter**(P3):修饰键 Enter 放行给 `onEnter`。
+- **`props.host` 在打开状态下变化被忽略**(P3):打开 watcher 同时监听 `props.host`(同一主机刷新保留编辑,换主机 / 重新打开重置表单)。
+- **`remove()` 无忙碌 / 过期守卫**(P3):`deletingHost` 守卫 + `openSeq` / `props.open` 检查(双击不重复确认,迟到不关掉新面板)。
+
+### Android(`RemoteFiles.kt`)
+- **`close()` 在传输进行中直接释放 SFTP 句柄**(P2):改用 `releaseWhenIdle(old)`(与 `reset` / `rebind` 一致),不再和阻塞中的 SFTP 调用并发 `shutdown` / `destroy`。
+- **`currentCancel` 被上一批 finally 清掉**(P2):`currentCancel` 加 `@Volatile`;队列 `offer` / `poll` 与 `currentCancel` 赋值 / 清空放在同一把 `lock` 里,新一批的取消句柄不再被上一批清成 null;`startBatch` 改名 `launchBatch`。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、锁顺序、`@Volatile`)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.287(2026-12-31,全面审查项目:Rust ssh.rs 连接 / 通道 / 转发 + 桌面 TerminalView.vue 余下部分审查 + 修复 9 条)
 
 ## 审查方式

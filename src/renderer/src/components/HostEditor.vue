@@ -30,13 +30,6 @@ const { t } = useI18n()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
-/** Maps a key-operation error code from main to a localized message. */
-function keyOpError(err?: string): string {
-  if (err === 'invalid-private-key') return t('host.invalidPrivateKey')
-  if (err === 'illegal-key-id') return t('host.illegalKeyId')
-  return err ?? t('host.keyImportFail')
-}
-
 const uid = (): string =>
   `host-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
 
@@ -162,9 +155,15 @@ function goToMissing(): void {
   void nextTick(() => {
     // The old `input:not([value])` attribute selector never matched a live value,
     // so an empty username field was skipped and the host input took the focus.
+    const reason = saveBlockReason()
+    const portBad = !validPort(form.port) || (form.proxyOn && !!form.proxyHost.trim() && !validPort(form.proxyPort))
     const el =
       (!form.host.trim() ? document.getElementById('he-host') : null) ??
       (!form.username.trim() ? document.getElementById('he-user') : null) ??
+      (portBad ? document.getElementById('he-port') : null) ??
+      (reason === t('host.keyRequired') || reason === t('host.passphraseRequired')
+        ? panelEl.value?.querySelector<HTMLElement>('.p-body .r-input[type="password"]')
+        : null) ??
       panelEl.value?.querySelector<HTMLElement>('.p-body input')
     el?.focus()
   })
@@ -225,6 +224,10 @@ function formSnapshot(): string {
     f: form,
     password: password.value,
     passphrase: passphrase.value,
+    // Uncommitted drafts count as edits too: Esc with a typed-but-not-added tag
+    // or group name would otherwise discard it without the prompt.
+    tagDraft: tagDraft.value,
+    newGroupDraft: newGroupDraft.value,
     // Otherwise "clear the saved proxy password" counts as no change and Esc
     // discards it without the "unsaved changes" prompt, despite the hint
     // saying it takes effect on save.
@@ -250,13 +253,28 @@ async function requestClose(): Promise<void> {
 // Bumped on every open/close: a save that resolves after the panel was closed
 // and reopened for another host must not close that new editor / toast at it.
 let openSeq = 0
+/** The host (id or null = new) the form currently holds; see the watcher below. */
+let loadedFor: string | null | undefined = undefined
+let wasOpen = false
 watch(
-  () => props.open,
-  (open) => {
+  () => [props.open, props.host] as const,
+  ([open, h]) => {
+    if (!open) {
+      if (wasOpen) {
+        wasOpen = false
+        openSeq++
+        saving.value = false
+      }
+      return
+    }
+    const key = h?.id ?? null
+    // A different host object (or a fresh open) reloads the form; the same host
+    // refreshed in place (store update) keeps the in-progress edits.
+    if (wasOpen && key === loadedFor) return
+    wasOpen = true
+    loadedFor = key
     openSeq++
     saving.value = false
-    if (!open) return
-    const h = props.host
     Object.assign(form, {
       id: h?.id ?? uid(),
       label: h?.label ?? '',
@@ -297,6 +315,11 @@ watch(
     passphrase.value = ''
     proxyPassCleared.value = false
     newGroupMode.value = false
+    newGroupDraft.value = ''
+    tagDraft.value = ''
+    keyModal.open = false
+    keyModal.error = ''
+    keyModal.busy = false
     // The panel is a persistent component, so a failure banner from the last
     // host would otherwise still be on screen for the next one.
     saveError.value = ''
@@ -370,6 +393,8 @@ function commitNewGroup(): void {
 function onNewGroupKey(e: KeyboardEvent): void {
   if (isImeKey(e)) return
   if (e.key === 'Enter') {
+    // Ctrl/Cmd+Enter is the panel's "save from anywhere": let it bubble.
+    if (e.ctrlKey || e.metaKey) return
     // Ours, not the editor's "Enter saves".
     e.preventDefault()
     e.stopPropagation()
@@ -454,13 +479,26 @@ function removeForward(i: number): void {
   form.forwards.splice(i, 1)
 }
 
+const picking = ref(false)
 async function pickKey(): Promise<void> {
-  const path = await window.api.pickKeyFile()
-  if (path) setKeyPath(path)
+  // One OS file dialog at a time (double click used to open two), and a late
+  // result after the panel closed / switched hosts is dropped.
+  if (picking.value) return
+  picking.value = true
+  const seq = openSeq
+  try {
+    const path = await window.api.pickKeyFile()
+    if (!path || seq !== openSeq || !props.open) return
+    setKeyPath(path)
+  } finally {
+    picking.value = false
+  }
 }
 
 // ---- SSH key library ----
 const managedKeys = ref<ManagedKey[]>([])
+/** The key list has been read at least once for this open (passphrase check needs it). */
+const keysLoaded = ref(false)
 /** Guards generate/import: a double Enter or double click used to spawn two keypairs. */
 const keyBusy = ref(false)
 /** The key list could not be read: show a retry instead of the "browse"
@@ -477,6 +515,7 @@ useFocusTrap(keySheetEl, () => keyModal.open)
 const importing = ref(false)
 const deletingId = ref<string | null>(null)
 async function loadKeys(): Promise<void> {
+  keysLoaded.value = false
   try {
     managedKeys.value = await window.api.keys.list()
     keysFailed.value = false
@@ -485,6 +524,7 @@ async function loadKeys(): Promise<void> {
     keysFailed.value = true
     toast(t('host.keyListFail'), 'error')
   }
+  keysLoaded.value = true
   try {
     const st = await window.api.keys.labelsStatus()
     if (st.loadFailed && !labelsWarned.value) {
@@ -543,6 +583,7 @@ async function generateKey(e?: Event): Promise<void> {
   // A double Enter / double click must not spawn two keypairs: ssh-keygen takes
   // a moment, so both guards below cover the same window from two entry points.
   if (keyBusy.value || keyModal.busy) return
+  const seq = openSeq
   keyModal.error = ''
   const name = keyModal.name.trim()
   if (!name) {
@@ -557,6 +598,7 @@ async function generateKey(e?: Event): Promise<void> {
       type: keyModal.type,
       passphrase: keyModal.passphrase || undefined
     })
+    if (seq !== openSeq) return
     if (!r.ok || !r.key) {
       // Modal error alone is easy to miss; toast the same string (match importKey).
       const msg = keyErrorMessage(r, t) || t('host.keyGenFail')
@@ -616,7 +658,7 @@ async function deleteKey(k: ManagedKey): Promise<void> {
       if (form.keyPath === k.path) setKeyPath('')
       await loadKeys()
     } else {
-      toast(keyOpError(r.error ?? ''), 'error')
+      toast(keyErrorMessage(r, t), 'error')
     }
   } finally {
     deletingId.value = null
@@ -640,6 +682,11 @@ const keyPassphraseMissing = (): boolean => {
   if (form.auth !== 'key') return false
   if (passphrase.value) return false
   if (props.host?.hasSavedPassphrase && form.keyPath === props.host.keyPath) return false
+  // The key list is still loading (or just replaced by import/generate): we do
+  // not know yet whether the chosen key is encrypted — do not let Save slip
+  // through in that window (if the list could not be read at all, fall through
+  // to the old behaviour and allow saving).
+  if (form.keyPath && !keysLoaded.value && !keysFailed.value) return true
   return selectedManagedKey()?.passphraseProtected === true
 }
 
@@ -680,6 +727,8 @@ function commitTag(): boolean {
 function onTagKey(e: KeyboardEvent): void {
   if (isImeKey(e)) return
   if ((e.key === 'Enter' || e.key === ',' || e.key === '，') && tagDraft.value.trim()) {
+    // Ctrl/Cmd+Enter is the panel's "save from anywhere": let it bubble.
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return
     // Ours, not the editor's "Enter saves".
     e.preventDefault()
     e.stopPropagation()
@@ -695,8 +744,8 @@ async function save(): Promise<void> {
   if (!canSave()) {
     // Enter in a field reaches save() even while the button is disabled; say
     // why instead of doing nothing.
-    if (form.auth === 'key' && !form.keyPath) toast(t('host.keyRequired'), 'error')
-    else if (!portsValid()) toast(t('fw.badPort'), 'error')
+    const reason = saveBlockReason()
+    if (reason) toast(reason, 'error')
     return
   }
   commitTag()
@@ -829,43 +878,65 @@ function onEnter(e: KeyboardEvent): void {
   // The Enter that commits an IME candidate (typing 生产 into 名称) arrives here
   // too — that one belongs to the input method, not to us.
   if (isImeKey(e)) return
+  // The generate-key sheet is a dialog of its own: its buttons must not save the host.
+  if (keyModal.open) return
   const inField = (e.target as HTMLElement | null)?.tagName === 'INPUT'
   if (!inField && !(e.ctrlKey || e.metaKey)) return
   e.preventDefault()
   void save()
 }
 
+const deletingHost = ref(false)
 async function remove(): Promise<void> {
-  if (!props.host) return
+  if (!props.host || deletingHost.value) return
   const host = props.host
+  const seq = openSeq
   // Same warning as the host list: other hosts may point at this one as their
   // jump host, and they stop connecting once it is gone.
   const deps = store.hosts.filter((x) => x.jumpHostId === host.id)
   const msg = deps.length
     ? t('hosts.deleteConfirmJump', { name: host.label, n: deps.length })
     : t('hosts.deleteConfirm', { name: host.label })
-  const ok = await confirm(msg, {
-    title: t('hosts.delete'),
-    confirmText: t('hosts.delete'),
-    danger: true
-  })
-  if (!ok) return
+  deletingHost.value = true
   try {
-    store.hosts = await window.api.hosts.delete(host.id)
-  } catch {
-    // Main rejects when the hosts file cannot be written (disk full, unreadable
-    // file). Without this the panel just sat there with nothing said.
-    toast(t('hosts.deleteFail'), 'error')
-    return
+    const ok = await confirm(msg, {
+      title: t('hosts.delete'),
+      confirmText: t('hosts.delete'),
+      danger: true
+    })
+    if (!ok || seq !== openSeq || !props.open) return
+    try {
+      store.hosts = await window.api.hosts.delete(host.id)
+    } catch {
+      // Main rejects when the hosts file cannot be written (disk full, unreadable
+      // file). Without this the panel just sat there with nothing said.
+      toast(t('hosts.deleteFail'), 'error')
+      return
+    }
+    // The panel may have been closed / switched to another host while the
+    // delete was in flight: do not close that one.
+    if (seq !== openSeq || !props.open) return
+    emit('close')
+  } finally {
+    deletingHost.value = false
   }
-  emit('close')
+}
+/** Esc closes the panel — unless the input method is composing (Esc cancels the candidate list). */
+function onEsc(e: KeyboardEvent): void {
+  if (isImeKey(e)) return
+  void requestClose()
+}
+/** Esc inside the generate-key sheet closes only the sheet (IME-guarded). */
+function onSheetEsc(e: KeyboardEvent): void {
+  if (isImeKey(e)) return
+  closeKeySheet()
 }
 </script>
 
 <template>
   <Transition name="sheet">
     <div v-if="open" class="layer" @mousedown.self="void requestClose()">
-      <aside ref="panelEl" class="panel" role="dialog" aria-modal="true" aria-labelledby="he-kicker" tabindex="-1" @keydown.esc="void requestClose()" @keydown.enter="onEnter">
+      <aside ref="panelEl" class="panel" role="dialog" aria-modal="true" aria-labelledby="he-kicker" tabindex="-1" @keydown.esc="onEsc" @keydown.enter="onEnter">
         <!-- Header: the host as a card shows it — avatar, name, address. -->
         <header class="p-head" :class="{ scrolled }">
           <OsIcon :os="host?.os" :color="form.color || undefined" :size="44" />
@@ -1284,7 +1355,7 @@ async function remove(): Promise<void> {
 
         <!-- Generate a key: a small sheet over the panel. -->
         <div v-if="keyModal.open" class="key-layer" @mousedown.self="closeKeySheet">
-          <div ref="keySheetEl" class="key-sheet" role="dialog" aria-modal="true" :aria-label="t('host.generateKey')" tabindex="-1" @keydown.esc.stop="closeKeySheet">
+          <div ref="keySheetEl" class="key-sheet" role="dialog" aria-modal="true" :aria-label="t('host.generateKey')" tabindex="-1" @keydown.esc.stop="onSheetEsc">
             <h3>{{ t('host.generateKey') }}</h3>
             <div class="card">
               <label class="row">
