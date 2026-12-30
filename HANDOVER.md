@@ -46,6 +46,7 @@
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对;`ConnectGate.kt` 补 pointer 相关 import)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 - `main` CI `52679865822`(`d36e981`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- `main` CI `52681297442`(`937c7ab`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
