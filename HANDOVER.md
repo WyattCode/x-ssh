@@ -24,6 +24,11 @@
 - Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`git diff --check` 通过。
 - 未改 Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52804568496`(`afb4dd7`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`dbb91b8..afb4dd7`):无确认缺陷。逐项核对:`Handler` 在会话循环退出时被丢弃、`target_dead` 只在此时置真(失败连接无 `Ssh` / `Shell`);合成的 `Disconnected` 只报一次且排在队列里的那条之后;`ChannelStream` 内含 `ChannelCloseOnDrop` 且 `Send`;oneshot 在 `rx.close()` 后要么已缓冲(取到并关一次)要么 `send` 返回 `Err(value)` 由 opener 自己关;`add_lock` 无嵌套 `block_on` / 锁序一致;`TerminalView` 的 `letter()` 覆盖 Shift / CapsLock / 死键 / 非拉丁布局,无残留 `Key*` 字母匹配,`menu` 声明在 watcher 之前。
 
 ---
 
