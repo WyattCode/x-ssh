@@ -151,20 +151,24 @@ function tabMarked(tb: Tab): boolean {
 /** The save hint names fields on the connection screen: clicking it goes there, to the
  *  first one still empty. */
 function goToMissing(): void {
-  tab.value = 'conn'
+  const reason = saveBlockReason()
+  const mainPortBad = !validPort(form.port)
+  const proxyPortBad = form.proxyOn && !!form.proxyHost.trim() && !validPort(form.proxyPort)
+  // The proxy port field lives on the net tab; every other blocked field is on conn.
+  const targetNet = proxyPortBad && !mainPortBad && !!form.host.trim() && !!form.username.trim()
+  tab.value = targetNet ? 'net' : 'conn'
   void nextTick(() => {
     // The old `input:not([value])` attribute selector never matched a live value,
     // so an empty username field was skipped and the host input took the focus.
-    const reason = saveBlockReason()
-    const portBad = !validPort(form.port) || (form.proxyOn && !!form.proxyHost.trim() && !validPort(form.proxyPort))
-    const el =
-      (!form.host.trim() ? document.getElementById('he-host') : null) ??
-      (!form.username.trim() ? document.getElementById('he-user') : null) ??
-      (portBad ? document.getElementById('he-port') : null) ??
-      (reason === t('host.keyRequired') || reason === t('host.passphraseRequired')
-        ? panelEl.value?.querySelector<HTMLElement>('.p-body .r-input[type="password"]')
-        : null) ??
-      panelEl.value?.querySelector<HTMLElement>('.p-body input')
+    const el = targetNet
+      ? document.getElementById('he-proxy-port')
+      : (!form.host.trim() ? document.getElementById('he-host') : null) ??
+        (!form.username.trim() ? document.getElementById('he-user') : null) ??
+        (mainPortBad ? document.getElementById('he-port') : null) ??
+        (reason === t('host.keyRequired') || reason === t('host.passphraseRequired')
+          ? panelEl.value?.querySelector<HTMLElement>('.p-body .r-input[type="password"]')
+          : null) ??
+        panelEl.value?.querySelector<HTMLElement>('.p-body input')
     el?.focus()
   })
 }
@@ -684,9 +688,9 @@ const keyPassphraseMissing = (): boolean => {
   if (props.host?.hasSavedPassphrase && form.keyPath === props.host.keyPath) return false
   // The key list is still loading (or just replaced by import/generate): we do
   // not know yet whether the chosen key is encrypted — do not let Save slip
-  // through in that window (if the list could not be read at all, fall through
-  // to the old behaviour and allow saving).
-  if (form.keyPath && !keysLoaded.value && !keysFailed.value) return true
+  // through in that window. keysLoaded is also set after a failed read, so a
+  // list that could not be read at all falls through to the old behaviour.
+  if (form.keyPath && !keysLoaded.value) return true
   return selectedManagedKey()?.passphraseProtected === true
 }
 
@@ -1190,7 +1194,7 @@ function onSheetEsc(e: KeyboardEvent): void {
                       <button type="button" :class="{ on: form.proxyType === 'http' }" @click="form.proxyType = 'http'">HTTP</button>
                     </div>
                     <input v-model="form.proxyHost" class="box mono grow" :placeholder="t('host.proxyHostPh')" spellcheck="false" />
-                    <input v-model.number="form.proxyPort" class="box mono port-box" type="number" min="1" max="65535" :placeholder="t('host.proxyPortPh')" />
+                    <input id="he-proxy-port" v-model.number="form.proxyPort" class="box mono port-box" type="number" min="1" max="65535" :placeholder="t('host.proxyPortPh')" />
                   </div>
                   <div class="sub-grid">
                     <input v-model="form.proxyUser" class="box grow" :placeholder="t('host.proxyUserPh')" autocomplete="off" />

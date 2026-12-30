@@ -1,4 +1,4 @@
-# 会话记录:M3.288(2026-12-31,全面审查项目:桌面 HostEditor.vue 余下部分 + Android HomeScreen / RemoteFiles 余下部分审查 + 修复 13 条)
+# 会话记录:M3.288(2026-12-31,全面审查项目:桌面 HostEditor.vue 余下部分 + Android HomeScreen / RemoteFiles 余下部分审查 + 修复 15 条)
 
 ## 审查方式
 
@@ -28,6 +28,15 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、锁顺序、`@Volatile`)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52810283303`(`0427733`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`22bafd9..0427733`):确认 2 条并全部修复 ——
+  - `keyPassphraseMissing` 的 `&& !keysFailed.value` 多余:列表失败后重试 / 重开时,加载中 `keysLoaded=false` 但 `keysFailed` 仍为 true → 守卫被跳过、口令检查放行;改为只看 `!keysLoaded`(`keysLoaded` 读取成功 / 失败都会置 true,失败时照旧放行)。
+  - 仅代理端口非法时保存提示仍聚焦 `#he-port`(主端口合法,且在 `conn` 页);代理端口输入框加 `id="he-proxy-port"`,`goToMissing` 在仅代理端口非法时切到 `net` 页并聚焦它。
+- 其余复核点(`RemoteFiles.kt` 锁序 / `currentCancel` 交接 / `launchBatch` 引用、`HostEditor` 打开 watcher 状态机、TDZ、`generateKey` seq、`onEnter` / `onEsc`、`remove()`、密码选择器、`keyError.ts` 无循环依赖且测试仍过)无缺陷。
+- 复核后验证:桌面 `vue-tsc` 通过 + vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
 
 ---
 
