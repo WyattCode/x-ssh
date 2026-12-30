@@ -190,6 +190,14 @@ fun HomeScreen(
     // 搜索框里输入法是否在组词(标准输入法报 composition;小米输入法不报,用 ImeBuffer 推断)。
     var searchComposing by remember { mutableStateOf(false) }
     val searchIme = remember { ImeBuffer() }
+    // 搜索关闭 / 被外部清空时复位组词状态:否则输入法不再报 composition 时,导航键会一直被
+    // 当成「正在组词」而不拦截(回车 / ↑↓ / Esc 又落到输入法里)。
+    LaunchedEffect(searching, query) {
+        if (!searching || query.isEmpty()) {
+            searchComposing = false
+            searchIme.onTextChanged()
+        }
+    }
     val windowInfo = LocalWindowInfo.current
     val refocusScope = rememberCoroutineScope()
     var homeFocused by remember { mutableStateOf(false) }

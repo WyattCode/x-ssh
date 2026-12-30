@@ -5,7 +5,7 @@
 let endDrag: (() => void) | null = null
 </script>
 <script setup lang="ts">
-import { formatFingerprint } from '../../../shared/hostKey'
+import { formatFingerprint, hostKeyName } from '../../../shared/hostKey'
 import { computed, ref, defineAsyncComponent, onBeforeUnmount } from 'vue'
 import { useSessions, isTrustingPane } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
@@ -76,9 +76,8 @@ const oldFingerprints = computed(() => {
   // Same `|| 22` normalize as hostKeyKnown: a legacy / imported entry with a
   // falsy port must still match, or the "on record" row vanishes on a
   // host_key_changed card and the user only sees the new key.
-  const entry = store.knownHosts.find(
-    (k) => k.host === host && (k.port || 22) === (port || 22)
-  )
+  const want = hostKeyName(host, port)
+  const entry = store.knownHosts.find((k) => hostKeyName(k.host, k.port || 22) === want)
   if (!entry) return []
   const fps = entry.fingerprints?.length ? entry.fingerprints : [entry.fingerprint]
   return fps.filter(Boolean)

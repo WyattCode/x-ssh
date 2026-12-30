@@ -658,6 +658,8 @@ let backupTimer: NodeJS.Timeout | null = null
 
 async function buildBackupPayload(): Promise<string> {
   await knownHosts.load()
+  // 读不出来的 known_hosts 不能当成空的写进备份:恢复时会把信任过的指纹全清掉。
+  if (knownHosts.status().loadFailed) throw new Error('known-hosts-unreadable')
   return JSON.stringify(
     {
       app: 'x-ssh',
@@ -1707,6 +1709,7 @@ function registerIpc(): void {
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
     try {
       await knownHosts.load()
+      if (knownHosts.status().loadFailed) throw new Error('known-hosts-unreadable')
       const data = {
         app: 'x-ssh',
         version: 2,

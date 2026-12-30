@@ -526,7 +526,14 @@ fun TabletApp(
                         query = query,
                         onQuery = { query = it },
                         searchFocus = searchFocus,
-                        onSearchFocused = { searchFocused = it },
+                        onSearchFocused = {
+                            searchFocused = it
+                            // 搜索框失焦:组词状态复位,否则导航键会被一直当成「组词中」不再拦截。
+                            if (!it) {
+                                searchComposing = false
+                                searchIme.onTextChanged()
+                            }
+                        },
                         onSearchComposing = {
                             searchComposing = it
                             searchIme.onTextChanged()
@@ -910,7 +917,12 @@ private fun SidebarSearch(
                     .clip(RoundedCornerShape(12.dp))
                     // 清空按钮不拿焦点:点它一下不该把焦点从搜索框抢走(之后继续打字就打到终端去了)。
                     .focusProperties { canFocus = false }
-                    .clickable { onQuery("") }
+                    .clickable {
+                        onQuery("")
+                        // 组词中点清空:输入法不会再报 composition 结束,这里自己复位,
+                        // 否则之后 ↑↓ / 回车 / Esc 一直被当成组词中而不拦截。
+                        onComposing(false)
+                    }
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics { contentDescription = clearLabel },
                 contentAlignment = Alignment.Center,

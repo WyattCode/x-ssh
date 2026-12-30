@@ -530,8 +530,8 @@ export class HostStore {
     if (this.locked) throw new Error('app-locked')
     // 读不出来的主机列表 / 钥匙库不能当成空的导出去:自动备份和手动导出都会
     // 用一份空备份覆盖掉原本好好的文件(恢复后主机全没了)。
-    if (this.hostsLoadFailed) throw new Error('hosts-load-failed: hosts.json could not be read')
-    if (this.secretsLoadFailed) throw new Error('secrets-unreadable: vault could not be read')
+    if (this.hostsLoadFailed) throw new Error('hosts-load-failed')
+    if (this.secretsLoadFailed) throw new Error('secrets-unreadable')
     const hosts = this.hosts.map((h) => ({
       ...h,
       password: this.secrets[h.id] ?? '',
@@ -558,9 +558,11 @@ export class HostStore {
       // another machine); re-encrypt them here and keep them out of hosts.json.
       const proxySecret = proxy?.password
       imported.push(stripRuntimeFlags({ ...rest, proxy } as Host))
-      if (password) newSecrets[h.id as string] = password
-      if (passphrase) newSecrets[this.ppKey(h.id as string)] = passphrase
-      if (proxySecret) newSecrets[this.proxyKey(h.id as string)] = proxySecret
+      // 只收字符串:备份里混进数字 / 对象时写进钥匙库,下次启动整库形状校验失败,
+      // 所有已存密码都用不了。
+      if (typeof password === 'string' && password) newSecrets[h.id as string] = password
+      if (typeof passphrase === 'string' && passphrase) newSecrets[this.ppKey(h.id as string)] = passphrase
+      if (typeof proxySecret === 'string' && proxySecret) newSecrets[this.proxyKey(h.id as string)] = proxySecret
     }
     // 非空备份却一条有效主机都没有:多半是别的应用 / 坏文件,不能当成「恢复成空列表」
     // 把现有主机和密码全删光。
@@ -568,7 +570,7 @@ export class HostStore {
     // 没有 OS 加密时 persist() 会跳过钥匙库:带密码的备份导入后看着成功,重启后
     // 密码全没。和 save() 一样直接报 secrets-unavailable,不动现有数据。
     if (Object.keys(newSecrets).length > 0 && !safeStorage.isEncryptionAvailable()) {
-      throw new Error('secrets-unavailable: no OS encryption, secrets not stored')
+      throw new Error('secrets-unavailable')
     }
     // An import replaces *everything*. If the write fails, leave both stores
     // and both "unreadable" guards exactly as they were — in particular, do not
@@ -618,7 +620,7 @@ export class HostStore {
     await this.ensureLoaded()
     if (this.locked) throw new Error('app-locked')
     // 读不出来的主机列表不能导成空配置覆盖用户的 ~/.ssh/config。
-    if (this.hostsLoadFailed) throw new Error('hosts-load-failed: hosts.json could not be read')
+    if (this.hostsLoadFailed) throw new Error('hosts-load-failed')
     return buildSshConfig(this.hosts)
   }
 }

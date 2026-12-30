@@ -1019,7 +1019,7 @@ async function importSshConfig(): Promise<void> {
 function backupErr(err: string | undefined, fallbackKey: 'set.sec.exportFail' | 'set.sec.importFail'): string {
   if (err === 'app-locked') return t('app.locked')
   if (err === 'invalid-backup') return t('set.sec.invalidBackup')
-  return err ?? t(fallbackKey)
+  return mainErrorOr(err, fallbackKey, t)
 }
 async function exportHostsJson(): Promise<void> {
   const r = await window.api.hosts.exportJson()
@@ -1049,7 +1049,7 @@ async function exportAllData(): Promise<void> {
   backupBusy.value = true
   try {
     const r = await window.api.data.exportAll()
-    if (!r.ok && !r.canceled) toast(r.error ?? t('set.sec.exportFail'), 'error')
+    if (!r.ok && !r.canceled) toast(backupErr(r.error, 'set.sec.exportFail'), 'error')
     else if (r.ok) toast(t('set.sec.exportedAll'), 'success')
   } finally {
     backupBusy.value = false
@@ -1063,10 +1063,7 @@ async function importAllData(): Promise<void> {
   try {
     const r = await window.api.data.importAll()
     if (!r.ok && !r.canceled) {
-      toast(
-        r.error === 'invalid-backup' ? t('set.sec.invalidBackup') : (r.error ?? t('set.sec.importFail')),
-        'error'
-      )
+      toast(backupErr(r.error, 'set.sec.importFail'), 'error')
     } else if (r.ok) {
       await Promise.all([store.loadHosts(), store.loadSnippets(), store.loadSnapshots(), store.loadTransferHistory()])
       toast(t('set.sec.importedAll'), 'success')

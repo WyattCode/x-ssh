@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { parseJson, readDurable, writeDurable } from './durableFile'
+import { hostKeyName } from '../shared/hostKey'
 import type { KnownHostEntry } from '../shared/types'
 
 type HostKeyRec = { fps: string[]; firstSeen?: number }
@@ -46,7 +47,21 @@ export class KnownHosts {
       // Migrate legacy forms: bare string → {fp} → {fps: [...]}.
       for (const [key, val] of Object.entries(raw)) {
         const rec = normalizeRec(val)
-        if (rec) this.map[key] = rec
+        if (!rec) continue
+        // 旧文件里的键没归一化过(Example.COM:22 / [::1]:22):按现行 key 规则重排,
+        // 撞到同一个键就把指纹合并 —— 否则旧条目永远认不出来、也删不掉。
+        const colon = key.lastIndexOf(':')
+        const port = Number(key.slice(colon + 1)) || 22
+        const host = colon > 0 ? key.slice(0, colon) : key
+        const k = KnownHosts.key(host, port)
+        const prev = this.map[k]
+        if (prev) {
+          const fps = [...prev.fps]
+          for (const fp of rec.fps) if (!fps.includes(fp)) fps.push(fp)
+          this.map[k] = { fps, firstSeen: prev.firstSeen ?? rec.firstSeen }
+        } else {
+          this.map[k] = rec
+        }
       }
     } catch {
       this.map = {}
@@ -68,9 +83,7 @@ export class KnownHosts {
   static key(host: string, port: number): string {
     // 主机名大小写不敏感、IPv6 的方括号不属于主机名:不归一化时 `Example.COM` 与
     // `example.com`(或 `[::1]` 与 `::1`)各存一条,信任了也认不出来。
-    let h = host.trim().toLowerCase()
-    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1)
-    return `${h}:${port || 22}`
+    return hostKeyName(host, port)
   }
 
   /** Primary (oldest-listed) fingerprint, if any — used as "is anything recorded?". */

@@ -53,6 +53,12 @@ export const MAIN_ERROR_KEYS: Record<string, string> = {
   'bad-input': 'err.badInput',
   'keygen-failed': 'err.keygenFailed',
 
+  // hosts.json / secrets vault / known_hosts unreadable (export, backup, import)
+  'hosts-load-failed': 'err.hostsLoadFailed',
+  'secrets-unreadable': 'err.secretsUnreadable',
+  'secrets-unavailable': 'err.secretsUnavailable',
+  'known-hosts-unreadable': 'err.knownHostsUnreadable',
+
   // in-app update checks (stable codes from src/main/updater.ts classifyUpdateError;
   // raw exception text stays in the main-process log and never reaches the UI)
   'update-channel-404': 'err.updateChannel404',

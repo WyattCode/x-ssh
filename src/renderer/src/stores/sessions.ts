@@ -24,6 +24,7 @@ import {
   shouldReviveOnOnline
 } from '../lib/reconnect'
 import { isCancelled, formatTransferError } from '../lib/transferFormat'
+import { hostKeyName } from '../../../shared/hostKey'
 import { liveSnippetSessionId } from '../lib/snippetSession'
 import { hasLiveConnectedPane, closeOthersNeedsConfirm } from '../lib/snapshotGuard'
 import { closeAllNeedsConfirm } from '../lib/tabCloseGuard'
@@ -991,10 +992,9 @@ export const useSessions = defineStore('sessions', {
     /** Whether a host:port key has ever been recorded (trusted once). */
     hostKeyKnown(host: string, port: number): boolean {
       // 和 main 的 KnownHosts.key 同一套归一化(trim、小写、去掉 IPv6 方括号):
-      // 列表里的 host 是归一化后的,`Example.COM` 不归一化会认不出已信任的 `example.com`。
-      let h = host.trim().toLowerCase()
-      if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1)
-      return this.knownHosts.some((k) => k.host === h && (k.port || 22) === (port || 22))
+      // 旧文件里没归一化过的条目也要认得出。
+      const want = hostKeyName(host, port)
+      return this.knownHosts.some((k) => hostKeyName(k.host, k.port || 22) === want)
     },
 
     async loadSftpBookmarks(): Promise<void> {

@@ -613,7 +613,10 @@ export class KeyManager {
   /** 写私钥文件:先写同目录临时文件再 rename —— 写失败(磁盘满等)不会在 keys/ 里
    *  留下半截私钥被 list() 当成一把密钥。 */
   private async writePrivateKey(path: string, data: string | Buffer): Promise<void> {
-    const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+    // Hidden temp name: shouldSkipKeyFile skips dotfiles, so a crash between the
+    // write and the rename never leaves a file list() would show as a key.
+    const dir = path.slice(0, path.length - basename(path).length)
+    const tmp = `${dir}.${basename(path)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
     try {
       await writeFile(tmp, data, { mode: 0o600 })
       await rename(tmp, path)

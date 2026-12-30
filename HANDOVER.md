@@ -35,11 +35,21 @@
 - **终端占键盘时右键菜单提示错误**(P3):`inTerminal` 时不写 Enter / Delete,编辑写 `Ctrl+Shift+E`。
 - **`lastSessions` / `deadFor` 留着已删主机的会话**(P3):按 `hosts` 清理。
 
+## 复核后补修(差异复核 6 条,`5dbe203` 之上)
+
+- **`KnownHosts.key` 归一化没用到旧数据与渲染层查找**(P2):`loadOnce` 把旧键按现行规则重排(冲突时合并指纹);新增共享 `hostKeyName`,渲染层 `hostKeyKnown` / `PaneNode` 旧指纹查找两边都归一化。
+- **新错误码在设置页显示成 `raw-error:`**(P2/P3):`exportJson` / `exportSshConfig` / `importJson` 改抛裸码(`hosts-load-failed` / `secrets-unreadable` / `secrets-unavailable`);`MAIN_ERROR_KEYS` + 三语 i18n 新增 `hosts-load-failed` / `secrets-unreadable` / `secrets-unavailable` / `known-hosts-unreadable`;设置页 `backupErr` 与整包导出 / 导入都走 `mainErrorOr`。
+- **Android 搜索组词状态在清空 / 关闭后不复位**(P2/P3):平板清空按钮与失焦时复位 `searchComposing` / `searchIme`;HomeScreen 在 `searching` 关闭或 `query` 变空时复位。
+- **`importJson` 会把非字符串密码写进钥匙库**(P3):只收字符串值(否则下次启动整库形状校验失败)。
+- **`writePrivateKey` 临时文件会被 `list()` 当成密钥**(P3):临时文件名改为隐藏文件(`.<name>.<pid>.<uuid>.tmp`,`shouldSkipKeyFile` 跳过点文件)。
+- **整包备份仍把读不出来的 `known_hosts` 导成 `[]`**(P3):`buildBackupPayload` / `dataExportAll` 在 `knownHosts.status().loadFailed` 时抛 `known-hosts-unreadable`。
+
 ## 验证
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52659608114`(`5dbe203`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
