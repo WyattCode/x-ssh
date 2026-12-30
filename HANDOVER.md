@@ -22,7 +22,7 @@
 - iOS:`swiftc -parse TerminalModel.swift` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、import、成员初始化顺序)。
 - 未改桌面 / Rust;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52824351857`(`beae557`)成功;`main` CI `52824991879`(`52ae9c9`,M3.291 复核修复)成功。
+- `main` CI `52824351857`(`beae557`)成功;`main` CI `52824991879`(`52ae9c9`,M3.291 复核修复)成功;`main` CI `52826216779`(`75e06aa`,Snippets / Snapshots 最后一条可删)成功。
 
 ## 复核结果
 
