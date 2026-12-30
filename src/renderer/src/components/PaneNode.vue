@@ -97,12 +97,13 @@ const failHost = computed(
 const failPort = computed(
   () => (hostKeyRejected.value && pane.value?.hostKeyPort) || pane.value?.params.port || 22
 )
-const failUser = computed(
-  () =>
-    (hostKeyRejected.value && pane.value?.params.jump?.username) ||
-    pane.value?.params.username ||
-    ''
-)
+const failUser = computed(() => {
+  const p = pane.value
+  // 只有被拒的密钥确实属于跳板机(keyHost 与目标地址不同)时才用跳板机的用户名;
+  // 目标自己的 host key 被拒时仍显示目标用户名。
+  const viaJump = !!p && !!p.hostKeyHost && p.hostKeyHost !== p.params.host
+  return (hostKeyRejected.value && viaJump && p?.params.jump?.username) || p?.params.username || ''
+})
 
 /** The trust write is in flight: keep the button disabled and say so. */
 const trusting = computed(() => isTrustingPane(pane.value?.id ?? ''))
@@ -140,7 +141,10 @@ function onDividerDown(e: PointerEvent, i: number): void {
   const startRatio = sizes[i] / pair
   const move = (ev: PointerEvent): void => {
     const p = split.value!.dir === 'row' ? ev.clientX : ev.clientY
-    store.resizePane(props.tab.id, props.path, i, startRatio + (p - start) / span)
+    // setPaneRatio 的 ratio 是「这一对里的比例」:sizes[i] = pair * r,所以指针位移
+    // (p - start) px 对应的比例增量是 (p - start) / (span * pair),不是 / span ——
+    // 否则三栏以上时分隔条只跟指针走 pair 倍的距离。
+    store.resizePane(props.tab.id, props.path, i, startRatio + (p - start) / (span * pair))
   }
   const up = (): void => {
     window.removeEventListener('pointermove', move)

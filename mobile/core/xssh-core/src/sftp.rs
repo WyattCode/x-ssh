@@ -68,22 +68,61 @@ async fn step_timeout<F: Future>(future: F) -> Result<F::Output, SshError> {
 
 const OWNER_MAGIC: &[u8] = b"XSSH-STAGING-V1\n";
 const STAGING_TTL: u64 = 24 * 60 * 60;
+/// POSIX NAME_MAX: the marker content is MAGIC + target basename, never longer than this.
+const MAX_TARGET_NAME: usize = 255;
 
 struct OwnedNames {
-    target: String,
+    /// Target basename: legacy markers carry it in the file name, short (current)
+    /// markers carry it in the marker content (see [`marker_target`]).
+    target: Option<String>,
     part: String,
     backup: String,
     marker: String,
 }
 
-// Legacy suffixes without a marker are never evidence of ownership.
+/// Current staging names: fixed short names, so the target basename is never
+/// lengthened. Appending a 44-byte suffix to a basename near NAME_MAX (255
+/// bytes, e.g. long CJK / emoji names) made the server reject the staging
+/// CREATE (ENAMETOOLONG) and uploads failed with cannot-create-upload-temp.
+/// The target name lives inside the marker content instead.
+fn staging_names(id: &str) -> (String, String, String) {
+    (format!(".xssh-part-{id}"), format!(".xssh-old-{id}"), format!(".xssh-owner-{id}"))
+}
+
+/// Marker content: MAGIC + target basename (utf-8). sweep_owned restores a
+/// backup under this name, so it must survive in the marker.
+fn marker_content(target: &str) -> Vec<u8> {
+    let name = target.rsplit('/').next().unwrap_or(target);
+    let mut buf = Vec::with_capacity(OWNER_MAGIC.len() + name.len());
+    buf.extend_from_slice(OWNER_MAGIC);
+    buf.extend_from_slice(name.as_bytes());
+    buf
+}
+
+/// Target basename from a current-format marker's content; None if it is not a
+/// valid plain file name (a partial write before the name landed, or garbage).
+fn marker_target(content: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(content.strip_prefix(OWNER_MAGIC)?).ok()?;
+    is_plain_entry_name(name).then(|| name.to_owned())
+}
+
+// Legacy suffixes without a marker are never evidence of ownership. Legacy
+// markers (`{target}.xssh-owner-{id}`) are still recognised so litter left by
+// older versions is swept too.
 fn owned_names(marker: &str) -> Option<OwnedNames> {
+    if let Some(id) = marker.strip_prefix(".xssh-owner-") {
+        if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let (part, backup, _) = staging_names(id);
+        return Some(OwnedNames { target: None, part, backup, marker: marker.to_owned() });
+    }
     let (target, id) = marker.rsplit_once(".xssh-owner-")?;
     if target.is_empty() || target == "." || target == ".." || target.contains('/') || id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     Some(OwnedNames {
-        target: target.to_owned(),
+        target: Some(target.to_owned()),
         part: format!("{target}.xssh-part-{id}"),
         backup: format!("{target}.xssh-old-{id}"),
         marker: marker.to_owned(),
@@ -93,8 +132,14 @@ fn owned_names(marker: &str) -> Option<OwnedNames> {
 /// The full owner magic, or a prefix of it: a marker whose writer was killed /
 /// timed out between CREATE and the magic write is 0 bytes (or partial) and
 /// would otherwise never be swept — permanent litter in the user's directory.
+/// A complete marker is MAGIC + target name, so anything starting with the
+/// magic is ours too.
 fn marker_is_ours(magic: &[u8]) -> bool {
-    magic == OWNER_MAGIC || (magic.len() < OWNER_MAGIC.len() && OWNER_MAGIC.starts_with(magic))
+    if magic.len() <= OWNER_MAGIC.len() {
+        OWNER_MAGIC.starts_with(magic)
+    } else {
+        magic.starts_with(OWNER_MAGIC)
+    }
 }
 
 fn expired_owned(magic: &[u8], lease_mtime: u64, artifact_mtime: u64, server_now: u64, active: bool) -> bool {
@@ -227,7 +272,7 @@ impl Sftp {
     /// The probe mtime comes from this server, never from the phone's wall clock.
     /// If the server refuses a probe or omits mtimes, cleanup is disabled.
     async fn server_now(&self, dir: &str) -> Option<u64> {
-        let (mut file, temp, marker, mut lease) = self.create_temp(&join(dir, ".xssh-clock"), Some(0o600)).await?;
+        let (mut file, temp, _backup, marker, mut lease) = self.create_temp(&join(dir, ".xssh-clock"), Some(0o600)).await?;
         let now = file.metadata().await.ok().and_then(|m| m.mtime).map(u64::from);
         let _ = file.shutdown().await;
         let _ = lease.shutdown().await;
@@ -246,18 +291,19 @@ impl Sftp {
             let marker = join(dir, &names.marker);
             let active = active_uploads().lock().unwrap_or_else(|e| e.into_inner()).contains(&marker);
             // A marker left by an interrupted create_temp may be shorter than the
-            // magic (even 0 bytes); anything longer than the magic is not ours.
-            if active || owner.size > OWNER_MAGIC.len() as u64 { continue; }
+            // magic (even 0 bytes); a complete one is MAGIC + target name.
+            if active || owner.size > (OWNER_MAGIC.len() + MAX_TARGET_NAME) as u64 { continue; }
             // Re-stat without following symlinks, then read a bounded marker.
             let Ok(meta) = self.session.symlink_metadata(marker.clone()).await else { continue; };
             if !meta.file_type().is_file() || meta.file_type().is_symlink() { continue; }
             let lease_mtime = meta.mtime.map(u64::from).unwrap_or(0);
             let Ok(mut lease) = self.session.open(marker.clone()).await else { continue; };
             let mut magic = Vec::new();
-            let read = (&mut lease).take((OWNER_MAGIC.len() + 1) as u64).read_to_end(&mut magic).await;
+            let read = (&mut lease).take((OWNER_MAGIC.len() + MAX_TARGET_NAME + 1) as u64).read_to_end(&mut magic).await;
             let _ = lease.shutdown().await;
             if read.is_err() { continue; }
             if !expired_owned(&magic, lease_mtime, lease_mtime, now, active) { continue; }
+            let target_name = names.target.clone().or_else(|| marker_target(&magic));
             for (name, backup) in [(&names.part, false), (&names.backup, true)] {
                 let artifact = join(dir, name);
                 let Ok(meta) = self.session.symlink_metadata(artifact.clone()).await else { continue; };
@@ -267,7 +313,10 @@ impl Sftp {
                 let current = self.session.symlink_metadata(marker.clone()).await.ok();
                 if current.and_then(|m| m.mtime).map(u64::from) != Some(lease_mtime) { continue; }
                 let result = if backup {
-                    let target = join(dir, &names.target);
+                    // Target name unknown (marker interrupted before the name landed):
+                    // keep the backup — it is the only copy and we cannot rename it back.
+                    let Some(target_name) = target_name.as_deref() else { continue; };
+                    let target = join(dir, target_name);
                     let exists = match self.session.symlink_metadata(target.clone()).await {
                         Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => Some(true),
                         Ok(_) => None,
@@ -356,17 +405,21 @@ impl Sftp {
         &self,
         target: &str,
         permissions: Option<u32>,
-    ) -> Option<(russh_sftp::client::fs::File, String, String, russh_sftp::client::fs::File)> {
+    ) -> Option<(russh_sftp::client::fs::File, String, String, String, russh_sftp::client::fs::File)> {
         use russh_sftp::protocol::{FileAttributes, OpenFlags};
+        let dir = parent(target);
+        let content = marker_content(target);
         for _ in 0..4 {
             let id = unique_suffix();
-            let temp = format!("{target}.xssh-part-{id}");
-            let marker = format!("{target}.xssh-owner-{id}");
+            let (temp_name, backup_name, marker_name) = staging_names(&id);
+            let temp = join(&dir, &temp_name);
+            let backup = join(&dir, &backup_name);
+            let marker = join(&dir, &marker_name);
             let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
             let owner_attrs = FileAttributes { permissions: Some(0o600), ..Default::default() };
             let Ok(mut lease) = self.session.open_with_flags_and_attributes(marker.clone(), flags, owner_attrs).await else { continue; };
             if async {
-                lease.write_all(OWNER_MAGIC).await?;
+                lease.write_all(&content).await?;
                 lease.flush().await
             }.await.is_err() {
                 let _ = lease.shutdown().await;
@@ -375,7 +428,7 @@ impl Sftp {
             }
             let attributes = FileAttributes { permissions: permissions.map(|p| p & 0o7777), ..Default::default() };
             match self.session.open_with_flags_and_attributes(temp.clone(), flags, attributes).await {
-                Ok(file) => return Some((file, temp, marker, lease)),
+                Ok(file) => return Some((file, temp, backup, marker, lease)),
                 Err(_) => {
                     let _ = lease.shutdown().await;
                     let _ = self.session.remove_file(marker).await;
@@ -448,7 +501,7 @@ impl Sftp {
             // 整个上传期间 0600 的私钥 / 凭据文件的新内容是按服务端默认(通常 0644)躺在磁盘上的。
             //
             // Refuse if staging is unavailable: direct writes can destroy the original.
-            let (mut file, temp, marker, mut lease) = require_staging(
+            let (mut file, temp, backup, marker, mut lease) = require_staging(
                 step_timeout(self.create_temp(&target, previous.as_ref().and_then(|m| m.permissions))).await?
             )?;
 
@@ -517,7 +570,6 @@ impl Sftp {
             // 原来是先删目标再改名 —— 中间掉线或改名失败,原文件就没了。
             // 现在是**先把旧文件改名成备份、新文件改名过去、成功了才删备份**;
             // 新文件没能就位就把备份改回来,原文件任何时候都找得回。
-            let backup = format!("{target}.xssh-old-{}", marker.rsplit_once(".xssh-owner-").unwrap().1);
             let had_target = previous.is_some();
             let moved = step_timeout(self.session.rename(target.clone(), backup.clone())).await;
             let moved_aside = matches!(moved, Ok(Ok(())));
@@ -617,15 +669,27 @@ mod tests {
         assert!(!ok("a\0b"));
     }
 
-    use super::{join, parent, unique_suffix, require_staging, owned_names, expired_owned, backup_cleanup, BackupCleanup, OWNER_MAGIC};
+    use super::{join, parent, unique_suffix, require_staging, owned_names, marker_content, marker_target, expired_owned, backup_cleanup, BackupCleanup, OWNER_MAGIC};
 
     #[test]
     fn b19_cleanup_requires_ownership_and_server_age_for_parts_and_backups() {
         let id = "0123456789abcdef0123456789abcdef";
-        let owner = format!("report.xssh-owner-{id}");
+        // 新格式:固定短名,目标名在标记内容里(不再拼进临时名,长文件名不会超 NAME_MAX)。
+        let owner = format!(".xssh-owner-{id}");
         let names = owned_names(&owner).unwrap();
-        assert_eq!(names.part, format!("report.xssh-part-{id}"));
-        assert_eq!(names.backup, format!("report.xssh-old-{id}"));
+        assert_eq!(names.part, format!(".xssh-part-{id}"));
+        assert_eq!(names.backup, format!(".xssh-old-{id}"));
+        assert!(names.target.is_none());
+        let content = marker_content("/home/u/报告.txt");
+        assert_eq!(marker_target(&content).as_deref(), Some("报告.txt"));
+        assert!(expired_owned(&content, 1, 1, 90000, false));
+        assert!(marker_target(OWNER_MAGIC).is_none());
+        assert!(marker_target(&marker_content("/home/u/..")).is_none());
+        // 旧格式(遗留)仍认得出,目标名在文件名里。
+        let legacy = owned_names(&format!("report.xssh-owner-{id}")).unwrap();
+        assert_eq!(legacy.target.as_deref(), Some("report"));
+        assert_eq!(legacy.part, format!("report.xssh-part-{id}"));
+        assert_eq!(legacy.backup, format!("report.xssh-old-{id}"));
         assert!(expired_owned(OWNER_MAGIC, 1, 1, 90000, false));
         assert!(!expired_owned(b"user file", 1, 1, 90000, false));
         assert!(!expired_owned(OWNER_MAGIC, 89999, 1, 90000, false));

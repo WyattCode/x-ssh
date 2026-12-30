@@ -91,6 +91,10 @@ class FakePage {
     this.clears++
     this.version++
   }
+  addGlyph(g: { texturePage: number }): void {
+    this.glyphs.push(g)
+    this.version++
+  }
 }
 
 class FakeAtlas {
@@ -299,7 +303,13 @@ describe('webglAtlasPatch', () => {
     expect(atlas._cacheMapCombined.clears).toBe(1)
     expect(atlas._didWarmUp).toBe(false)
     expect(atlas.__xsshPageLayoutVersion).toBe(1)
-    // 再清一次(字形还在)仍然清
+    // 刚清完、还没加新字形:图集已经空了,再清不动。addon 的 Page.clear() 不清 _glyphs,
+    // 不能拿 glyphs.length 判空(那样「已空」永远不成立,早退永远走不到)。
+    atlas.clearTexture()
+    expect(atlas.pages.every((p) => p.clears === 1)).toBe(true)
+    expect(atlas.__xsshPageLayoutVersion).toBe(1)
+    // 加了新字形之后再清:照常清并让布局版本变化
+    atlas.pages[0].addGlyph({ texturePage: 0 })
     atlas.clearTexture()
     expect(atlas.pages.every((p) => p.clears === 2)).toBe(true)
     expect(atlas.__xsshPageLayoutVersion).toBe(2)

@@ -252,9 +252,7 @@ export const PRESET_BY_ID: Record<string, TerminalPreset> = Object.fromEntries(
 
 /** Returns the xterm theme for (app theme mode, saved terminalTheme id). */
 export function themeFor(mode: 'light' | 'dark', custom?: string): TerminalPalette {
-  if (custom) {
-    const p = PRESET_BY_ID[custom]
-    if (p) return p.palette
-  }
+  // 只认自有键:'constructor' / 'toString' 之类的原型键会取到真值,再返回 undefined 的 palette。
+  if (custom && Object.hasOwn(PRESET_BY_ID, custom)) return PRESET_BY_ID[custom].palette
   return mode === 'light' ? systemLight : systemDark
 }

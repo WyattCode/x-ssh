@@ -133,8 +133,11 @@ async function add(): Promise<void> {
   // this, a second press while the first add awaits IPC starts a duplicate
   // forward / a racing save.
   if (busy.value) return
-  const lp = Number(form.localPort)
-  const rp = Number(form.remotePort)
+  // 只认十进制数字:Number('1e3') / Number('0x16') / Number(' 80 ') 都能过 Number.isInteger,
+  // 却会在另一个端口上开转发(和 target.ts 的端口解析规则保持一致)。
+  const portNum = (s: string): number => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : NaN)
+  const lp = portNum(form.localPort)
+  const rp = portNum(form.remotePort)
   if (!Number.isInteger(lp) || lp < 1 || lp > 65535 || (form.mode !== 'dynamic' && (!Number.isInteger(rp) || rp < 1 || rp > 65535))) {
     err.value = t('fw.badPort')
     return

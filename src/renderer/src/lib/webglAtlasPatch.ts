@@ -40,6 +40,9 @@ type AtlasGlyphPage = AtlasPage & {
   glyphs: { texturePage: number }[]
   percentageUsed?: number
   clear?: () => void
+  addGlyph?: (glyph: unknown) => void
+  /** Set by the patched clear()/addGlyph(): the page was cleared and no glyph was added since. */
+  __xsshCleared?: boolean
 }
 type Atlas = { pages: AtlasGlyphPage[]; __xsshPageLayoutVersion?: number }
 
@@ -76,6 +79,7 @@ interface GlyphRendererProto {
 
 const GLYPH_PATCHED = '__xsshAtlasPatched'
 const ATLAS_PATCHED = '__xsshAtlasClassPatched'
+const PAGE_PATCHED = '__xsshPageClassPatched'
 
 function bumpLayoutVersion(atlas: AtlasInternals): void {
   atlas.__xsshPageLayoutVersion = (atlas.__xsshPageLayoutVersion ?? 0) + 1
@@ -106,13 +110,37 @@ export function patchTextureAtlas(atlas: object): boolean {
     if (typeof a._onAddTextureAtlasCanvas?.fire !== 'function') return false
     const first = a.pages?.[0]
     if (!first || typeof first.clear !== 'function') return false
-    const PageCtor = (Object.getPrototypeOf(first) as { constructor?: new (doc: unknown, size: number) => AtlasGlyphPage })
-      .constructor
+    const pageProto = Object.getPrototypeOf(first) as (AtlasGlyphPage & {
+      constructor?: new (doc: unknown, size: number) => AtlasGlyphPage
+      [PAGE_PATCHED]?: boolean
+    }) | null
+    const PageCtor = pageProto?.constructor
     if (!PageCtor) return false
+    // Page.clear() only resets the canvas / currentRow / fixedRows — it does not
+    // empty _glyphs, so `glyphs.length === 0` is false forever after the first
+    // glyph. Track "cleared and nothing added since" on the page instead (a
+    // merged page is built from glyphs directly and carries no flag, so it still
+    // counts as content).
+    if (pageProto && !pageProto[PAGE_PATCHED] && typeof pageProto.clear === 'function') {
+      const stockClear = pageProto.clear
+      const stockAddGlyph = typeof pageProto.addGlyph === 'function' ? pageProto.addGlyph : undefined
+      pageProto[PAGE_PATCHED] = true
+      pageProto.clear = function (this: AtlasGlyphPage) {
+        stockClear.call(this)
+        this.__xsshCleared = true
+      }
+      if (stockAddGlyph) {
+        pageProto.addGlyph = function (this: AtlasGlyphPage, glyph: unknown) {
+          this.__xsshCleared = false
+          return stockAddGlyph.call(this, glyph)
+        }
+      }
+    }
 
     proto[ATLAS_PATCHED] = true
     proto.clearTexture = function (this: AtlasInternals) {
-      if (!this.pages.every((p) => p.glyphs.length === 0)) {
+      const empty = (p: AtlasGlyphPage): boolean => p.__xsshCleared === true || p.glyphs.length === 0
+      if (!this.pages.every(empty)) {
         for (const p of this.pages) p.clear?.()
         this._cacheMap?.clear()
         this._cacheMapCombined?.clear()

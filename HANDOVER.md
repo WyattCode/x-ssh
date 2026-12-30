@@ -1,3 +1,29 @@
+# 会话记录:M3.283(2026-12-30,全面审查项目:Rust terminal.rs / sftp.rs + 桌面 ForwardsPage / PaneNode / renderer lib 审查 + 修复 6 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) Rust `xssh-core/src/terminal.rs`(VT 解析 / 屏幕缓冲 / 选区 / 同步更新)与 `sftp.rs`(路径 / 暂存上传 / sweep / 列目录);2) 桌面 `ForwardsPage.vue`、`PaneNode.vue` 与 renderer `lib/` 未审 helper(`reconnect` / `shortcuts` / `imeBridge` / `imeSync` / `target` / `transferFormat` / `highlight` / `terminalThemes` / `webglAtlasPatch`)。确认 Rust 1 条(P3)+ 桌面 5 条(P2 1 / P3 4),全部修复(6 条)。
+
+## 改动
+
+### 桌面(`PaneNode.vue` / `ForwardsPage.vue` / `terminalThemes.ts` / `webglAtlasPatch.ts`)
+- **分屏分隔条拖动比例漏了「这一对的占比」**(P2,`PaneNode.vue`):`setPaneRatio` 的 ratio 是这对里的比例(`sizes[i] = pair * r`),指针位移对应的增量应为 `(p - start) / (span * pair)`;原来除以 `span`,三栏以上时分隔条只跟指针走 `pair` 倍的距离、和光标错位。
+- **目标自己的 host key 被拒时失败卡片显示跳板机用户名**(P3,`PaneNode.vue`):`failUser` 只在 `hostKeyHost` 与目标地址不同(确实是被拒的跳板跳)时才用 `params.jump.username`,否则用目标用户名。
+- **端口输入框接受 `1e3` / `0x16` / 带空格**(P3,`ForwardsPage.vue`):只认 `/^\d+$/`(trim 后)的十进制数字,再转 `Number`(与 `target.ts` 的端口解析规则一致)。
+- **`themeFor` 对原型键返回 `undefined` 主题**(P3,`terminalThemes.ts`):`PRESET_BY_ID` 查表改为 `Object.hasOwn`,设置里的 `constructor` / `toString` 之类不再取到 `undefined` 的 palette。
+- **图集 `clearTexture` 的「已空」判定永远不成立**(P3,`webglAtlasPatch.ts`):addon-webgl 0.18 的 `Page.clear()` 不清 `_glyphs`,清过一次后 `glyphs.length` 仍 > 0,早退不可达、每次 `clearTextureAtlas()` 都全清并让共享图集的所有终端重建渲染模型。改为给页原型打补丁:清过的页记 `__xsshCleared`(补丁的 `clear` 置真、`addGlyph` 置假),`clearTexture` 用「已清过或从未有字形」判空(合并页没有标记且 `glyphs` 非空,仍会清)。更新对应单测。
+
+### 核心(Rust,`xssh-core/src/sftp.rs`)
+- **长文件名(>211 字节,NAME_MAX 内)上传失败**(P3):暂存名原来是在目标名后拼 `.xssh-part-{id}` / `.xssh-owner-{id}` / `.xssh-old-{id}`(加 42–44 字节),目标名 212–255 字节(长中文 / emoji 文件名)时服务器拒绝创建暂存文件(ENAMETOOLONG),报 `cannot-create-upload-temp`。改为同目录固定短名 `.xssh-part-{id}` / `.xssh-old-{id}` / `.xssh-owner-{id}`,目标文件名写进标记内容(`MAGIC + 目标名`),`sweep_owned` 从标记内容取回目标名;旧格式标记(`{target}.xssh-owner-{id}`)仍被识别以清理遗留;标记被中断(内容只有 MAGIC / 目标名非法)时保留备份不误删,只清可删的临时文件。`create_temp` 一并返回备份路径。补单测(短名解析 / 标记内容→目标名 / 旧格式兼容 / 非法目标名)。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
+- Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored)+ 其余 1 通过;`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 未改 Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.282(2026-12-30,全面审查项目:Android Files.kt + 桌面 sessions store 余下部分审查 + 修复 8 条)
 
 ## 审查方式
