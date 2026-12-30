@@ -1,6 +1,7 @@
 import { ref, computed, watchEffect } from 'vue'
 import type { ThemePref } from '../../../shared/types'
 import { useI18n } from '../lib/i18n'
+import { mainErrorOr } from '../lib/mainError'
 import { useToast } from './toast'
 
 const { t } = useI18n()
@@ -62,7 +63,7 @@ async function setPref(next: ThemePref): Promise<void> {
     // applied now and revert on the next launch.
     if (!r.ok) {
       pref.value = confirmedPref
-      toast(r.error ?? t('app.themeFail'), 'error')
+      toast(mainErrorOr(r.error, 'app.themeFail', t), 'error')
       return
     }
     systemDark.value = r.dark

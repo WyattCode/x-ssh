@@ -356,10 +356,12 @@ fun App(devTarget: DevTarget? = null) {
                     ok
                 },
                 onDelete = { host ->
-                    if (persist(hosts.filterNot { it.id == host.id })) {
+                    val ok = persist(hosts.filterNot { it.id == host.id })
+                    if (ok) {
                         if (selectedId == host.id) selectedId = null
                         if (termHostId == host.id) termHostId = null
                     }
+                    ok
                 },
                 onTrustKey = { host, fingerprint ->
                     persist(hosts.map { if (it.id == host.id) it.withTrustedHostKey(fingerprint) else it })

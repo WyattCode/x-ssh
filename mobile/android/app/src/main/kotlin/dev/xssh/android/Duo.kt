@@ -126,7 +126,8 @@ fun DuoApp(
     onCloseTerminal: () -> Unit,
     /** 返回 false = 写盘失败(已提示):浮层留着让用户重试。 */
     onSave: (Host) -> Boolean,
-    onDelete: (Host) -> Unit,
+    /** 返回 false = 写盘失败:主机还在,别断开会话。 */
+    onDelete: (Host) -> Boolean,
     onTrustKey: (Host, String) -> Unit,
     onConnected: (String) -> Unit,
 ) {
@@ -598,9 +599,11 @@ fun DuoApp(
             danger = true,
             onConfirm = {
                 deleting = null
-                SessionRegistry.close(host.id)
-                if (termHostId == host.id) onCloseTerminal()
-                onDelete(host)
+                // 写盘成功才断开会话:删除失败时主机还在,活会话不能陪葬(同 Tablet)。
+                if (onDelete(host)) {
+                    SessionRegistry.close(host.id)
+                    if (termHostId == host.id) onCloseTerminal()
+                }
             },
             onDismiss = { deleting = null },
         )

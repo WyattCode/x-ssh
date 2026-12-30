@@ -1,3 +1,34 @@
+# 会话记录:M3.284(2026-12-30,全面审查项目:桌面 main index.ts 处理器与生命周期 + Android Components/Duo/ConnectGate 审查 + 修复 10 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `src/main/index.ts`(3650 行)的 IPC 处理器、窗口 / 应用生命周期、安全边界;2) Android `Components.kt` / `Duo.kt` / `ConnectGate.kt` 及与 `MainActivity.kt` / `Tablet.kt` / `TerminalScreen.kt` 的契约。确认桌面 9 条(P2 3 / P3 6;另有 1 条 Windows 关机推断项未改,记入已知)+ Android 1 条(P2),修复 10 条。
+
+## 改动
+
+### 桌面(`src/main/index.ts` / `src/main/ssh.ts` / `composables/theme.ts`)
+- **退出时外部编辑器最后一次保存被丢**(P2):`win.on('closed')` 启动的外部编辑最后推送(`closingEdits`)原来只在后台跑,`will-quit` 只等 `settings.flush()`(≤3s)就退出。现在把该 Promise 存到模块变量,`will-quit` 同时等 `settings.flush()` 与它(有挂起时上限 10s,否则 3s)。
+- **渲染进程崩溃 / reload 后主进程会话、转发、监听、传输泄漏**(P2):`render-process-gone` 触发 `win.reload()` 前先跑外部编辑 stop(最多 3s,把最后保存推上去),再只对崩溃时存在的 session id 调 `disconnect`(新增 `SshManager.sessionIds()` / `cancelAllTransfers()`),不会误杀 reload 后新开的会话。
+- **macOS `open-url` 冷启动 URL 被丢**(P2):`open-url` 在 ready 之前就会发出,监听器原来注册在 `whenReady` 回调里;移到模块顶层。
+- **`scheduleAutoBackup` 并发调用泄漏 interval**(P3):两次并发 `rescheduleBackup` 各自在 await 设置后赋值 `backupTimer`,先装的 interval 被覆盖成孤儿;读完设置后再清一次再赋值。
+- **`startWatchSync` 未钳制 `intervalSec`**(P3):超大 / 非有限值使 `setInterval` 溢出成 1ms 紧循环;钳制到 1..3600 秒(非有限 / ≤0 用 5)。
+- **`sftpEditExternal` / `sftpOpenWith` 的文件名检查不含 Windows 规则**(P3):`name` 会落到临时目录,原来只查 `basename(name) === name`,Windows 保留字符 / 冒号 ADS / 尾点可绕过;改用共享 `isSafeEntryName(name).ok`。
+- **`keysPublish` / `keysRevoke` 的 `withTempHosts` 不在错误边界内**(P3):`store.list()` 抛错(hosts.json 不可读)时 invoke 直接 reject,`PublishKeyDialog.vue` 无 catch,静默失败;两处加 try/catch → `keyFail(e)`。
+- **`themeSet` 泄漏内部原始错误字符串**(P3):写设置失败改回稳定码 `settings-write-failed`,`theme.ts` 用 `mainErrorOr(r.error, 'app.themeFail', t)` 映射。
+- **未设置权限处理器**(P3):Electron 默认放行 permission 请求;`whenReady` 里对 `session.defaultSession` 安装 `setPermissionRequestHandler` / `setPermissionCheckHandler` 一律拒绝(渲染层不用任何需权限的 Web API,剪贴板 / 文件对话框都走 IPC)。
+- 未改(推断,记入已知):Windows 关机时 `minimizeToTray` 的 `close` preventDefault 是否拦关机取决于 Electron 是否在会话结束时触发 `close`(文档只写 `query-session-end`),未确认,暂不动。
+
+### Android(`Duo.kt` / `MainActivity.kt`)
+- **Duo 删除主机写盘失败时仍先断活会话 / 关终端**(P2):`DuoApp` 的 `onDelete` 改为返回 `Boolean`(`MainActivity` 返回 `persist` 结果),写盘成功才 `SessionRegistry.close(host.id)` 与 `onCloseTerminal()`(与 Tablet 同一条路径)。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(`onDelete` 签名、调用点、返回类型、`persist` 返回 Boolean)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.283(2026-12-30,全面审查项目:Rust terminal.rs / sftp.rs + 桌面 ForwardsPage / PaneNode / renderer lib 审查 + 修复 10 条)
 
 ## 审查方式
@@ -21,7 +52,7 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
 - Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored)+ 其余 1 通过;`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 未改 Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52754559796`(`ca06122`,M3.282 复核修复)成功;`main` CI `52761089043`(`6210a18`)成功。
+- `main` CI `52754559796`(`ca06122`,M3.282 复核修复)成功;`main` CI `52761089043`(`6210a18`)成功;`main` CI `52764093327`(`3511e5a`,M3.283 复核修复)成功。
 
 ## 复核结果
 

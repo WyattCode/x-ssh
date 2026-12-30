@@ -210,6 +210,14 @@ export class SshManager {
     this.cancelledJobs.add(id)
     this.jobAborts.get(id)?.forEach((abort) => abort())
   }
+  /** Live session ids (snapshot): used to tear down exactly what a crashed renderer owned. */
+  sessionIds(): string[] {
+    return [...this.sessions.keys()]
+  }
+  /** Cancels every live transfer job (renderer crash / window teardown). */
+  cancelAllTransfers(): void {
+    for (const id of [...this.jobSession.keys()]) this.cancelTransfer(id)
+  }
 
   constructor(
     private readonly sender: WebContents,
@@ -2838,7 +2846,10 @@ export class SshManager {
     this.watchSyncs.set(watchId, state)
     await this.refreshWatchBaseline(state)
     if (!this.watchSyncs.get(watchId)) return watchId // stopped while priming
-    const interval = Math.max(1000, (intervalSec > 0 ? intervalSec : 5) * 1000)
+    // Clamp: an absurd / non-finite value overflows Node's timer max (~24.8
+    // days) and setInterval then fires every 1 ms — a tight SFTP polling loop.
+    const secs = Number.isFinite(intervalSec) && intervalSec > 0 ? Math.min(3600, Math.max(1, intervalSec)) : 5
+    const interval = secs * 1000
     state.timer = setInterval(() => void this.runWatchPass(watchId), interval)
     return watchId
   }

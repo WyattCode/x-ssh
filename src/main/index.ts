@@ -1,7 +1,7 @@
 import { publishKeyCommand } from '../shared/publicKey'
 import { renameNoReplace } from './localRename'
 import { LocalAccess } from './localAccess'
-import { app, shell, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, screen, Menu, Notification, Tray, globalShortcut, powerMonitor, clipboard, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog, nativeImage, nativeTheme, screen, Menu, Notification, Tray, globalShortcut, powerMonitor, clipboard, session, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { join, dirname, basename, isAbsolute, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -412,6 +412,16 @@ const pendingTargets: string[] = []
 let launchTargetFetchDone = false
 /** The active window's webContents, used to push late-arriving targets. */
 let targetSender: Electron.WebContents | null = null
+/** Pending last-push of external-edit saves started by win.on('closed'); will-quit awaits it. */
+let closingEdits: Promise<void> | null = null
+
+// macOS delivers protocol URLs via open-url, and emits it BEFORE 'ready' on a
+// cold launch — the listener must exist at module scope or that first URL is
+// lost (registering it inside whenReady() missed it).
+app.on('open-url', (_e, url) => {
+  const t = targetFromUrl(url)
+  if (t) pushLaunchTarget(t)
+})
 
 /** Hand a resolved target to the renderer (queued until the window is up). */
 function pushLaunchTarget(target: string): void {
@@ -708,6 +718,12 @@ async function scheduleAutoBackup(): Promise<void> {
   const enabled = (await settings.get<boolean>('autoBackup')) === true
   if (!enabled) return
   const hours = Math.max(1, (await settings.get<number>('autoBackupEveryHours')) || 24)
+  // A concurrent reschedule can install its timer while we awaited the two
+  // settings reads; clear it before assigning so no interval is orphaned.
+  if (backupTimer) {
+    clearInterval(backupTimer)
+    backupTimer = null
+  }
   backupTimer = setInterval(() => {
     void (async () => {
       const r = await writeAutoBackupSync()
@@ -1416,6 +1432,28 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
   win.webContents.on('render-process-gone', (_e, details) => {
     if (!reloadedOnce && details.reason !== 'clean-exit') {
       reloadedOnce = true
+      // The reloaded renderer comes back with no session ids: whatever this one
+      // owned would leak for the life of the window (authenticated sessions,
+      // forwards, watchers, transfers). Push pending external-edit saves first,
+      // then tear down exactly the sessions that existed now — not ones the
+      // reloaded renderer opens while the push is in flight.
+      const manager = sshManager
+      const ids = manager?.sessionIds() ?? []
+      const stops = [...editCleanups.values()]
+      editCleanups.clear()
+      activeEdits.clear()
+      const teardown = (): void => {
+        if (!manager) return
+        for (const id of ids) manager.disconnect(id)
+        manager.cancelAllTransfers()
+      }
+      if (!stops.length) teardown()
+      else {
+        void Promise.race([
+          Promise.all(stops.map((s) => s().catch(() => undefined))),
+          new Promise((r) => setTimeout(r, 3000))
+        ]).finally(teardown)
+      }
       win.reload()
     }
   })
@@ -1488,11 +1526,13 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
     // one last push BEFORE the session goes away — disposing first would turn
     // "saved in Notepad++" into a silently dropped save. Bounded: a dead
     // connection must not hang shutdown, and the sweep on next start collects
-    // whatever this leaves behind.
-    void Promise.race([
+    // whatever this leaves behind. will-quit awaits this promise so quitting
+    // does not cut the push off mid-flight.
+    closingEdits = Promise.race([
       Promise.all(stops.map((s) => s().catch(() => undefined))),
       new Promise((r) => setTimeout(r, 10_000))
-    ]).finally(closeSessions)
+    ]).then(() => undefined)
+    void closingEdits.finally(closeSessions)
   })
 }
 
@@ -2931,8 +2971,9 @@ function registerIpc(): void {
     IPC.sftpEditExternal,
     async (_e, sessionId: string, remotePath: string, name: string) => {
       try {
-        // `name` becomes a path segment under the temp dir — keep it one segment.
-        if (!name || name === '.' || name === '..' || basename(name) !== name) {
+        // `name` becomes a path segment under the temp dir — use the shared
+        // rules (Windows reserved chars / trailing dot / separators).
+        if (!isSafeEntryName(name).ok) {
           return { ok: false, error: 'invalid-name' }
         }
         // Refuse a stale setting BEFORE touching the network. The sibling
@@ -3067,8 +3108,9 @@ function registerIpc(): void {
   handle(IPC.sftpOpenWith, async (_e, sessionId: string, path: string, name: string, program?: string) => {
     try {
       const remotePath = path
-      // `name` becomes a path segment under the temp dir — keep it one segment.
-      if (!name || name === '.' || name === '..' || basename(name) !== name) {
+      // `name` becomes a path segment under the temp dir — use the shared
+      // rules (Windows reserved chars / trailing dot / separators).
+      if (!isSafeEntryName(name).ok) {
         return { ok: false, error: 'invalid-name' }
       }
       // Only an editor the user stored in settings may be launched from here;
@@ -3185,11 +3227,11 @@ function registerIpc(): void {
     // would show a theme that the next launch silently reverts.
     try {
       await settings.set('theme', value)
-    } catch (e) {
+    } catch {
       return {
         ok: false as const,
         dark: nativeTheme.shouldUseDarkColors,
-        error: (e as Error).message || 'theme-write-failed'
+        error: 'settings-write-failed'
       }
     }
     applyThemeSource(value)
@@ -3360,10 +3402,15 @@ function registerIpc(): void {
     }
     if (!pub) return { ok: false, code: 'no-pubkey' }
     if (!sshManager) return { ok: false, code: 'not-ready' }
-    const results = await withTempHosts(hostIds, async (sid) => {
-      const cmd = publishKeyCommand(pub)
-      await requireSshManager().execCommand(sid, cmd)
-    })
+    let results: { host: string; ok: boolean; error?: string }[]
+    try {
+      results = await withTempHosts(hostIds, async (sid) => {
+        const cmd = publishKeyCommand(pub)
+        await requireSshManager().execCommand(sid, cmd)
+      })
+    } catch (e) {
+      return keyFail(e)
+    }
     return { ok: true, results }
   })
 
@@ -3381,12 +3428,17 @@ function registerIpc(): void {
     if (!pub) return { ok: false, code: 'no-pubkey' }
     if (!sshManager) return { ok: false, code: 'not-ready' }
     const keyPart = pub.split(/\s+/).slice(0, 2).join(' ')
-    const results = await withTempHosts(hostIds, async (sid) => {
-      // if/fi (not a bare &&-chain) so a host without authorized_keys exits 0
-      // ("nothing to do") while a real failure (permissions, disk) exits non-zero.
-      const cmd = `k=${JSON.stringify(keyPart)}; if [ -f "$HOME/.ssh/authorized_keys" ]; then awk -v k="$k" 'index($0,k)==0' "$HOME/.ssh/authorized_keys" > "$HOME/.ssh/authorized_keys.xssh" && cat "$HOME/.ssh/authorized_keys.xssh" > "$HOME/.ssh/authorized_keys" && rm -f "$HOME/.ssh/authorized_keys.xssh"; fi`
-      await requireSshManager().execCommand(sid, cmd)
-    })
+    let results: { host: string; ok: boolean; error?: string }[]
+    try {
+      results = await withTempHosts(hostIds, async (sid) => {
+        // if/fi (not a bare &&-chain) so a host without authorized_keys exits 0
+        // ("nothing to do") while a real failure (permissions, disk) exits non-zero.
+        const cmd = `k=${JSON.stringify(keyPart)}; if [ -f "$HOME/.ssh/authorized_keys" ]; then awk -v k="$k" 'index($0,k)==0' "$HOME/.ssh/authorized_keys" > "$HOME/.ssh/authorized_keys.xssh" && cat "$HOME/.ssh/authorized_keys.xssh" > "$HOME/.ssh/authorized_keys" && rm -f "$HOME/.ssh/authorized_keys.xssh"; fi`
+        await requireSshManager().execCommand(sid, cmd)
+      })
+    } catch (e) {
+      return keyFail(e)
+    }
     return { ok: true, results }
   })
 
@@ -3491,6 +3543,12 @@ app.whenReady().then(async () => {
     Menu.setApplicationMenu(null)
   }
   registerIpc()
+  // Defense in depth: the renderer uses no permission-gated web APIs (clipboard
+  // and file dialogs go through IPC), and Electron's default handler grants
+  // permission requests. Deny everything explicitly.
+  const appSession = session.defaultSession
+  appSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  appSession.setPermissionCheckHandler(() => false)
   // VcXsrv needs ~15 s to bind :6000 on a cold start — much longer than a
   // remote clipboard read will wait. If one is installed, boot it now so the
   // first paste after ticking "X11 forwarding" already succeeds. Set
@@ -3539,11 +3597,8 @@ app.whenReady().then(async () => {
   } catch {
     /* protocol registration unsupported here — CLI -c still works */
   }
-  // macOS delivers protocol URLs via open-url rather than argv.
-  app.on('open-url', (_e, url) => {
-    const t = targetFromUrl(url)
-    if (t) pushLaunchTarget(t)
-  })
+  // (open-url is registered at module scope — it fires before 'ready' on a
+  // cold launch.)
   // macOS relaunches the app with a URL when already running.
   const initialTarget = readLaunchTarget(process.argv.slice(1))
   if (initialTarget) pendingTargets.push(initialTarget)
@@ -3641,8 +3696,12 @@ app.on('will-quit', (e) => {
   if (settingsFlushed) return
   e.preventDefault()
   settingsFlushed = true
-  const timeout = new Promise<void>((r) => setTimeout(r, 3000))
-  void Promise.race([settings.flush(), timeout]).finally(() => app.quit())
+  // A window's external-edit last push (win.on('closed')) may still be in
+  // flight; wait for it too, or quitting silently drops the save. Longer bound
+  // when one is pending (its own cap is 10 s).
+  const pending = closingEdits ?? Promise.resolve()
+  const timeout = new Promise<void>((r) => setTimeout(r, closingEdits ? 10_000 : 3000))
+  void Promise.race([Promise.all([settings.flush(), pending]), timeout]).finally(() => app.quit())
 })
 
 app.on('window-all-closed', () => {
