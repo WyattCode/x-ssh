@@ -1750,9 +1750,13 @@ export class SshManager {
         // destroy a transport shared by other multiplexed sessions).
         this.untrackHandshakeSocket(id, psock)
       } catch (err) {
+        // Check whether this session is still wanted BEFORE deleting it: after
+        // the delete stillWanted() is always false, so every proxy failure came
+        // back as "session-missing" and the proxy code below was unreachable.
+        const wanted = stillWanted()
         this.sessions.delete(id)
         const msg = (err as Error).message
-        if (!stillWanted()) return { ok: false, error: 'session-missing' }
+        if (!wanted) return { ok: false, error: 'session-missing' }
         const proxyCodes = new Set([
           'proxy-handshake-timeout',
           'socks5-version',
@@ -2803,13 +2807,27 @@ export class SshManager {
     // Read the cancel flag before the job state is torn down below: the caller
     // (IPC) must be able to answer "cancelled" instead of a blanket ok.
     const cancelled = this.cancelledJobs.has(jobId)
-    if (cancelled) emit('', syncDir, false, SshManager.CANCELLED_TEXT)
-    else if (errors) emit('', syncDir, false, `sync-items-failed:${errors}`)
+    // Terminal events carry the 'sync' name (a blank name rendered as " · failed"
+    // in toasts and left history entries unnamed) and the same directories as
+    // the per-file events so history can locate / reveal the pair.
+    if (cancelled) emit('sync', syncDir, false, SshManager.CANCELLED_TEXT)
+    else if (errors) emit('sync', syncDir, false, `sync-items-failed:${errors}`)
     else {
       const t = bytesDone || 1
       // A machine token, not display text: the renderer translates it
       // (formatTransferName), so an English UI no longer shows 同步.
-      this.emitProgress({ id: jobId, name: 'sync', direction: syncDir, transferred: t, total: t, count: totalPlanned, done: true })
+      this.emitProgress({
+        id: jobId,
+        name: 'sync',
+        direction: syncDir,
+        transferred: t,
+        total: t,
+        count: totalPlanned,
+        index: filesDone,
+        localDir,
+        remoteDir,
+        done: true
+      })
     }
     // Report the per-file failure count so the IPC layer can fail closed: a sync
     // that lost files used to answer "ok" and looked like a success. A cancelled
@@ -3689,7 +3707,9 @@ export class SshManager {
           emit(label, false, `files-failed:${failures}`, true)
         } else {
           const t = bytesDone || 1
-          this.emitProgress({ id: jobId, name: label, direction: 'up', transferred: t, total: t, count: discovered, localPaths, done: true })
+          // remoteDir too: the renderer persists transfer history from this
+          // terminal event, and "Locate" is gated on it (same as the error path).
+          this.emitProgress({ id: jobId, name: label, direction: 'up', transferred: t, total: t, count: discovered, localPaths, remoteDir, done: true })
         }
       } finally {
         this.cancelledJobs.delete(jobId)
@@ -4775,12 +4795,18 @@ export class SshManager {
   tmuxAttachOrCreate(sessionId: string, name: string): boolean {
     const session = this.sessions.get(sessionId)
     const stream = session?.stream
-    if (!stream) return false
+    // Same guard as write(): a destroyed / ended stream silently drops the
+    // command, and reporting true made the UI claim tmux was attached.
+    if (!stream || stream.destroyed || !stream.writable || stream.writableEnded) return false
     // Single-quote the name so host labels/settings with spaces (or quotes) don't
     // split the shell token — tmux would otherwise create a wrongly-named window.
     const safe = name ? `'${name.replace(/'/g, `'\\''`)}'` : ''
     const cmd = name ? `tmux new -A -s ${safe}` : 'tmux new -A'
-    stream.write(cmd + '\n')
+    try {
+      stream.write(cmd + '\n')
+    } catch {
+      return false
+    }
     return true
   }
 }

@@ -13,7 +13,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -141,13 +141,23 @@ export async function ensureXauthority(
 /** Temp file + rename: a crash or a second X-SSH instance never observes a
  *  half-written auth file, and the user's existing entries are never truncated. */
 async function writeAtomic(path: string, data: Buffer): Promise<void> {
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(tmp, data, { mode: 0o600 })
-  await rename(tmp, path)
+  // Unique per call: two writes in the same millisecond must not share a temp,
+  // and a failed write / rename must not leave it behind.
+  const tmp = `${path}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await writeFile(tmp, data, { mode: 0o600 })
+    await rename(tmp, path)
+  } catch (e) {
+    await unlink(tmp).catch(() => undefined)
+    throw e
+  }
 }
 
 let child: ChildProcess | undefined
-let warming: { key: string; promise: Promise<XServerResult> } | undefined
+/** One boot attempt per display; different displays boot independently and a
+ *  third caller for an already-booting display shares its promise (a single
+ *  slot used to lose the first display's attempt: A, B, A spawned A twice). */
+const warming = new Map<string, Promise<XServerResult>>()
 let lastFailedAt = 0
 /** A server that failed to boot once should not be spawned again on every
  *  paste. probeTcp() still short-circuits the moment one appears, so this
@@ -163,16 +173,17 @@ export async function ensureLocalXServer(opts: XServerOptions): Promise<XServerR
   const env = opts.env ?? process.env
   if (await probeTcp(opts.host, opts.port)) return 'ready'
   const key = `${opts.host}:${opts.port}:${opts.display}`
-  if (warming?.key === key) return warming.promise
+  const inflight = warming.get(key)
+  if (inflight) return inflight
   if (Date.now() - lastFailedAt < FAIL_COOLDOWN_MS) return 'failed'
-  const entry = { key, promise: boot(opts, env) }
-  warming = entry
+  const promise = boot(opts, env)
+  warming.set(key, promise)
   try {
-    const result = await entry.promise
+    const result = await promise
     if (result === 'failed') lastFailedAt = Date.now()
     return result
   } finally {
-    if (warming === entry) warming = undefined
+    if (warming.get(key) === promise) warming.delete(key)
   }
 }
 
@@ -183,18 +194,22 @@ async function boot(opts: XServerOptions, env: NodeJS.ProcessEnv): Promise<XServ
   const args = [`:${opts.display}`, '-listen', 'tcp', '-clipboard', '-multiwindow']
   if (auth) args.push('-auth', auth)
   let spawnFailed = false
+  let spawned: ChildProcess
   try {
-    child = spawn(exe, args, {
+    spawned = spawn(exe, args, {
       cwd: dirname(exe),
       detached: true,
       stdio: 'ignore',
-      windowsHide: true
+      windowsHide: true,
+      // Same environment findXServer / ensureXauthority used (not process.env).
+      env
     })
-    child.on('error', () => {
-      child = undefined
+    child = spawned
+    spawned.on('error', () => {
+      if (child === spawned) child = undefined
       spawnFailed = true
     })
-    child.unref()
+    spawned.unref()
   } catch {
     return 'failed'
   }
@@ -206,12 +221,20 @@ async function boot(opts: XServerOptions, env: NodeJS.ProcessEnv): Promise<XServ
     if (spawnFailed) return 'failed'
     await delay(400)
   }
+  // Timed out: the server we spawned never bound the port — kill it instead of
+  // leaking the process and spawning another on the next attempt.
+  try {
+    spawned.kill()
+  } catch {
+    /* already gone */
+  }
+  if (child === spawned) child = undefined
   return 'failed'
 }
 
 /** For tests and shutdown paths that want to observe a fresh boot. */
 export function resetXServerState(): void {
-  warming = undefined
+  warming.clear()
   child = undefined
   lastFailedAt = 0
 }

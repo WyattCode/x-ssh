@@ -83,18 +83,24 @@ async function writeNow(path: string, data: string | Buffer, mode?: number): Pro
   // 2) Atomic replace of the main file. Per-process temp name so two instances
   //    writing at the same moment don't share (and clobber) one temp file.
   const tmp = `${path}.${process.pid}.tmp`
-  await writeFile(tmp, data, opts)
-  for (let attempt = 0; attempt < 8; attempt++) {
-    try {
-      await rename(tmp, path)
-      return
-    } catch (e) {
-      if (!RETRYABLE.has((e as NodeJS.ErrnoException).code ?? '')) break
-      await new Promise((r) => setTimeout(r, 25 * (attempt + 1)))
+  try {
+    await writeFile(tmp, data, opts)
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        await rename(tmp, path)
+        return
+      } catch (e) {
+        if (!RETRYABLE.has((e as NodeJS.ErrnoException).code ?? '')) break
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)))
+      }
     }
+    await unlink(tmp).catch(() => undefined)
+    await writeFile(path, data, opts)
+  } catch (e) {
+    // A failed temp write must not leave the temp file behind.
+    await unlink(tmp).catch(() => undefined)
+    throw e
   }
-  await unlink(tmp).catch(() => undefined)
-  await writeFile(path, data, opts)
 }
 
 /**
@@ -148,7 +154,9 @@ export async function sweepTemps(path: string): Promise<void> {
   }
   const cutoff = Date.now() - 60_000
   for (const name of names) {
-    if (!name.startsWith(prefix) || !/\.\d+\.tmp$/.test(name)) continue
+    // Both temp shapes: writeNow's `<pid>.tmp` and writeFileAtomic's
+    // `<pid>.<8hex>.tmp`.
+    if (!name.startsWith(prefix) || !/\.\d+(?:\.[0-9a-f]{8})?\.tmp$/.test(name)) continue
     const full = join(dir, name)
     try {
       if ((await stat(full)).mtimeMs < cutoff) await unlink(full)

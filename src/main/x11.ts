@@ -19,6 +19,9 @@ import { join } from 'node:path'
  *  replaced with this machine's. */
 export function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase()
+  // macOS XQuartz: DISPLAY is a unix-socket path (/private/tmp/…/org.xquartz:0)
+  // — local, never a remote TCP host.
+  if (h.includes('/')) return true
   return h === '' || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]'
 }
 
@@ -32,7 +35,8 @@ export function localX11Target(env: NodeJS.ProcessEnv = process.env): { host: st
   const m = raw ? /^(?:\[([^\]]*)\]|([^:]*))?:?(\d+)(?:\.\d+)*$/.exec(raw) : null
   if (m) {
     const h = m[1] ?? m[2] ?? ''
-    if (h && h !== 'localhost' && h !== 'unix') host = h
+    // A path (XQuartz unix socket) or "unix"/"localhost" is local.
+    if (h && h !== 'localhost' && h !== 'unix' && !h.includes('/')) host = h
     display = m[3]
   }
   return { host, port: 6000 + Number(display), display }

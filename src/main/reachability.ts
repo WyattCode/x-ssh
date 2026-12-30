@@ -86,11 +86,18 @@ function sshPortOpen(host: string, port: number): Promise<SshProbeOutcome> {
     sock.once('error', (e: NodeJS.ErrnoException) =>
       finish(sshProbeOutcome(e.code === 'ECONNREFUSED' ? 'refused' : 'down')),
     )
-    sock.once('data', (d: Buffer) => {
+    let head = ''
+    sock.on('data', (d: Buffer) => {
       // Either an SSH banner or a plain-text refusal ("Not allowed at this
       // time"): both mean the SSH port is alive and talking.
       sawBanner = true
-      if (d.toString('latin1').startsWith('SSH-')) {
+      head += d.toString('latin1')
+      // A banner can arrive in several TCP chunks: answer only once the first
+      // four bytes (or a full line) are in, otherwise the probe closed without
+      // sending its own banner and sshd logged "did not receive identification
+      // string".
+      if (head.length < 4 && !head.includes('\n') && head.length < 256) return
+      if (head.startsWith('SSH-')) {
         sock.end('SSH-2.0-XSSH_probe\r\n', () => finish('open'))
       } else finish('open')
     })

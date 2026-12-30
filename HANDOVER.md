@@ -1,3 +1,32 @@
+# 会话记录:M3.290(2026-12-31,全面审查项目:桌面主进程辅助模块 + ssh.ts 余下部分审查 + 修复 14 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面主进程辅助模块(`localRename` / `durableFile` / `x11` / `x11Server` / `reachability` / `userVerify` / `ipcGuard` / `windowPlacement` / `sessionHistory` / `imeTrace` / `macLights` / `sshConfigInclude` / `knownHostsImport` / `friendlyError` / `settings` / `localAccess`);2) 桌面 `ssh.ts` 余下部分(`execRemote` / compare / ping / tmux / 文本读写 / 目录树 / 主机密钥信任 / 认证 / 代理 / 复用主连接 / 审计 / saveBuffer)。确认主进程辅助 9 条(P2 4 / P3 5)+ ssh.ts 5 条(P2 3 / P3 2),修复 14 条。
+
+## 改动
+
+### 桌面(`src/main/ssh.ts`)
+- **代理连接失败总报 `session-missing`**(P2):catch 里先 `sessions.delete(id)` 再 `stillWanted()`(检查的是 map 里的同一 client,删后恒为 false),代理错误码(`proxy-handshake-timeout` / `socks5-*` / `http-proxy-failed`)永远到不了渲染层;改为先取 `wanted` 再删。
+- **uploadJob 成功终态事件缺 `remoteDir`**(P2):成功分支直接 `emitProgress` 漏了 `remoteDir`,持久化历史里「定位」永远不出现;补上。
+- **syncJob 成功终态事件缺 `localDir` / `remoteDir`**(P2):补 `localDir` / `remoteDir` / `index`(与逐文件事件一致)。
+- **tmuxAttachOrCreate 对已销毁流返回 true**(P2):加与 `write()` 相同的 `destroyed / !writable / writableEnded` 守卫并 try/catch 写入。
+- **syncJob 取消 / 失败终态事件名为空**(P3):传 `'sync'`(空名 toast 显示「 · 失败」、历史条目无名)。
+
+### 桌面(`localRename.ts` / `durableFile.ts` / `x11.ts` / `x11Server.ts` / `reachability.ts`)
+- **仅大小写改名在 macOS / Windows 报 target-exists**(P2,`localRename.ts`):`lstat(to)` 解析到同一 inode;同 dev/ino 时放行 `rename`。同时进程内串行化 `renameNoReplace`,避免并发 lstat→rename 互相覆盖。
+- **`sweepTemps` 认不出 `writeFileAtomic` 的临时名**(P3,`durableFile.ts`):正则同时匹配 `<pid>.<8hex>.tmp`;`writeNow` 临时文件写失败也清理。
+- **XQuartz 的 DISPLAY(`/private/tmp/…/org.xquartz:0`)被当成远程主机**(P2,`x11.ts`):`localX11Target` 不把含 `/` 的主机当 host,`isLoopbackHost` 对含 `/` 的返回 true。
+- **`ensureLocalXServer` 单槽 warming 丢并发 boot**(P3,`x11Server.ts`):改为 `Map<key, Promise>`;超时的 boot 不再泄漏进程(kill 掉并清 `child`);`spawn` 传 `env`;`writeAtomic` 临时名加随机后缀且失败清理。
+- **`sshPortOpen` 假定 banner 一次到达**(P3,`reachability.ts`):累积数据到 ≥4 字节或换行再判断 `SSH-`,分片 banner 下也会回写版本行并正确判 open。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 通过。
+- 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.289(2026-12-31,全面审查项目:桌面 SftpDrawer.vue + SettingsDialog.vue 余下部分审查 + 修复 22 条)
 
 ## 审查方式
@@ -33,7 +62,7 @@
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52815001690`(`f443aa9`)成功。
+- `main` CI `52815001690`(`f443aa9`)成功;`main` CI `52816402490`(`837b95f`,M3.289 复核修复)成功。
 
 ## 复核结果
 
