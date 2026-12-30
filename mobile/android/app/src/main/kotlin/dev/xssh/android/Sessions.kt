@@ -87,6 +87,24 @@ data class TerminalFrame(
     val reconnecting: Int = 0,
 )
 
+/** 会话复用的连接键:连接目标(地址 / 端口 / 用户名 / 认证 / 密钥路径 / 跳板机)+ 凭据摘要
+ *  (密码 / 私钥 / 口令及跳板机凭据)。凭据也进键:改了凭据后旧会话不能复用(重连会用旧凭据)。
+ *  摘要而非明文,避免把明文再复制一份到这个字符串里。 */
+private fun connectKeyOf(host: Host, jump: Host?): String = listOf(
+    host.address, host.port.toString(), host.username, host.auth.name, host.keyPath,
+    host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
+    credentialDigest(host.password), credentialDigest(host.keyData), credentialDigest(host.keyPassphrase),
+    credentialDigest(jump?.password.orEmpty()), credentialDigest(jump?.keyData.orEmpty()),
+    credentialDigest(jump?.keyPassphrase.orEmpty()),
+).joinToString("\u0000")
+
+private fun credentialDigest(value: String): String {
+    if (value.isEmpty()) return ""
+    return java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
 /**
  * 一条**活着的**会话。
  *
@@ -105,6 +123,15 @@ class TerminalSession(
     val subtitle: String = host.subtitle
 
     /**
+     * 建会话时的连接目标 + 凭据摘要(见 [connectKeyOf])。编辑主机之后
+     * [SessionRegistry.open] 凭它判断旧会话还能不能复用 —— 改了端点或凭据还复用旧连接,
+     * 用户就会以为编辑生效了,其实连的还是旧地址 / 旧密码。
+     * 必须在下面 `val host = host.copy(明文清空)` **之前**初始化:`connectKeyOf` 要读
+     * 构造参数里的明文凭据(那之后 `host` 指的是清空明文的属性)。
+     */
+    val connectKey: String = connectKeyOf(host, jump)
+
+    /**
      * 建会话那一刻的主机。首页会话区直接用它 —— 不查主机表:
      * 主机被删了(或 dev 跳转根本没存过)会话还活着,那一行照样该显示、照样能接管。
      */
@@ -112,29 +139,6 @@ class TerminalSession(
     // 而它会被界面拿去开孤儿会话、甚至在主机已被删时当"编辑"的初始值 —— 明文不该跟着它在内存里到处走。
     // 自动重连要用的完整凭据只留在下面的 [credentials] 里,会话一结束就清。
     val host: Host = host.copy(password = "", keyData = "", keyPassphrase = "")
-
-    /**
-     * 建会话时的连接目标(地址 / 端口 / 用户名 / 认证方式 / 密钥路径 / 跳板机目标)。
-     * 编辑主机之后 [SessionRegistry.open] 凭它判断旧会话还能不能复用 —— 改了端点还复用旧连接,
-     * 用户就会以为编辑生效了,其实连的还是旧地址 / 旧跳板机。
-     */
-    val connectKey: String = listOf(
-        host.address, host.port.toString(), host.username, host.auth.name, host.keyPath,
-        host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
-        // Credentials too: editing a password / key / passphrase must not reuse a
-        // live session (its reconnect would keep using the old credentials).
-        // Hashed so the plaintext is not duplicated into this string.
-        credentialDigest(host.password), credentialDigest(host.keyData), credentialDigest(host.keyPassphrase),
-        credentialDigest(jump?.password.orEmpty()), credentialDigest(jump?.keyData.orEmpty()),
-        credentialDigest(jump?.keyPassphrase.orEmpty()),
-    ).joinToString("\u0000")
-
-    private fun credentialDigest(value: String): String {
-        if (value.isEmpty()) return ""
-        return java.security.MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-    }
 
     /**
      * 断线自动重连要用的**已解锁**凭据。
@@ -513,10 +517,7 @@ object SessionRegistry {
      * [jump] 是已解锁的跳板机(null = 直连)。
      */
     fun open(host: Host, jump: Host?, cols: Int, rows: Int): TerminalSession {
-        val wantedKey = listOf(
-            host.address, host.port.toString(), host.username, host.auth.name, host.keyPath,
-            host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
-        ).joinToString("\u0000")
+        val wantedKey = connectKeyOf(host, jump)
         var stale: TerminalSession? = null
         var generation = 0
         var hostGeneration = 0

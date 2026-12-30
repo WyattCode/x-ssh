@@ -543,7 +543,9 @@ final class TerminalModel: Identifiable {
     }
 
     func selectClear() {
-        guard selection != nil else { return }
+        // No `selection != nil` guard: `selection` is viewport-based and is nil
+        // when the selection scrolled out of view, while the core still holds it
+        // (input paths rely on this to drop the selection on typing).
         backend.perform { $0.selectClear() }
     }
 

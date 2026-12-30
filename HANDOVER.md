@@ -22,6 +22,15 @@
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、import、成员初始化顺序)。
 - 未改桌面 / Rust;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
+## 复核结果
+
+- 独立差异复核(只读代理,`aa59464..beae557`):确认 3 条并修复:
+  1. **高**:`SessionRegistry.open()` 自建 `wantedKey` 未含凭据摘要,与 `TerminalSession.connectKey` 不再相等 → 有密码 / 私钥的主机每次 `open()` 都判为过期、杀掉活会话重连;抽出共享 `connectKeyOf(host, jump)` / `credentialDigest`,两处共用(`TerminalSession.connectKey` 仍在 `val host = host.copy(明文清空)` 之前用构造参数计算)。
+  2. **中**:iOS `selectClear()` 以视口内的 `selection != nil` 为守卫,选区滚出视口后核心仍持有选区却不清;去掉守卫,输入路径无条件清。
+  3. **低**:`importKeyFrom` 的 `keyOpSeq` 检查与 `importKey` 自增非原子;`importKey` 新增 `expectedOp`,用 `compareAndSet` 原子检查并自增。
+- 复核确认:`host` 在 `TerminalSession` 属性初始化里解析为构造参数(未清空明文)、`jump` 字段存在、`HostDraft` 分组 dirty / 保存语义对新 / 自动分组 / 锁定 / `groupNone` 主机一致、iOS 粘贴过滤可编译且保留 TAB/CR/LF。
+- 复核后验证:`swiftc -parse TerminalModel.swift` 通过;Android 静态复核(`importKey` 两处调用点、`connectKeyOf` 两处调用点);`git diff --check` 干净。
+
 ---
 
 # 会话记录:M3.290(2026-12-31,全面审查项目:桌面主进程辅助模块 + ssh.ts 余下部分审查 + 修复 15 条)

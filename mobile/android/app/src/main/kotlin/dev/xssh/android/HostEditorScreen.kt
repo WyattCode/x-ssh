@@ -481,9 +481,16 @@ class HostDraft(private val initial: Host?) {
      * [lockAvailable] 是这台设备有没有可用的门禁;有的话,导入成功就默认打开「用生物识别解锁」
      * (用户亲手关过则听用户的,见 [LockPolicy])。
      */
-    fun importKey(text: String, fileName: String, lockAvailable: Boolean = false): UiText? {
+    fun importKey(text: String, fileName: String, lockAvailable: Boolean = false, expectedOp: Int? = null): UiText? {
         val pem = text.trim()
-        val op = keyOpSeq.incrementAndGet()
+        // expectedOp: the token importKeyFrom saw before the slow file read — check
+        // and bump atomically so a switch to password auth in between still wins.
+        val op = if (expectedOp != null) {
+            if (!keyOpSeq.compareAndSet(expectedOp, expectedOp + 1)) return null
+            expectedOp + 1
+        } else {
+            keyOpSeq.incrementAndGet()
+        }
         // 换了一把密钥:旧口令不属于它(拿旧口令去解新密钥,还会留在口令格里)。只算来用,
         // 先别改草稿 —— 文件无效 / 被后来的操作取代时,原来那把密钥的口令与口令格不能被抹掉。
         val sameKey = pem == keyData
@@ -852,7 +859,7 @@ fun importKeyFrom(context: android.content.Context, uri: android.net.Uri, draft:
     }.getOrNull() ?: return context.getString(R.string.edit_err_read_file)
     if (bytes.size > MaxKeyBytes) return context.getString(R.string.edit_key_invalid_file)
     if (op != draft.keyOpSeq.get()) return null
-    return draft.importKey(String(bytes, Charsets.UTF_8), name, Secrets.lockAvailable(context))?.resolve(context)
+    return draft.importKey(String(bytes, Charsets.UTF_8), name, Secrets.lockAvailable(context), expectedOp = op)?.resolve(context)
 }
 
 /**
