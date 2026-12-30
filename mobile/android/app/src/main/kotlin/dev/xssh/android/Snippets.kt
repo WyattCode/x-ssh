@@ -118,8 +118,9 @@ class SnippetStore(context: Context) {
         val raw = prefs.getString(KEY_LIST, null) ?: return false
         if (raw.isBlank()) return false
         // 只有"解析不了"才需要保护:能正常解析出记录的话,用户删掉最后一条、存一张空表是正当操作
-        // (原来这里 length() > 0 也算受保护,于是最后一条片段永远删不掉)。
-        return loadFailed || runCatching { JSONArray(raw); false }.getOrDefault(true)
+        // (原来这里 length() > 0 也算受保护,于是最后一条片段永远删不掉)。部分条目被跳过时
+        // loadFailed 也为真,但 JSON 本身能解析 —— 不能因此挡住删最后一条(原文已另存一份)。
+        return runCatching { JSONArray(raw); false }.getOrDefault(true)
     }
 
     private fun keepCorruptCopy(raw: String) {

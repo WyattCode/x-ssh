@@ -10,6 +10,7 @@
 - **读私钥文件期间的登录方式切换被覆盖**(P2,`importKeyFrom`):在慢速读文件前取 `keyOpSeq`,读完若已变化(切到密码登录 / 另一次导入)返回 null,不再在 `importKey` 里重新自增后覆盖用户的切换。
 - **改凭据后仍复用旧会话**(P2,`Sessions.kt` `connectKey`):`connectKey` 加入密码 / 私钥 / 口令及跳板机凭据的 SHA-256 摘要,改凭据后旧会话不再复用(重连不再用旧凭据);摘要避免把明文再复制一份到 key 字符串里。
 - **自动分组主机一进编辑页就 dirty、保存别的字段把 groupLocked 翻成 true**(P3):`dirty` 与保存都按 `groupFieldsForSave` 两侧比较。
+- **部分条目损坏加载后删不掉最后一条片段 / 快照**(P3,`Snippets.kt` / `Snapshots.kt` `hasProtectedDiskData`):部分跳过时 `loadFailed` 为真但 JSON 本身能解析,空表保存被误挡;改为只在 JSON 无法解析时保护(原文已由 `keepCorruptCopy` 另存)。
 
 ### iOS(`TerminalModel.swift`)
 - **粘贴不过滤控制字符、空粘贴留下粘滞修饰键**(P2):`paste()` 先读剪贴板再改状态;过滤 C0/C1 控制字符(保留 TAB/CR/LF;复制来的 ANSI 输出不再注入 ESC 序列),并去掉文本里自带的 `ESC[200~`。

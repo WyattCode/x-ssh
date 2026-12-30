@@ -167,7 +167,9 @@ class SnapshotStore(context: Context) {
     fun hasProtectedDiskData(): Boolean {
         val raw = prefs.getString(KEY_LIST, null) ?: return false
         if (raw.isBlank()) return false
-        return loadFailed || runCatching { JSONArray(raw); false }.getOrDefault(true)
+        // 只在 JSON 本身解析不了时保护(部分条目被跳过时 loadFailed 也为真,但删最后一条是正当操作;
+        // 原文已由 keepCorruptCopy 另存一份)。
+        return runCatching { JSONArray(raw); false }.getOrDefault(true)
     }
 
     private fun keepCorruptCopy(raw: String) {
