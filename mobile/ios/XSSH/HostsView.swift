@@ -664,10 +664,13 @@ struct HostEditor: View {
     }
 
     private var port: Int? { Int(portText).flatMap { Host.portRange.contains($0) ? $0 : nil } }
+    /// 端口框里有没有真的输入(纯空白算没填:脚注、canSave、applyTarget 用同一个判据,
+    /// 否则纯空白时脚注报错、applyTarget 不填、保存却把端口存成 0)。
+    private var portTextBlank: Bool { portText.trimmingCharacters(in: .whitespaces).isEmpty }
     private var canSave: Bool {
         // 手打的端口不合法就不能保存:地址里带着端口时 normalized() 会用地址里的端口
         // 盖掉它,以前这时校验反而放行、保存把用户的输入悄悄改掉。
-        if !portText.trimmingCharacters(in: .whitespaces).isEmpty, port == nil { return false }
+        if !portTextBlank, port == nil { return false }
         var h = host
         h.port = port ?? 0
         guard h.normalized().isValid else { return false }
@@ -698,7 +701,7 @@ struct HostEditor: View {
                 } header: {
                     Text(verbatim: "# ") .foregroundStyle(Color.green) + Text("Server")
                 } footer: {
-                    if !portText.isEmpty, port == nil {
+                    if !portTextBlank, port == nil {
                         // 表单整体设了正文大小的等宽字体,脚注要自己收回到脚注大小(下面私钥那段说明同理)。
                         Text("Port must be between 1 and 65535.").foregroundStyle(.red)
                             .font(.system(.footnote, design: .monospaced))
@@ -942,7 +945,7 @@ struct HostEditor: View {
         // When the address supplies the port, keep `host.port` in step so the next
         // pasted `host:port` is not mistaken for a user-typed port.
         // 手打的端口不合法时保留它(脚注正在报错),别用地址里的端口盖掉用户的输入。
-        if !typedChanged && (portText.isEmpty || port != nil) {
+        if !typedChanged && (portTextBlank || port != nil) {
             portText = String(n.port)
             host.port = n.port
         }

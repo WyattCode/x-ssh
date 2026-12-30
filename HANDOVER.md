@@ -12,10 +12,17 @@
 - **粘贴 / 导入新密钥时旧 `keyInfo` 未作废**(P3,`HostsView.swift`):两处改 `refreshKeyInfo(clear: true)`;粘贴 / 导入失败时 `keyProblem` 在 `keyInfo` 非空时也显示出来。
 - **地址里带端口时非法手打端口被放行并悄悄覆盖**(P3,`HostsView.swift`):`canSave` 拒绝非空但非法的 `portText`;`applyTarget` 不再用地址里的端口覆盖非法输入(脚注错误保留)。
 
+## 复核后补修(差异复核 3 条,`9a500b3` 之上)
+
+- **纯空白端口框与地址内端口并存时保存成 0**(P2,`HostsView.swift`):脚注、`canSave`、`applyTarget` 统一用 `portTextBlank`(trim 后为空)判据。
+- **`Alt+Esc / Alt+Tab / Alt+Shift+Tab` 丢了 ESC 前缀**(P3,`TerminalModel.swift` `press`):在清标志前记下 `alt`,这三个键照旧加 ESC。
+- **关闭跟随后首个输出包仍跳到新尾部**(P2/P3,`TerminalView.vue`):`pin` 改为在 fit 之后、写入之前取(非延迟 fit 路径同样取),写完后 `baseY > pin` 用 `scrollToLine(pin)` 钉回原视口,缓冲满(`baseY` 未增)才退回 `scrollLines(-1)`。
+
 ## 验证
 
-- iOS:`swiftc -parse` 四个改动文件通过;`git diff --check` 干净。
-- 未改 Rust / Android / 桌面;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- iOS:`swiftc -parse` 改动文件通过;`vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
+- 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52647704102`(`9a500b3`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

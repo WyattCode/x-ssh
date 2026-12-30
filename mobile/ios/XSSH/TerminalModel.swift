@@ -459,6 +459,7 @@ final class TerminalModel: Identifiable {
         // 粘滞的 Ctrl / Alt 对方向键等是 xterm 的修饰参数(CSI 1;mX / CSI n;m~),
         // 不是给序列前面再贴一个 ESC(Alt + ↑ 原来发出 ESC ESC [ A,程序认不出来)。
         let mods = (ctrlArmed ? 4 : 0) | (altArmed ? 2 : 0)
+        let alt = altArmed
         ctrlArmed = false
         altArmed = false
         let cursorKey: (String) -> String = { final in
@@ -469,9 +470,9 @@ final class TerminalModel: Identifiable {
         }
         let seq: String
         switch key {
-        case .esc: seq = "\u{1B}"
-        case .tab: seq = "\t"
-        case .backTab: seq = csi + "Z"
+        case .esc: seq = alt ? "\u{1B}\u{1B}" : "\u{1B}"
+        case .tab: seq = alt ? "\u{1B}\t" : "\t"
+        case .backTab: seq = alt ? "\u{1B}" + csi + "Z" : csi + "Z"
         case .up: seq = cursorKey("A")
         case .down: seq = cursorKey("B")
         case .right: seq = cursorKey("C")

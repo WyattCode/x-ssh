@@ -659,10 +659,14 @@ function fitDeferred(): void {
   }, DEFER_FIT_MS)
 }
 /** Output while a deferred fit waits: apply the fit, then this output, then paint once.
- *  `after` runs once the data has been parsed (synchronously with writeSync). */
-function writeWithPendingFit(data: string, after?: () => void): void {
+ *  `after` runs once the data has been parsed (synchronously with writeSync) and
+ *  receives the follow-off pin captured AFTER the fit (the fit reflows the
+ *  buffer, so a line number read before it would be stale). */
+function writeWithPendingFit(data: string, after?: (pin: number | null) => void): void {
   if (!term) return
   doFit(false)
+  const pin = !followOutput.value && !scrolledUp.value ? term.buffer.active.viewportY : null
+  const done = (): void => after?.(pin)
   let syncDone = false
   try {
     const core = (term as unknown as { _core?: { writeSync?: (d: string) => void } })._core
@@ -671,13 +675,13 @@ function writeWithPendingFit(data: string, after?: () => void): void {
       core.writeSync(data)
       syncProgramOwnership()
       syncDone = true
-    } else term.write(data, after)
+    } else term.write(data, done)
   } catch {
-    if (!syncDone) term.write(data, after)
+    if (!syncDone) term.write(data, done)
   }
   // Outside the try: a throw from `after` must not fall into the catch and
   // write the same payload a second time.
-  if (syncDone) after?.()
+  if (syncDone) done()
   paintNow()
 }
 
@@ -1068,22 +1072,27 @@ onMounted(() => {
     if (payload.sessionId !== props.sessionId) return
     const t = term
     if (!t) return
-    // Runs after the payload has been parsed (so a deferred fit has already
-    // reflowed the buffer — a viewport line captured before it would be stale).
-    const after = (): void => {
+    // Runs after the payload has been parsed; `pin` is the viewport line read
+    // after any deferred fit (doFit reflows the buffer) and before the write.
+    const after = (pin: number | null): void => {
       if (term !== t) return
       if (followOutput.value) {
         if (!scrolledUp.value) t.scrollToBottom()
         return
       }
-      // 「跟随输出:关」:xterm 在「贴底且不是用户滚动状态」时会自己跟着新行滚
-      // (缓冲满时 ybase 不再增长,按行号回钉的差值是 0,一样拦不住)。要真的停住,
-      // 只能让它离开跟随状态:贴底时往上一行(scrollLines(-1) 置 isUserScrolling)。
+      if (pin === null) return
+      // 「跟随输出:关」:xterm 在「贴底且不是用户滚动状态」时会自己跟着新行滚。
+      // 缓冲增长过就钉回写之前那一行(scrollToLine 往上是负位移,顺带把 xterm 置成
+      // 用户滚动状态);缓冲已满(ybase 不增长)时按行号回钉差值是 0 —— 往上一行离开跟随。
       const b = t.buffer.active
-      if (b.viewportY >= b.baseY) t.scrollLines(-1)
+      if (b.baseY > pin) t.scrollToLine(pin)
+      else if (b.viewportY >= b.baseY) t.scrollLines(-1)
     }
     if (pendingFit) writeWithPendingFit(payload.data, after)
-    else t.write(payload.data, after)
+    else {
+      const pin = !followOutput.value && !scrolledUp.value ? t.buffer.active.viewportY : null
+      t.write(payload.data, () => after(pin))
+    }
     scanCwd(payload.data)
   })
   // A live log stream can fail mid-write (disk full, dir removed). Main stops
