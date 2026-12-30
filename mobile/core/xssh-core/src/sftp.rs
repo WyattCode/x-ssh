@@ -68,8 +68,10 @@ async fn step_timeout<F: Future>(future: F) -> Result<F::Output, SshError> {
 
 const OWNER_MAGIC: &[u8] = b"XSSH-STAGING-V1\n";
 const STAGING_TTL: u64 = 24 * 60 * 60;
-/// POSIX NAME_MAX: the marker content is MAGIC + target basename, never longer than this.
-const MAX_TARGET_NAME: usize = 255;
+/// Upper bound for the target basename stored in a marker (MAGIC + name). POSIX
+/// NAME_MAX is 255 bytes; Windows servers accept 255 UTF-16 units, which can
+/// be up to 765 UTF-8 bytes — 1024 covers both, and bounds what sweep reads.
+const MAX_TARGET_NAME: usize = 1024;
 
 struct OwnedNames {
     /// Target basename: legacy markers carry it in the file name, short (current)
@@ -110,13 +112,15 @@ fn marker_target(content: &[u8]) -> Option<String> {
 // markers (`{target}.xssh-owner-{id}`) are still recognised so litter left by
 // older versions is swept too.
 fn owned_names(marker: &str) -> Option<OwnedNames> {
-    if let Some(id) = marker.strip_prefix(".xssh-owner-") {
-        if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
+    if let Some(id) = marker.strip_prefix(".xssh-owner-")
+        && id.len() == 32
+        && id.bytes().all(|c| c.is_ascii_hexdigit())
+    {
         let (part, backup, _) = staging_names(id);
         return Some(OwnedNames { target: None, part, backup, marker: marker.to_owned() });
     }
+    // Not a short-format id: fall through — a legacy marker whose target
+    // basename itself starts with `.xssh-owner-` still parses below.
     let (target, id) = marker.rsplit_once(".xssh-owner-")?;
     if target.is_empty() || target == "." || target == ".." || target.contains('/') || id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;

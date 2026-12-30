@@ -241,7 +241,12 @@ fn cancelled_upload_leaves_the_target_alone() {
         .list(&home)
         .expect("列目录")
         .into_iter()
-        .filter(|e| e.name.contains("xssh-upload-test") && e.name.contains(".xssh-part-"))
+        .filter(|e| {
+            e.name.starts_with(".xssh-part-")
+                || e.name.starts_with(".xssh-owner-")
+                || e.name.starts_with(".xssh-old-")
+                || (e.name.contains("xssh-upload-test") && e.name.contains(".xssh-part-"))
+        })
         .collect();
     assert!(leftovers.is_empty(), "取消之后留下了临时文件: {leftovers:?}");
 

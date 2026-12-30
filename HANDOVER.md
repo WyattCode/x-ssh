@@ -1,4 +1,4 @@
-# 会话记录:M3.283(2026-12-30,全面审查项目:Rust terminal.rs / sftp.rs + 桌面 ForwardsPage / PaneNode / renderer lib 审查 + 修复 6 条)
+# 会话记录:M3.283(2026-12-30,全面审查项目:Rust terminal.rs / sftp.rs + 桌面 ForwardsPage / PaneNode / renderer lib 审查 + 修复 10 条)
 
 ## 审查方式
 
@@ -21,6 +21,17 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
 - Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored)+ 其余 1 通过;`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 未改 Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52754559796`(`ca06122`,M3.282 复核修复)成功;`main` CI `52761089043`(`6210a18`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`ca06122..6210a18`):确认 4 条并全部修复 ——
+  - 渲染层 `pane.params` 里没有 main 才填的 `params.jump`,跳板跳被拒时 `failUser` 的跳板分支是死代码;改为按 `jumpHostId` 从主机列表取跳板用户名,`viaJump` 同时比较 host 与 port。
+  - `sweep_owned` 的标记大小上限按 POSIX NAME_MAX 取 255,Windows 服务器上更长的 UTF-8 文件名(255 个 UTF-16 单元最多 765 字节)标记会永远被跳过;上限放宽到 1024 并保持 `marker_target` 校验。
+  - `tests/live_ssh.rs` 残留断言仍按旧命名 `{target}.xssh-part-` 过滤(空转);改为匹配 `.xssh-part-` / `.xssh-owner-` / `.xssh-old-` 前缀(兼容旧命名)。
+  - `owned_names` 对 `.xssh-owner-` 前缀但非 32 位 hex 的名字提前返回 None,导致目标名本身以 `.xssh-owner-` 开头的旧格式标记认不出;改为落到旧格式解析(并改成 let-chain 过 clippy)。
+- 其余复核点(心跳重写 MAGIC 保留目标名字节、`parent`/`join`、旧格式大小过滤、备份路径等价、拖动比例数学、图集页原型补丁幂等、`themeFor`、`portNum`)无缺陷。
+- 复核后验证:桌面 `vue-tsc` 通过 + vitest **129 文件 1175 通过 | 2 skip**;Rust `cargo test --workspace` 78 通过 + `cargo clippy --workspace --all-targets -- -D warnings` 通过;`git diff --check` 干净。
 
 ---
 

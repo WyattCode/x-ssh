@@ -99,10 +99,19 @@ const failPort = computed(
 )
 const failUser = computed(() => {
   const p = pane.value
-  // 只有被拒的密钥确实属于跳板机(keyHost 与目标地址不同)时才用跳板机的用户名;
-  // 目标自己的 host key 被拒时仍显示目标用户名。
-  const viaJump = !!p && !!p.hostKeyHost && p.hostKeyHost !== p.params.host
-  return (hostKeyRejected.value && viaJump && p?.params.jump?.username) || p?.params.username || ''
+  // 只有被拒的密钥确实属于跳板跳(host/port 与目标不同)时才用跳板机的用户名;
+  // 目标自己的 host key 被拒时仍显示目标用户名。渲染层的 params 里没有 main 才填的
+  // params.jump,跳板用户名按 jumpHostId 从主机列表里取。
+  const viaJump =
+    !!p &&
+    !!p.hostKeyHost &&
+    (p.hostKeyHost !== p.params.host || (p.hostKeyPort ?? 22) !== (p.params.port || 22))
+  if (hostKeyRejected.value && viaJump) {
+    const jumpId = p?.params.jumpHostId ?? savedHost.value?.jumpHostId
+    const jump = jumpId ? store.hosts.find((h) => h.id === jumpId) : undefined
+    if (jump?.username) return jump.username
+  }
+  return p?.params.username || ''
 })
 
 /** The trust write is in flight: keep the button disabled and say so. */
