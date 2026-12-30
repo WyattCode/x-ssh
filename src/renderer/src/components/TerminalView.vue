@@ -409,9 +409,9 @@ function openMenu(e: MouseEvent): void {
     menu.y = Math.max(8, Math.min(menu.y, window.innerHeight - r.height - 8))
   })
 }
-/** 右键 / 中键落在搜索栏或「回到最新输出」条上:那是它们自己的,别弹终端菜单 / 粘贴。 */
+/** 右键 / 中键落在搜索栏、「回到最新输出」条或右键菜单上:那是它们自己的,别弹终端菜单 / 粘贴。 */
 function inTerminalChrome(e: MouseEvent): boolean {
-  return !!(e.target as HTMLElement | null)?.closest?.('.search-bar, .follow-bar')
+  return !!(e.target as HTMLElement | null)?.closest?.('.search-bar, .follow-bar, .ctx-overlay, .ctx')
 }
 /** Right-click pastes when that option is on; otherwise shows the menu. */
 function onContextMenu(e: MouseEvent): void {
@@ -539,6 +539,8 @@ function closeSearch(): void {
   searchBar.invalid = false
   searchComposing.value = false
   search?.clearDecorations?.()
+  // 关掉搜索时把最后一个匹配的选区也清掉:留着的话随后 Ctrl+C / 复制会复制到它。
+  term?.clearSelection()
   searchHits.index = 0
   searchHits.count = 0
   // findNext() scrolls the viewport, which flips `scrolledUp` on. Leaving it
@@ -935,6 +937,14 @@ onMounted(() => {
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true
     const c = e.code
+    // Letter chords match the logical key (e.key), like the app-level handler and
+    // chordMatches: on Dvorak/Colemak Ctrl+C is not physical KeyC. Only fall back
+    // to the physical key when e.key is not a Latin letter (e.g. Russian layout
+    // reports "с" for Ctrl+C).
+    const k = e.key.length === 1 ? e.key.toLowerCase() : ''
+    const phys = c.startsWith('Key') ? c.slice(3).toLowerCase() : ''
+    const latin = /^[a-z]$/.test(k)
+    const letter = (ch: string): boolean => (latin ? k === ch : phys === ch)
     // The app-level modifier differs by OS: ⌘ on macOS, which leaves every
     // Ctrl combo to the shell, and Ctrl on Windows/Linux. otherMod must be
     // clear too, or Ctrl+⌘+K would count as the app chord on macOS.
@@ -942,8 +952,8 @@ onMounted(() => {
     const otherMod = isMac ? e.ctrlKey : e.metaKey
     // Ctrl+Shift+C/V is the copy/paste pair on Windows/Linux. macOS uses plain
     // ⌘C/⌘V below, so leave Ctrl+Shift there alone.
-    if (!isMac && e.ctrlKey && e.shiftKey && (c === 'KeyC' || c === 'KeyV')) {
-      if (c === 'KeyC') copySelection()
+    if (!isMac && e.ctrlKey && e.shiftKey && (letter('c') || letter('v'))) {
+      if (letter('c')) copySelection()
       else {
         // preventDefault, not just `return false`: returning false only stops
         // xterm from handling the key, while the browser still runs its paste
@@ -956,10 +966,10 @@ onMounted(() => {
     // Split / close-pane belong to the app; don't send them to the shell.
     // Same modifier the window handler uses, so a chord it ignores (Ctrl+Shift+W
     // on macOS) is not swallowed here for nothing.
-    if (mod && !otherMod && e.shiftKey && (c === 'KeyD' || c === 'KeyW')) {
+    if (mod && !otherMod && e.shiftKey && (letter('d') || letter('w'))) {
       return false
     }
-    if (mod && !otherMod && !e.shiftKey && !e.altKey && c === 'KeyC') {
+    if (mod && !otherMod && !e.shiftKey && !e.altKey && letter('c')) {
       if (term?.hasSelection()) {
         // preventDefault as well as returning false: on macOS the app menu's
         // Copy role would otherwise still run, and it copies the *document*
@@ -974,14 +984,14 @@ onMounted(() => {
       // touch it), so swallow it rather than sending a stray ^C.
       return !isMac
     }
-    if (mod && !otherMod && !e.shiftKey && !e.altKey && c === 'KeyV') {
+    if (mod && !otherMod && !e.shiftKey && !e.altKey && letter('v')) {
       e.preventDefault() // see above: otherwise the browser pastes a second time
       pasteClipboard()
       return false
     }
     // Find opens the search bar; Mod+Shift+F is the global history search, so
     // only the bare chord belongs to the terminal.
-    if (mod && !otherMod && !e.altKey && !e.shiftKey && c === 'KeyF') {
+    if (mod && !otherMod && !e.altKey && !e.shiftKey && letter('f')) {
       openSearch()
       return false
     }
@@ -999,10 +1009,10 @@ onMounted(() => {
     // rather than going to the shell. On Windows/Linux Ctrl+W stays with the
     // shell (werase) and the app handler ignores it while a live terminal is
     // focused; on macOS ⌘W is not werase, so it bubbles and closes the tab.
-    if (mod && !otherMod && !e.shiftKey && !e.altKey && (c === 'KeyK' || c === 'KeyT')) {
+    if (mod && !otherMod && !e.shiftKey && !e.altKey && (letter('k') || letter('t'))) {
       return false
     }
-    if (isMac && mod && !otherMod && !e.shiftKey && !e.altKey && c === 'KeyW') {
+    if (isMac && mod && !otherMod && !e.shiftKey && !e.altKey && letter('w')) {
       return false
     }
     // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs on Windows/Linux (the default binding
@@ -1142,7 +1152,11 @@ watch(
     // Hidden behind another page (v-show) but still mounted: without this the
     // xterm textarea keeps document.activeElement and swallows typing meant
     // for the page now on screen.
-    else term?.blur()
+    else {
+      term?.blur()
+      // A menu left open while hidden would reappear over the terminal on return.
+      menu.open = false
+    }
   }
 )
 
@@ -1169,7 +1183,10 @@ watch(
     if (f && props.visible) nextTick(() => { if (!focusInTabStrip()) focusTerminal() })
     // Leaving this pane (another pane clicked, or the terminal page left):
     // drop DOM focus so keystrokes don't keep going to this live SSH session.
-    else term?.blur()
+    else {
+      term?.blur()
+      menu.open = false
+    }
   }
 )
 
@@ -1290,7 +1307,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div v-if="menu.open" class="ctx-overlay" @mousedown="menu.open = false" @contextmenu.prevent="menu.open = false">
+    <div v-if="menu.open" class="ctx-overlay" @mousedown="menu.open = false" @contextmenu.prevent.stop="menu.open = false" @auxclick.stop>
       <div ref="menuEl" class="ctx" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop>
         <button :disabled="!menu.hasSel && !menu.appCopy" @click="runMenu(copyFromMenu)">
           <span>{{ t('term.copy') }}</span><span class="k">{{ modKey }}+C</span>

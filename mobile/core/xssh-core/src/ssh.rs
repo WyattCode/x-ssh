@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -368,6 +368,17 @@ struct Handler {
     shell_channel: Arc<Mutex<Option<ChannelId>>>,
     /// 远端端口转发(-R):服务器监听端口 → 本机目标。没有对应规则的 forwarded-tcpip 直接拒。
     remote_dests: RemoteDests,
+    /// 目标连接的 Handler 被丢弃时置真(跳板机的 Handler 不设)。跳板机共用同一个消息
+    /// 队列的发送端时,"发送端全没了"永远不会成立;靠这个标记让 `poll_msg` 仍能报断线。
+    target_dead: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Handler {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.target_dead {
+            flag.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl Handler {
@@ -477,12 +488,15 @@ impl client::Handler for Handler {
             return Ok(());
         };
         reply.accept().await;
+        // Convert before connecting: a raw Channel has no Drop that sends
+        // CHANNEL_CLOSE, so a failed connect (or an abort while connecting) would
+        // leak the server-side channel; ChannelStream closes on drop.
+        let mut stream = channel.into_stream();
         let conn = tokio::spawn(async move {
             let mut tcp = match TcpStream::connect((host.as_str(), port)).await {
                 Ok(t) => t,
                 Err(_) => return,
             };
-            let mut stream = channel.into_stream();
             let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
         })
         .abort_handle();
@@ -528,6 +542,7 @@ impl Probe {
         known_key: Option<String>,
         shell_channel: Arc<Mutex<Option<ChannelId>>>,
         remote_dests: RemoteDests,
+        target_dead: Option<Arc<AtomicBool>>,
     ) -> Handler {
         Handler {
             tx,
@@ -536,6 +551,7 @@ impl Probe {
             verdict: self.verdict.clone(),
             shell_channel,
             remote_dests,
+            target_dead,
         }
     }
 
@@ -664,6 +680,8 @@ pub struct Ssh {
     events: Option<mpsc::Receiver<ServerMsg>>,
     server_key: String,
     shell_channel: Arc<Mutex<Option<ChannelId>>>,
+    /// 目标连接的 Handler 已丢弃(见 [`Handler::target_dead`])。
+    target_dead: Arc<AtomicBool>,
     /// 正在跑的端口转发(本机监听 / 远端监听)。断开时全部拆掉。
     forwards: ForwardBook,
 }
@@ -693,8 +711,9 @@ type RemoteDests = Arc<Mutex<HashMap<u32, RemoteDest>>>;
 /// 一条连接上的转发台账。
 struct ForwardBook {
     next_id: AtomicU64,
-    /// 串行化 `add_forward`:「查重 → 开监听 → 登记」要一气呵成,否则两个并发的同端口请求
-    /// 都能通过查重。只在 `add_forward` 里持有,不碰 `live`,所以 `forwards()` 不会被它卡住。
+    /// 串行化转发表的改动(`add_forward` / `remove_forward` / `close_all_forwards`):
+    /// 「查重 → 开监听 → 登记」要一气呵成,拆转发 / 全拆也不能和它在 `remote_dests` 上交错。
+    /// 不碰 `forwards()` 读路径(它只锁 `live`),所以列表查询不会被它卡住。
     add_lock: Mutex<()>,
     live: Mutex<HashMap<ForwardId, LiveForward>>,
     remote_dests: RemoteDests,
@@ -762,6 +781,9 @@ impl Ssh {
         let shell_channel = Arc::new(Mutex::new(None));
         let probe = Probe::default();
         let jump_probe = Probe::default();
+        // 目标 Handler 丢弃时置真(跳板机的 Handler 不设):跳板机也拿着同一个事件队列的
+        // 发送端,目标那头突然断掉时发送端不会全没,`poll_msg` 的「全没了」兜底不成立。
+        let target_dead = Arc::new(AtomicBool::new(false));
 
         let connected = runtime.block_on(async {
             // 第一跳:跳板机。它的 Handler 和目标**共用一个消息队列** —— 跳板机断了,隧道随之断,
@@ -775,6 +797,7 @@ impl Ssh {
                         hop.known_key.clone(),
                         Arc::new(Mutex::new(None)),
                         Arc::new(Mutex::new(HashMap::new())),
+                        None,
                     );
                     let reached = tokio::time::timeout(CONNECT_TIMEOUT, async {
                         let mut handle = client::connect(config.clone(), (hop.host.as_str(), hop.port), handler).await?;
@@ -796,6 +819,7 @@ impl Ssh {
                 target.known_key.clone(),
                 shell_channel.clone(),
                 remote_dests.clone(),
+                Some(target_dead.clone()),
             );
             let reached = tokio::time::timeout(CONNECT_TIMEOUT, async {
                 let mut handle = match &jump {
@@ -860,6 +884,7 @@ impl Ssh {
             events: Some(rx),
             server_key: probe.fingerprint(),
             shell_channel,
+            target_dead,
             forwards: ForwardBook::new(remote_dests),
         })
     }
@@ -979,7 +1004,7 @@ impl Ssh {
         Ok(Shell {
             runtime: self.runtime.clone(),
             tx: Mutex::new(writer),
-            rx: Mutex::new(ShellReadState { events, gone: false }),
+            rx: Mutex::new(ShellReadState { events, gone: false, target_dead: self.target_dead.clone() }),
         })
     }
 
@@ -1013,6 +1038,12 @@ impl Ssh {
 
     /// 按编号拆掉一条转发。
     pub fn remove_forward(&self, id: ForwardId) -> Result<(), SshError> {
+        // Hold the mutation lock across the bookkeeping AND the server-side
+        // cancel: a concurrent add_forward for the same remote port would
+        // otherwise insert its remote_dests entry between our remove and cancel,
+        // and our cancel_tcpip_forward would kill the new forward's listener
+        // (and this remove would delete the new remote_dests entry).
+        let _adding = self.forwards.add_lock.lock().unwrap_or_else(|e| e.into_inner());
         let lf = self
             .forwards
             .live
@@ -1056,6 +1087,10 @@ impl Ssh {
 
     /// 拆掉全部转发(断开前调用)。
     pub fn close_all_forwards(&self) {
+        // Serialize with add_forward (and remove_forward): an in-flight add must
+        // either be drained here or publish after us — never slip between the
+        // drain and the remote cancel.
+        let _adding = self.forwards.add_lock.lock().unwrap_or_else(|e| e.into_inner());
         // 先把表清空、放掉锁,再去等网络:原来是握着 `live` 的锁一路 `block_on`,
         // 这期间任何调 `forwards()` 的线程都跟着卡住。
         let drained: Vec<LiveForward> = {
@@ -1209,9 +1244,20 @@ async fn open_direct_tcpip(
             let _ = channel.close().await;
         }
     });
-    match tokio::time::timeout(STEP_TIMEOUT, rx).await {
+    let mut rx = rx;
+    match tokio::time::timeout(STEP_TIMEOUT, &mut rx).await {
         Ok(Ok(Ok(channel))) => Ok(channel),
-        _ => Err(()),
+        _ => {
+            // The opener may have sent the channel just as the timeout fired:
+            // close the receiver and drain it so a successfully opened channel
+            // is closed instead of leaked (a later send fails and the opener
+            // closes its channel itself).
+            rx.close();
+            if let Ok(Ok(channel)) = rx.try_recv() {
+                let _ = channel.close().await;
+            }
+            Err(())
+        }
     }
 }
 
@@ -1315,8 +1361,10 @@ async fn pipe_socks(handle: Arc<Handle<Handler>>, mut tcp: TcpStream) -> Result<
             return Err(());
         }
     };
-    tcp.write_all(&socks5_success_reply()).await.map_err(|_| ())?;
+    // Convert before the fallible write: if it fails (client gone) the raw
+    // channel would be dropped without CHANNEL_CLOSE; the stream closes on drop.
     let mut stream = channel.into_stream();
+    tcp.write_all(&socks5_success_reply()).await.map_err(|_| ())?;
     let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
     Ok(())
 }
@@ -1361,6 +1409,8 @@ struct ShellReadState {
     events: mpsc::Receiver<ServerMsg>,
     /// 已经把「连接断了」报给过调用方(只报一次)。
     gone: bool,
+    /// 目标连接的 Handler 已丢弃(见 [`Handler::target_dead`])。
+    target_dead: Arc<AtomicBool>,
 }
 
 // FFI 层直接持有 `Shell`(不再套外层锁,见 xssh-ffi 的 `Shell` 注释),这要求
@@ -1412,7 +1462,16 @@ impl Shell {
                 }
                 Some(msg)
             }
-            Err(mpsc::error::TryRecvError::Empty) => None,
+            Err(mpsc::error::TryRecvError::Empty) => {
+                // 目标连接的 Handler 已经丢了(会话循环退出,可能没调 disconnected):
+                // 跳板机还拿着一个发送端,「全没了」永远不成立 —— 用标记补报一次。
+                if read.target_dead.load(Ordering::Acquire) && !read.gone {
+                    read.gone = true;
+                    Some(ServerMsg::Disconnected)
+                } else {
+                    None
+                }
+            }
             // 发送端全没了 = russh 的会话循环已经退出。对方突然消失(进程被杀、机器重启)时,russh 关写端失败会
             // 直接返回,**不调** `Handler::disconnected`,那条 `Disconnected` 就永远不来 —— 界面一直以为还连着。
             // 这里补报一次。

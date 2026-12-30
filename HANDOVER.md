@@ -1,3 +1,32 @@
+# 会话记录:M3.287(2026-12-31,全面审查项目:Rust ssh.rs 连接 / 通道 / 转发 + 桌面 TerminalView.vue 余下部分审查 + 修复 9 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) Rust `xssh-core/src/ssh.rs`(374–1450 行:Handler 回调、键盘交互认证、`connect` / `open_channel`、转发表与监听任务、`open_direct_tcpip` / `pipe_socks`、`Shell` 读写);2) 桌面 `TerminalView.vue`(1495 行)余下部分(xterm 生命周期、输入 / IME、选区 / 粘贴、搜索、右键菜单、事件订阅清理)。确认 Rust 5 条(P1 2 / P2 3)+ 桌面 4 条(P2 2 / P3 2),修复 9 条。
+
+## 改动
+
+### 核心(Rust,`xssh-core/src/ssh.rs`)
+- **forwarded-tcpip 通道在连接失败 / abort 时泄漏**(P1):raw `Channel` 没有会发 `CHANNEL_CLOSE` 的 `Drop`;`reply.accept()` 后立刻 `channel.into_stream()` 再连本机目标(`ChannelStream` drop 会关通道)。
+- **跳板机共用事件队列发送端,`poll_msg` 的「发送端全没了」兜底失效**(P1):目标那头突然断掉时跳板机 Handler 还握着 `tx` 克隆,界面永远以为连着。目标 Handler 加 `target_dead: Option<Arc<AtomicBool>>`(跳板机 `None`),`Drop` 置真;`ShellReadState` 带同一标记,`poll_msg` 在队列空且 `target_dead` 时补报一次 `Disconnected`。
+- **`pipe_socks` 写成功应答失败 / abort 时泄漏通道**(P2):先 `into_stream()` 再写应答,失败时流 drop 关通道。
+- **`open_direct_tcpip` 超时竞态丢通道**(P2):超时后 `rx.close()` 再 `try_recv()` 取出刚好发出的通道并 `close()`;之后 opener 的 `send` 失败会自己关通道。
+- **转发表并发竞态**(P2):`remove_forward` / `close_all_forwards` 也拿 `add_lock`(覆盖台账改动与服务端 cancel):旧 remove 不会删掉同端口新转发的 `remote_dests` / 误取消新监听,全拆不会漏掉并发的 add。
+
+### 桌面(`TerminalView.vue`)
+- **右键菜单上再右键 / 中键冒泡到终端**(P2):遮罩加 `@contextmenu.prevent.stop`、`@auxclick.stop`,`inTerminalChrome` 增加 `.ctx-overlay, .ctx`。
+- **切换标签 / 页面后菜单仍开着**(P2):`visible` / `focused` 变 false 时 `menu.open = false`。
+- **关搜索后最后一个匹配仍是选区**(P3):`closeSearch` 加 `term?.clearSelection()`。
+- **自定义按键处理器按物理 `e.code` 匹配字母快捷键**(P3):Dvorak / Colemak 下 Ctrl+C / Ctrl+V / Mod+F 等不生效;改为按 `e.key` 匹配(与 app 层 / `chordMatches` 一致,非拉丁布局回退物理键)。
+
+## 验证
+
+- Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`git diff --check` 通过。
+- 未改 Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.286(2026-12-31,全面审查项目:桌面小型 / 中型组件 + Android TerminalScreen / Tablet 余下部分审查 + 修复 19 条)
 
 ## 审查方式
@@ -28,7 +57,7 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(import、类型、调用点、`collectAsState` 可用、状态委托捕获)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52795525343`(`410e1f6`)成功。
+- `main` CI `52795525343`(`410e1f6`)成功;`main` CI `52799535342`(`dbb91b8`,M3.286 复核修复)成功。
 
 ## 复核结果
 
