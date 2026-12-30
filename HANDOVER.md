@@ -26,6 +26,7 @@
 - Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - iOS:`swiftc -parse Backend.swift ForwardsSheet.swift` 通过。
 - 桌面未改;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52687853458`(`bc36ab9`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
