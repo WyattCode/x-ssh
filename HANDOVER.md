@@ -28,6 +28,7 @@
 - 桌面未改;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 - `main` CI `52687853458`(`bc36ab9`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 - `main` CI `52688757651`(`147d6c4`,纯文档)成功。
+- `main` CI `52689745621`(`e80a088`,纯文档)成功。
 
 ---
 
