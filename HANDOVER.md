@@ -1,3 +1,42 @@
+# 会话记录:M3.280(2026-12-30,全面审查项目:桌面 SettingsDialog + Android HostEditor/ConnectGate/Form 审查 + 修复 20 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `SettingsDialog.vue` 及其调用的 store / IPC;2) Android `HostEditorScreen.kt` / `ConnectGate.kt` / `Form.kt`。确认桌面 13 条(P2 5 / P3 8)+ Android 9 条(P2 5 / P3 4;`Form.kt` 无问题),全部修复。
+
+## 改动
+
+### 桌面(`SettingsDialog.vue` / `stores/sessions.ts` / `main/index.ts` / `preload/index.ts`)
+- **整包恢复后已知主机密钥列表不刷新**(P2):`importAllData` 的 `Promise.all` 加上 `store.loadKnownHosts()`。
+- **钥匙库 / 主机列表重置失败仍报成功**(P2):`resetSecrets` / `resetHosts` 检查 main 返回的 `{ ok }`,失败 toast 失败原因且不收起重置入口。
+- **选备份目录时设置写盘失败无提示**(P2):main `backupPickDir` 包 try/catch 返回 `settings-write-failed`;渲染层 try/catch。
+- **导入 OpenSSH config 在 hosts.json 读不出来 / 写盘失败时无反馈**(P2):main 包 try/catch 返回 `{ ok:false, count:0, error }`;渲染层 try/catch toast。
+- **保留键列表漏了写死的 Mod+B**(P2):加入 `RESERVED_CHORDS`;非 macOS 同时保留 `Mod+Shift+c/v`(终端写死复制 / 粘贴)。
+- **键位重绑 / 重置写盘失败不回滚**(P3):`recordChord` / `resetBinding` 失败恢复原键位。
+- **字段写入失败不回滚**(P3):accent(编辑中记录上次落盘值)、cursor / 字体 / 主题 / keepalive / 超时 / 重试 / 并发 / 限速 / tmux 会话名,保存失败恢复原值。
+- **「立即备份」在自动备份关闭时永远失败**(P3):`writeAutoBackupSync(manual = true)` 手动路径只要目录已配置;`dataBackupNow` 只要求目录。
+- **设置主口令无重入守卫 / 失败响应把锁状态写成 undefined**(P3):`saveMasterLock` 加 `lockBusy` 守卫;preload 类型 `enabled?/locked?`;store 只在布尔时赋值。
+- **锁屏后当前口令留在输入框**(P3):`lockApp` 清空 `currentPass`。
+- **known_hosts 文件损坏时「忘记」显示原始英文**(P3):main 返回 `known-hosts-corrupt`,对话框映射到 `set.sec.knownImportCorrupt`。
+- **超时 / 并发输入 0 变成默认值且输入框显示与存储不一致**(P3):只在 `NaN` 时用默认值,夹到边界后手动同步输入框文本(keepalive / 超时 / 重试 / 并发 / 限速)。
+
+### Android(`HostEditorScreen.kt` / `ConnectGate.kt` / `TerminalScreen.kt`)
+- **更换私钥时保留旧口令**(P2):导入不同 PEM 时先清 `keyPassphrase` / `keyLocked`;`KeyEncrypted` 分支清掉失败的口令。
+- **异步导入 / 生成互相覆盖或把登录方式翻回 KEY**(P2):`HostDraft.keyOpSeq` 序号,后一次操作 / 切到密码登录让在跑的结果作废;结果只在序号仍匹配时应用。
+- **友好错误映射盖掉「没有局域网权限」提示**(P2):`ConnectGate` 只在 `rawError == failure`(正文就是原文)时替换为 friendly 文案。
+- **双栏里未聚焦一侧的确认页 / 连接页抢焦点并多画轨道**(P2):`ConnectGate` / `HostKeyGate` / `GatePage` 增加 `focused` 参数,只有聚焦侧请求焦点、画轨道;`TerminalScreen` 五处调用传 `focused`。
+- **加锁主机 / 旧 keyPath 主机的私钥区按 `keyData.isEmpty()` 分支**(P2):改用 `draft.hasKey`(导入 / 更换文案、只有没有私钥时才给「生成新密钥」);有私钥但无明文(加锁 / keyPath)时不显示「复制公钥」,并显示口令格。
+- **校验错误滚在下面看不到**(P3):`LaunchedEffect(error)` 把表单滚回顶部。
+- **插上实体键盘时抢走正在输入的输入框焦点**(P3):根焦点只在首次进入时请求一次。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` / `lint-i18n-mobile` / `lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对;全部 `ConnectGate`/`HostKeyGate` 调用点均为具名参数)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.279(2026-12-30,全面审查项目:桌面 SftpDrawer + CommandPalette/HostRail/TabBar 审查 + 修复 32 条)
 
 ## 审查方式

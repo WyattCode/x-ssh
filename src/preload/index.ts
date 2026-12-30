@@ -113,7 +113,7 @@ const api = {
   lock: {
     status: (): Promise<{ enabled: boolean; locked: boolean }> =>
       ipcRenderer.invoke(IPC.lockStatus),
-    setPassphrase: (passphrase: string): Promise<{ ok: boolean; enabled: boolean; locked: boolean; error?: string }> =>
+    setPassphrase: (passphrase: string): Promise<{ ok: boolean; enabled?: boolean; locked?: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC.lockSetPassphrase, passphrase),
     disable: (passphrase: string): Promise<{ ok: boolean; enabled: boolean; locked: boolean }> =>
       ipcRenderer.invoke(IPC.lockDisable, passphrase),

@@ -226,8 +226,18 @@ fun HostEditorScreen(
     // 实体键盘:Ctrl+S 保存、Esc 返回(不保存)。
     val hardKeyboard = LocalConfiguration.current.hasHardKeyboard()
     val pageFocus = remember { FocusRequester() }
+    // 只在进页面时拿一次根焦点:插上 / 拔掉实体键盘不该把正在输入的输入框焦点抢走。
+    var rootFocusedOnce by remember { mutableStateOf(false) }
     LaunchedEffect(hardKeyboard) {
-        if (hardKeyboard) runCatching { pageFocus.requestFocus() }
+        if (hardKeyboard && !rootFocusedOnce) {
+            rootFocusedOnce = true
+            runCatching { pageFocus.requestFocus() }
+        }
+    }
+    // 校验失败时滚回顶上:错误只写在表单最上面,滚在下面(比如凭据区)点 ✓ 看不到任何反应。
+    val pageScroll = rememberScrollState()
+    LaunchedEffect(error) {
+        if (error != null) pageScroll.animateScrollTo(0)
     }
     val onKey: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = handler@{ event ->
         val e = event.nativeKeyEvent
@@ -272,7 +282,7 @@ fun HostEditorScreen(
                     stableSafeDrawing().only(WindowInsetsSides.Vertical + WindowInsetsSides.End),
                 )
                 .bounce()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(pageScroll),
         ) {
           // 表单铺满到右边缘,‹ ✓ 悬浮在底部(轨道或底栏)。键盘弹起时按钮跟着升到键盘上方,正好压在
           // "正在输入的那一行"上 —— 输入框聚焦时多滚一截按钮的高度,落到按钮上面。
@@ -412,6 +422,10 @@ class HostDraft(private val initial: Host?) {
     /** 老数据 / 调试用的私钥文件路径(界面上不出现,保存时原样留下)。 */
     private val keyPath = initial?.keyPath.orEmpty()
 
+    /** 私钥导入 / 生成的序号:后一次操作(或切到密码登录)让前一次还在跑的异步结果作废。 */
+    @Volatile
+    var keyOpSeq: Int = 0
+
     val isNew: Boolean get() = initial == null
 
     /**
@@ -468,8 +482,16 @@ class HostDraft(private val initial: Host?) {
      */
     fun importKey(text: String, fileName: String, lockAvailable: Boolean = false): UiText? {
         val pem = text.trim()
+        val op = ++keyOpSeq
+        // 换了一把密钥:旧密钥的口令不属于它(拿旧口令去解新密钥,还会留在口令格里)。
+        if (pem != keyData) {
+            keyPassphrase = ""
+            keyLocked = false
+        }
         return try {
             val info = uniffi.xssh_ffi.inspectKey(pem, keyPassphrase.ifEmpty { null })
+            // 解析可能跑了几百毫秒:期间又导入了别的密钥 / 生成密钥 / 切到了密码登录 —— 这次结果作废。
+            if (op != keyOpSeq) return null
             keyData = pem
             keyName = fileName
             keyPublicFingerprint = info.fingerprint
@@ -479,9 +501,12 @@ class HostDraft(private val initial: Host?) {
             error = null
             null
         } catch (e: uniffi.xssh_ffi.FfiException.KeyEncrypted) {
+            if (op != keyOpSeq) return null
             keyData = pem
             keyName = fileName
             keyPublicFingerprint = ""
+            // 口令不对 / 没给:清掉旧口令,别让错误的旧口令留在格里。
+            keyPassphrase = ""
             keyLocked = true
             auth = AuthKind.KEY
             lockSecrets = LockPolicy.afterKeyAdded(lockAvailable, lockUserChoice, lockSecrets)
@@ -498,8 +523,10 @@ class HostDraft(private val initial: Host?) {
      * [lockAvailable] 同 [importKey]:有门禁就默认上锁。
      */
     fun generateKey(label: String, lockAvailable: Boolean = false): String? = runCatching {
+        val op = ++keyOpSeq
         val comment = "x-ssh@" + android.os.Build.MODEL.replace(' ', '-')
         val key = uniffi.xssh_ffi.generateKey(comment, null)
+        if (op != keyOpSeq) return@runCatching null
         keyData = key.pem
         keyName = label
         keyPublicFingerprint = key.info.fingerprint
@@ -870,7 +897,12 @@ fun CredentialFields(
             Segmented(
                 options = listOf(passwordLabel, privateKeyLabel),
                 selected = if (draft.auth == AuthKind.KEY) 1 else 0,
-                onSelect = { draft.auth = if (it == 1) AuthKind.KEY else AuthKind.PASSWORD },
+                onSelect = {
+                    val next = if (it == 1) AuthKind.KEY else AuthKind.PASSWORD
+                    // 切走登录方式:还在跑的导入 / 生成结果不能把方式翻回来。
+                    if (next != draft.auth) draft.keyOpSeq++
+                    draft.auth = next
+                },
             )
         }
     }
@@ -918,7 +950,8 @@ fun CredentialFields(
             // 分组显示,别挤成一行截断(见 FingerprintRow)。
             FingerprintRow(stringResource(R.string.edit_fingerprint), draft.keyPublicFingerprint)
         }
-        if (draft.keyLocked) {
+        // 老数据里用 keyPath 指向的带口令私钥:明文为空、也不知道有没有口令,也要能填口令。
+        if (draft.keyLocked || (draft.hasKey && draft.keyData.isEmpty())) {
             FormDivider()
             FormField(
                 stringResource(R.string.edit_passphrase),
@@ -935,9 +968,11 @@ fun CredentialFields(
         }
         FormDivider()
         FormAction(
-            stringResource(if (draft.keyData.isEmpty()) R.string.edit_import_key else R.string.edit_replace_key),
+            // 有私钥(明文、老数据 keyPath、或锁在磁盘上的密文)都是「更换」:原来按 keyData 判,
+            // 加锁主机看着像没有私钥,界面还亮着「生成新密钥」,点下去就把原来的私钥覆盖了。
+            stringResource(if (draft.hasKey) R.string.edit_replace_key else R.string.edit_import_key),
         ) { onImport() }
-        if (draft.keyData.isEmpty()) {
+        if (!draft.hasKey) {
             // 手里没有私钥文件的人(平板上很常见):在这里生成一把,公钥直接进剪贴板,贴到服务器上就能用。
             FormDivider()
             FormAction(stringResource(R.string.edit_generate_key)) {
@@ -951,7 +986,7 @@ fun CredentialFields(
                     }
                 }
             }
-        } else {
+        } else if (draft.keyData.isNotEmpty()) {
             FormDivider()
             FormAction(stringResource(R.string.edit_copy_public_key)) {
                 scope.launch {

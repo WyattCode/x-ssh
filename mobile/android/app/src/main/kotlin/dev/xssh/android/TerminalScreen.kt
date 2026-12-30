@@ -491,6 +491,7 @@ fun TerminalScreen(
                 changed = pending.changed,
                 tablet = tablet != null,
                 inDrawer = duo != null,
+                focused = focused,
                 jumpFor = if (pending.jump) host else null,
                 // 信任后由上层把指纹写回主机并换一个新的 Host 实例,本屏随之重连。
                 onTrust = {
@@ -545,6 +546,7 @@ fun TerminalScreen(
                 ) null else ({ error = null; attempt++ }),
                 detail = errorDetail,
                 inDrawer = duo != null,
+                focused = focused,
                 rawError = errorRaw,
                 needsTitle = needsTitle,
                 onEdit = tablet?.onEdit ?: onEditHost,
@@ -585,6 +587,7 @@ fun TerminalScreen(
                 retry = null,
                 fix = null,
                 inDrawer = duo != null,
+                focused = focused,
                 onExit = onExit,
             )
         }
@@ -698,6 +701,7 @@ private fun TerminalView(
                 fix = (tablet?.onEdit ?: onEditHost)?.let { edit -> stringResource(R.string.term_fix_pick_jump) to edit },
                 onExit = onExit,
                 inDrawer = duo != null,
+                focused = focused,
                 onEdit = tablet?.onEdit ?: onEditHost,
             )
         }
@@ -708,6 +712,7 @@ private fun TerminalView(
         frame {
             HostKeyGate(
                 inDrawer = duo != null,
+                focused = focused,
                 host = keyHost,
                 fingerprint = halt.fingerprint,
                 changed = halt.changed,

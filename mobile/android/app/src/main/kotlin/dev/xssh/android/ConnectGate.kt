@@ -107,6 +107,8 @@ fun HostKeyGate(
     jumpFor: Host? = null,
     /** 嵌在内屏抽屉布局的右栏里:不画自己的「‹」(抽屉就是导航),文字按钮叫「关闭」。 */
     inDrawer: Boolean = false,
+    /** 双栏里这一侧是否聚焦:没聚焦时不抢焦点、不画轨道。 */
+    focused: Boolean = true,
     onTrust: () -> Unit,
     onExit: () -> Unit,
 ) {
@@ -179,7 +181,7 @@ fun HostKeyGate(
             )
         },
     )
-    GatePage(host, content, tablet, inDrawer, onExit)
+    GatePage(host, content, tablet, inDrawer, focused, onExit)
 }
 
 /** 正在连接 / 连接失败。[failure] 为 null 时是连接中,[waited] 是已经等了几秒。 */
@@ -203,6 +205,8 @@ fun ConnectGate(
     onEdit: (() -> Unit)? = null,
     /** 不为空 = 这不是故障、只是还差一个凭据(没存密码 / 没导入私钥 / 缺口令):换钥匙图标、中性配色、这个标题。 */
     needsTitle: String? = null,
+    /** 双栏里这一侧是否聚焦:没聚焦时不抢焦点、不画轨道。 */
+    focused: Boolean = true,
 ) {
     val p = LocalXssh.current
     // Retry / fix both reconnect: remember must be unconditional (Compose).
@@ -245,7 +249,9 @@ fun ConnectGate(
         // 「就地修复」只是打开编辑页,不是重连:点了、取消了,按钮还得能再点。
         val trigger: (() -> Unit)? = primary?.second?.let { run -> if (fix != null) run else ({ actOnce(run) }) }
         // 认得出的底层英文错误给一句人话,原文收进「详情」。
-        val friendly = rawError?.let { ConnectErrors.friendly(it) }
+        // 只在显示的正文就是原文时才替换:LocalNetwork.hintFor 等已经包了一层说明
+        // (比如「没有局域网权限」)时,friendly 的通用超时 / 权限文案会把那条提示盖掉。
+        val friendly = rawError?.takeIf { it == failure }?.let { ConnectErrors.friendly(it) }
         val friendlyText = friendly?.let { stringResource(it.messageRes()) }
         val needs = needsTitle != null
         GateContent(
@@ -290,16 +296,24 @@ fun ConnectGate(
             },
         )
     }
-    GatePage(host, content, tablet, inDrawer, onExit)
+    GatePage(host, content, tablet, inDrawer, focused, onExit)
 }
 
 /** 按设备摆放:平板卡片、折叠屏内屏双栏、其余单栏;附带 ‹ 与键盘。 */
 @Composable
-private fun GatePage(host: Host, content: GateContent, tablet: Boolean, inDrawer: Boolean, onExit: () -> Unit) {
+private fun GatePage(
+    host: Host,
+    content: GateContent,
+    tablet: Boolean,
+    inDrawer: Boolean,
+    focused: Boolean,
+    onExit: () -> Unit,
+) {
     val p = LocalXssh.current
     val focus = remember { FocusRequester() }
-    // 内屏抽屉里左边可能正有搜索框在打字:状态页(连接中 → 失败)出现时不能把焦点抢走。
-    LaunchedEffect(Unit) { if (!inDrawer) runCatching { focus.requestFocus() } }
+    // 内屏抽屉里左边可能正有搜索框在打字;双栏里没聚焦的那一侧也不能抢焦点:
+    // 状态页(连接中 → 失败)出现时不能把键盘从正在用的那一侧抢走。
+    LaunchedEffect(Unit) { if (!inDrawer && focused) runCatching { focus.requestFocus() } }
     val keys = Modifier
         .focusRequester(focus)
         .focusable()
@@ -431,8 +445,9 @@ private fun GatePage(host: Host, content: GateContent, tablet: Boolean, inDrawer
                 }
             }
         }
-        if (inDrawer) {
+        if (inDrawer || !focused) {
             // 内屏抽屉布局:导航在左边的抽屉里,这一页不再自己画「‹」。
+            // 双栏里没聚焦的一侧也不画轨道(整窗同一时刻只有一条,和 TerminalView 一致)。
         } else if (bottomBar) {
             CompositionLocalProvider(LocalBackdrop provides backdrop) {
                 BottomBar(

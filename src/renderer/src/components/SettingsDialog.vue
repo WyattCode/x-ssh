@@ -16,6 +16,7 @@ import { contrastRatio, formatRatio, meetsAA, nudgeToContrast } from '../lib/con
 import { PRESETS } from '../lib/terminalThemes'
 import { useI18n } from '../lib/i18n'
 import { mainErrorOr } from '../lib/mainError'
+import { ipcReason } from '../lib/ipcError'
 import { useToast } from '../composables/toast'
 import { useConfirm } from '../composables/confirm'
 import { useTheme } from '../composables/theme'
@@ -125,7 +126,11 @@ const RESERVED_CHORDS = [
   ...Array.from({ length: 9 }, (_, i) => `Mod+${i + 1}`),
   'Mod+c',
   'Mod+v',
-  'Mod+f'
+  'Mod+f',
+  // App.vue 里写死的侧栏折叠(Mod+B),不经过可重绑表。
+  'Mod+b',
+  // 非 macOS 上终端里写死的 Ctrl+Shift+C/V 复制 / 粘贴(TerminalView 拦下后事件仍会冒到窗口)。
+  ...(isMac ? [] : ['Mod+Shift+c', 'Mod+Shift+v'])
 ]
 function isReservedChord(chord: string): boolean {
   const canon = canonicalChord(chord, isMac)
@@ -172,10 +177,14 @@ function recordChord(e: KeyboardEvent, id: RebindableAction): void {
     toast(t('set.sc.reserved'), 'error')
     return
   }
+  const prev = store.keybindings
   const next = { ...store.keybindings, [id]: chord }
   store.keybindings = next
-  void store.saveSetting('keybindings', next)
   recording.value = null
+  // 写盘失败要把键位改回去:否则这次会话能用、重启就没了,和对话框显示的对不上。
+  void store.saveSetting('keybindings', next).then((ok) => {
+    if (!ok) store.keybindings = prev
+  })
 }
 /** Returns another rebindable action whose effective chord collides, if any. */
 function conflictOwner(chord: string, id: RebindableAction): RebindableAction | undefined {
@@ -188,10 +197,11 @@ function conflictOwner(chord: string, id: RebindableAction): RebindableAction | 
   return undefined
 }
 async function resetBinding(id: RebindableAction): Promise<void> {
+  const prev = store.keybindings
   const next = { ...store.keybindings }
   delete next[id]
   store.keybindings = next
-  void store.saveSetting('keybindings', next)
+  if (!(await store.saveSetting('keybindings', next))) store.keybindings = prev
 }
 const dialogEl = ref<HTMLElement>()
 
@@ -307,15 +317,24 @@ async function removeOpener(ext: string): Promise<void> {
 }
 
 // ---- custom accent color ('' = theme default) ----
+/** 上一次确认落盘的颜色(失败时回滚到这里)。 */
+let savedAccent: string | null = null
 function onAccent(e: Event): void {
+  if (savedAccent === null) savedAccent = store.accentColor
   store.accentColor = (e.target as HTMLInputElement).value
 }
 function commitAccent(): void {
-  void store.saveSetting('accentColor', store.accentColor)
+  const v = store.accentColor
+  const prev = savedAccent ?? ''
+  void store.saveSetting('accentColor', v).then((ok) => {
+    if (ok) savedAccent = v
+    else if (store.accentColor === v) store.accentColor = prev
+  })
 }
 async function clearAccent(): Promise<void> {
+  const prev = store.accentColor
   store.accentColor = ''
-  void store.saveSetting('accentColor', '')
+  if (!(await store.saveSetting('accentColor', ''))) store.accentColor = prev
 }
 
 /** Swatch shown when no custom accent is set — must match the theme default
@@ -338,8 +357,12 @@ const accentLow = computed(
 /** The smallest move (toward black on light, white on dark) that clears the
  *  floor, so the user's hue survives instead of being replaced. */
 function fixAccent(): void {
+  const prev = store.accentColor
   store.accentColor = nudgeToContrast(store.accentColor, accentBg.value)
-  void store.saveSetting('accentColor', store.accentColor)
+  const v = store.accentColor
+  void store.saveSetting('accentColor', v).then((ok) => {
+    if (!ok && store.accentColor === v) store.accentColor = prev
+  })
 }
 
 const cursorOptions = computed(() => [
@@ -369,18 +392,27 @@ const fontList = computed(() => {
 })
 
 function setCursor(c: 'bar' | 'block' | 'underline'): void {
+  const prev = store.terminalCursor
   store.terminalCursor = c
-  void store.saveSetting('terminalCursor', c)
+  void store.saveSetting('terminalCursor', c).then((ok) => {
+    if (!ok) store.terminalCursor = prev
+  })
 }
 function onFont(e: Event): void {
+  const prev = store.terminalFontFamily
   const v = (e.target as HTMLInputElement).value
   store.terminalFontFamily = v
-  void store.saveSetting('terminalFontFamily', v)
+  void store.saveSetting('terminalFontFamily', v).then((ok) => {
+    if (!ok) store.terminalFontFamily = prev
+  })
 }
 function onTheme(e: Event): void {
+  const prev = store.terminalTheme
   const v = (e.target as HTMLInputElement).value
   store.terminalTheme = v
-  void store.saveSetting('terminalTheme', v)
+  void store.saveSetting('terminalTheme', v).then((ok) => {
+    if (!ok) store.terminalTheme = prev
+  })
 }
 async function toggleConfirmPaste(): Promise<void> {
   const next = !store.confirmPaste
@@ -453,35 +485,64 @@ async function toggleRightClickPaste(): Promise<void> {
     toast(t('set.gen.writeFail'), 'error')
   }
 }
+/** 夹到边界后的值若和 store 原值相同,Vue 不会回写 DOM(:value 没变),输入框会留着
+ *  用户打的 0 / 6000 —— 手动同步一次。 */
+function syncNumberBox(el: HTMLInputElement, n: number): void {
+  if (el.value !== String(n)) el.value = String(n)
+}
 function onKeepalive(e: Event): void {
   // Clearing mid-edit must not persist a default (0 = keepalive off) and must
   // not get the box forced back to the stored value before retyping.
-  const raw = (e.target as HTMLInputElement).value
+  const el = e.target as HTMLInputElement
+  const raw = el.value
   if (raw.trim() === '') return
-  const n = Math.max(0, Math.min(600, parseInt(raw, 10) || 0))
+  const p = parseInt(raw, 10)
+  const n = Math.max(0, Math.min(600, Number.isNaN(p) ? 0 : p))
+  const prev = store.keepaliveSec
   store.keepaliveSec = n
-  void store.saveSetting('keepaliveSec', n)
+  syncNumberBox(el, n)
+  void store.saveSetting('keepaliveSec', n).then((ok) => {
+    if (!ok) store.keepaliveSec = prev
+  })
 }
 function onTimeout(e: Event): void {
-  const raw = (e.target as HTMLInputElement).value
+  const el = e.target as HTMLInputElement
+  const raw = el.value
   if (raw.trim() === '') return
-  const n = Math.max(1, Math.min(300, parseInt(raw, 10) || 20))
+  const p = parseInt(raw, 10)
+  const n = Math.max(1, Math.min(300, Number.isNaN(p) ? 20 : p))
+  const prev = store.connectTimeoutSec
   store.connectTimeoutSec = n
-  void store.saveSetting('connectTimeoutSec', n)
+  syncNumberBox(el, n)
+  void store.saveSetting('connectTimeoutSec', n).then((ok) => {
+    if (!ok) store.connectTimeoutSec = prev
+  })
 }
 function onRetries(e: Event): void {
-  const raw = (e.target as HTMLInputElement).value
+  const el = e.target as HTMLInputElement
+  const raw = el.value
   if (raw.trim() === '') return
-  const n = Math.max(0, Math.min(30, parseInt(raw, 10) || 0))
+  const p = parseInt(raw, 10)
+  const n = Math.max(0, Math.min(30, Number.isNaN(p) ? 0 : p))
+  const prev = store.connectRetries
   store.connectRetries = n
-  void store.saveSetting('connectRetries', n)
+  syncNumberBox(el, n)
+  void store.saveSetting('connectRetries', n).then((ok) => {
+    if (!ok) store.connectRetries = prev
+  })
 }
 function onConcurrency(e: Event): void {
-  const raw = (e.target as HTMLInputElement).value
+  const el = e.target as HTMLInputElement
+  const raw = el.value
   if (raw.trim() === '') return
-  const n = Math.max(1, Math.min(32, parseInt(raw, 10) || 4))
+  const p = parseInt(raw, 10)
+  const n = Math.max(1, Math.min(32, Number.isNaN(p) ? 4 : p))
+  const prev = store.transferConcurrency
   store.transferConcurrency = n
-  void store.saveSetting('transferConcurrency', n)
+  syncNumberBox(el, n)
+  void store.saveSetting('transferConcurrency', n).then((ok) => {
+    if (!ok) store.transferConcurrency = prev
+  })
 }
 async function toggleAutoDetectOs(): Promise<void> {
   const next = !store.autoDetectOs
@@ -512,11 +573,17 @@ async function toggleVerifyChecksums(): Promise<void> {
   }
 }
 function onRate(e: Event): void {
-  const raw = (e.target as HTMLInputElement).value
+  const el = e.target as HTMLInputElement
+  const raw = el.value
   if (raw.trim() === '') return
-  const n = Math.max(0, Math.min(131072, parseInt(raw, 10) || 0))
+  const p = parseInt(raw, 10)
+  const n = Math.max(0, Math.min(131072, Number.isNaN(p) ? 0 : p))
+  const prev = store.transferRateKbps
   store.transferRateKbps = n
-  void store.saveSetting('transferRateKbps', n)
+  syncNumberBox(el, n)
+  void store.saveSetting('transferRateKbps', n).then((ok) => {
+    if (!ok) store.transferRateKbps = prev
+  })
 }
 async function toggleShell(): Promise<void> {
   const next = !store.shellIntegration
@@ -673,9 +740,12 @@ async function toggleTmuxOnConnect(): Promise<void> {
   }
 }
 function onTmuxSessionName(e: Event): void {
+  const prev = store.tmuxSessionName
   const v = (e.target as HTMLInputElement).value
   store.tmuxSessionName = v
-  void store.saveSetting('tmuxSessionName', v)
+  void store.saveSetting('tmuxSessionName', v).then((ok) => {
+    if (!ok) store.tmuxSessionName = prev
+  })
 }
 const globalHotkey = reactive({ error: '' })
 // The example has to be an Electron accelerator, and macOS spells it
@@ -932,7 +1002,12 @@ async function forgetKnownHost(k: KnownHostEntry): Promise<void> {
   if (!ok) return
   const r = await window.api.knownHosts.forget(k.host, k.port)
   if (!r?.ok) {
-    toast(mainErrorOr(r?.error, 'set.sec.forgetFail', t), 'error')
+    toast(
+      r?.error === 'known-hosts-corrupt'
+        ? t('set.sec.knownImportCorrupt')
+        : mainErrorOr(r?.error, 'set.sec.forgetFail', t),
+      'error'
+    )
     return
   }
   await store.loadKnownHosts()
@@ -993,7 +1068,13 @@ function fmtBytes(n: number): string {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${u[i]}`
 }
 async function importSshConfig(): Promise<void> {
-  const r = await window.api.hosts.importSshConfig()
+  let r: Awaited<ReturnType<typeof window.api.hosts.importSshConfig>>
+  try {
+    r = await window.api.hosts.importSshConfig()
+  } catch (e) {
+    toast(mainErrorOr(ipcReason(e), 'set.sec.importFail', t), 'error')
+    return
+  }
   if (!r.ok) {
     toast(
       r.error === 'ssh-config-missing'
@@ -1065,7 +1146,13 @@ async function importAllData(): Promise<void> {
     if (!r.ok && !r.canceled) {
       toast(backupErr(r.error, 'set.sec.importFail'), 'error')
     } else if (r.ok) {
-      await Promise.all([store.loadHosts(), store.loadSnippets(), store.loadSnapshots(), store.loadTransferHistory()])
+      await Promise.all([
+        store.loadHosts(),
+        store.loadKnownHosts(),
+        store.loadSnippets(),
+        store.loadSnapshots(),
+        store.loadTransferHistory()
+      ])
       toast(t('set.sec.importedAll'), 'success')
     }
   } finally {
@@ -1087,7 +1174,13 @@ async function pickBackupDir(): Promise<void> {
   // Main owns this setting: it shows the dialog and stores the path itself.
   // The renderer naming a path would let a compromised UI point a plaintext
   // credential backup anywhere (including a UNC share).
-  const r = await window.api.data.pickBackupDir()
+  let r: { ok: boolean; canceled?: boolean; dir?: string; error?: string }
+  try {
+    r = await window.api.data.pickBackupDir()
+  } catch {
+    toast(t('set.sec.backupWriteFail'), 'error')
+    return
+  }
   if (r.ok && r.dir) {
     store.autoBackupDir = r.dir
     void store.rescheduleBackup()
@@ -1221,6 +1314,7 @@ async function testHello(): Promise<void> {
 }
 const currentPass = ref('')
 async function saveMasterLock(): Promise<void> {
+  if (lockBusy.value) return
   if (!lockNewPass.value) {
     toast(t('lock.passReq'), 'error')
     return
@@ -1269,6 +1363,8 @@ async function unlockNow(): Promise<void> {
 }
 async function lockApp(): Promise<void> {
   await store.lockNow()
+  // 锁屏后对话框还挂在下面:别把刚才输入的当前口令留在输入框里。
+  currentPass.value = ''
   toast(t('lock.lockedNow'), 'success')
 }
 async function disableMasterLock(): Promise<void> {

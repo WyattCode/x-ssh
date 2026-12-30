@@ -680,9 +680,10 @@ export type AutoBackupResult =
   | { ok: true }
   | { ok: false; reason: 'disabled' | 'no-dir' | 'locked' | 'write' }
 
-export async function writeAutoBackupSync(): Promise<AutoBackupResult> {
+export async function writeAutoBackupSync(manual = false): Promise<AutoBackupResult> {
   const enabled = (await settings.get<boolean>('autoBackup')) === true
-  if (!enabled) return { ok: false, reason: 'disabled' }
+  // 手动「立即备份」不要求打开定时开关,只要目录已配置(调用方已检查)。
+  if (!manual && !enabled) return { ok: false, reason: 'disabled' }
   const dir = await settings.get<string>('autoBackupDir')
   if (!dir) return { ok: false, reason: 'no-dir' }
   // A backup is plaintext by design (it must be restorable on another machine),
@@ -1653,7 +1654,20 @@ function registerIpc(): void {
       return { ok: false }
     }
   })
-  handle(IPC.hostsImportSshConfig, () => importSshConfig())
+  handle(IPC.hostsImportSshConfig, async () => {
+    try {
+      return await importSshConfig()
+    } catch (e) {
+      // hosts.json 读不出来 / 写盘失败:别让 invoke 直接 reject(渲染层没有 catch,用户什么都看不到)。
+      const msg = (e as Error)?.message ?? ''
+      return {
+        ok: false,
+        count: 0,
+        parsed: 0,
+        error: msg.startsWith('hosts-load-failed') ? 'hosts-load-failed' : friendlyError(msg)
+      }
+    }
+  })
   handle(IPC.hostsExportJson, async () => {
     const res = await dialog.showSaveDialog({
       title: await dl('exportHostsJson'),
@@ -1762,7 +1776,12 @@ function registerIpc(): void {
     })
     if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
     const dir = res.filePaths[0]
-    await settings.set('autoBackupDir', dir)
+    try {
+      await settings.set('autoBackupDir', dir)
+    } catch {
+      // settings.json 读不出来 / 写盘失败:返回稳定错误码,别让 invoke reject。
+      return { ok: false, error: 'settings-write-failed' }
+    }
     return { ok: true, dir }
   })
 
@@ -1771,10 +1790,10 @@ function registerIpc(): void {
     // writeAutoBackupSync() answers false both for "nothing configured" and for
     // a failed write; tell them apart here so the renderer can say which it was
     // (and in the user's own language) instead of showing one Chinese string.
-    const enabled = (await settings.get<boolean>('autoBackup')) === true
+    // 「立即备份」只要选了目录就能用(界面也是这么写的:一次性备份不该先打开定时开关)。
     const dir = await settings.get<string>('autoBackupDir')
-    if (!enabled || !dir) return { ok: false, error: 'backup-not-configured' }
-    const r = await writeAutoBackupSync()
+    if (!dir) return { ok: false, error: 'backup-not-configured' }
+    const r = await writeAutoBackupSync(true)
     if (r.ok) return { ok: true }
     // A lock that raced the check above is not "auto-backup disabled" — the
     // renderer maps 'app-locked' to its own lock message.
@@ -1803,6 +1822,9 @@ function registerIpc(): void {
       await knownHosts.forget(host, port)
       return { ok: true as const }
     } catch (e) {
+      if (e instanceof KnownHostsCorruptError) {
+        return { ok: false as const, error: 'known-hosts-corrupt' }
+      }
       return { ok: false as const, error: friendlyError((e as Error).message) }
     }
   })

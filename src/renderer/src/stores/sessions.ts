@@ -786,7 +786,13 @@ export const useSessions = defineStore('sessions', {
     /** Discards an unreadable vault after the user has explicitly agreed. */
     async resetSecrets(): Promise<boolean> {
       try {
-        await window.api.hosts.resetSecrets()
+        // main 写盘失败时 resolve { ok: false } 而不是 reject:必须看返回值,
+        // 否则会谎报「已重置」并把唯一的重置入口收起来。
+        const r = await window.api.hosts.resetSecrets()
+        if (!r?.ok) {
+          toast(t('app.secretsResetFail'), 'error')
+          return false
+        }
         secretsLoadFailToasted = false
         toast(t('app.secretsResetOk'), 'success')
         return true
@@ -810,7 +816,11 @@ export const useSessions = defineStore('sessions', {
     /** Discards an unreadable hosts.json after the user has explicitly agreed. */
     async resetHosts(): Promise<boolean> {
       try {
-        await window.api.hosts.reset()
+        const r = await window.api.hosts.reset()
+        if (!r?.ok) {
+          toast(t('app.hostsResetFail'), 'error')
+          return false
+        }
         this.hostsBad = false
         hostsLoadFailToasted = false
         toast(t('app.hostsResetOk'), 'success')
@@ -1162,8 +1172,9 @@ export const useSessions = defineStore('sessions', {
     },
     async setMasterPassphrase(passphrase: string): Promise<{ ok: boolean; error?: string }> {
       const r = await window.api.lock.setPassphrase(passphrase)
-      this.lockEnabled = r.enabled
-      this.lockLocked = r.locked
+      // 失败响应(如 app-locked)不带 enabled/locked:别把状态写成 undefined。
+      if (typeof r.enabled === 'boolean') this.lockEnabled = r.enabled
+      if (typeof r.locked === 'boolean') this.lockLocked = r.locked
       return { ok: r.ok, error: r.error }
     },
     async unlockApp(passphrase: string): Promise<boolean> {
