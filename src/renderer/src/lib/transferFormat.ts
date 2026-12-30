@@ -125,6 +125,7 @@ export function formatTransferError(
 ): string {
   // friendlyError wraps markers with a colon into `raw-error:…`: strip before matching.
   const raw = err.startsWith('raw-error:') ? err.slice('raw-error:'.length) : err
+  if (!raw.trim()) return translate('err.unknown')
   if (raw === CANCELLED_MARKER || raw === '已取消') return translate('sfp.cancelled')
   if (raw === 'sync-list-failed') return translate('sfp.syncListFailed')
   const ff = /^files-failed:(\d+)$/.exec(raw)

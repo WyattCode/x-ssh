@@ -123,19 +123,20 @@ function residualClass(x: SftpProgress): string {
 }
 
 async function reveal(h: TransferHistoryItem): Promise<void> {
+  // 多文件下载的 name 是 `items:N` 标记:打开目标目录本身,不是 <dir>/items:N。
+  const multi = /^items:\d+$/.test(h.name) || (h.items?.length ?? 0) > 1
   const target =
     h.direction === 'up'
       ? h.localPaths?.[0]
       : h.localDir
-        ? localJoin(h.localDir, h.name)
+        ? multi
+          ? h.localDir
+          : localJoin(h.localDir, h.name)
         : undefined
   if (!target) return
   const r = await window.api.sftp.revealLocal(target)
   if (!r.ok) {
-    toast(
-      r.error === 'path-invalid' ? t('sfp.pathInvalid') : (r.error ?? t('sfp.revealFail')),
-      'error'
-    )
+    toast(sftpErrorText(r.error, 'sfp.revealFail', t), 'error')
   }
 }
 // History rows only expose "reveal" for finished down/up transfers.

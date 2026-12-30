@@ -1293,6 +1293,7 @@ async function runDeploy(): Promise<void> {
       window.api.ssh.input(props.sessionId, deploy.cmd.endsWith('\n') ? deploy.cmd : deploy.cmd + '\n')
       toast(tt('sfp.deployDone'), 'success')
       deploy.open = false
+      refocusDrawer()
     } else if (!up.canceled) {
       // The drawer's banner sits behind this dialog — report the failure here
       // (localized), and in the banner for when the dialog is closed again.
@@ -1398,7 +1399,10 @@ async function commitRename(entry: FileEntry, e?: Event): Promise<void> {
   if (e) e.preventDefault()
   const next = renameInput.value.trim()
   renamingName.value = null
-  if (!props.sessionId || !next || next === entry.name) return
+  if (!props.sessionId || !next || next === entry.name) {
+    refocusDrawer()
+    return
+  }
   const r = await window.api.sftp.rename(
     props.sessionId,
     posixJoin(path.value, entry.name),
@@ -1431,7 +1435,10 @@ async function commitCreate(e?: Event): Promise<void> {
   const name = newName.value.trim()
   const kind = creatingKind.value
   creatingKind.value = null
-  if (!props.sessionId || !name || !kind) return
+  if (!props.sessionId || !name || !kind) {
+    if (kind) refocusDrawer()
+    return
+  }
   const target = posixJoin(path.value, name)
   const r =
     kind === 'folder'
@@ -1679,6 +1686,7 @@ async function startSync(): Promise<void> {
       if (r.ok) {
         watchActive.value = true
         sync.open = false
+        refocusDrawer()
       } else {
         sync.error = syncErrorText(r.error)
       }
@@ -1689,6 +1697,7 @@ async function startSync(): Promise<void> {
     )
     if (r.ok) {
       sync.open = false
+      refocusDrawer()
     } else {
       sync.error = syncErrorText(r.error)
     }
@@ -1832,6 +1841,18 @@ function startPathEdit(): void {
   pathEditing.value = true
   nextTick(() => pathEl.value?.select())
 }
+function cancelPathEdit(): void {
+  pathEditing.value = false
+  refocusDrawer()
+}
+function cancelCreate(): void {
+  creatingKind.value = null
+  refocusDrawer()
+}
+function cancelRename(): void {
+  renamingName.value = null
+  refocusDrawer()
+}
 function commitPathEdit(e?: Event): void {
   if (isImeEnter(e)) return
   // Esc sets pathEditing=false first; the ensuing blur must not still navigate.
@@ -1946,7 +1967,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
             class="path-input"
             spellcheck="false"
             @keydown.enter="commitPathEdit($event)"
-            @keydown.esc.prevent="pathEditing = false"
+            @keydown.esc.prevent="cancelPathEdit()"
             @blur="commitPathEdit"
           />
           <!-- Hovering the path should tell you the path, not repeat what the
@@ -2041,7 +2062,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
                 class="edit-input"
                 :placeholder="creatingKind === 'folder' ? tt('sfp.folderName') : tt('sfp.fileName')"
                 @keydown.enter="commitCreate($event)"
-                @keydown.esc.prevent="creatingKind = null"
+                @keydown.esc.prevent="cancelCreate()"
                 @blur="commitCreate"
               />
             </div>
@@ -2064,7 +2085,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
                 class="edit-input"
                 @click.stop
                 @keydown.enter="commitRename(entry, $event)"
-                @keydown.esc.prevent="renamingName = null"
+                @keydown.esc.prevent="cancelRename()"
                 @blur="commitRename(entry)"
               />
               <template v-else>

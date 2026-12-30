@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n'
 import { isMac } from '../composables/platform'
 import { useZoom } from '../composables/zoom'
 import { isImeKey } from '../lib/ime'
+import { ANY_MODAL_SELECTOR } from '../lib/modals'
 import { hostEnv } from '../lib/hostEnv'
 import type { Host } from '../../../shared/types'
 import Icon from './Icon.vue'
@@ -161,13 +162,29 @@ watch(
     }
   }
 )
+/** 菜单关闭后把焦点还回去:菜单自己拿过焦点,卸载后焦点落到 body,终端就打不了字了。 */
+function restoreMenuFocus(): void {
+  void nextTick(() => {
+    if (menu.open || layoutMenu.open || editingId.value) return
+    if (document.querySelector(ANY_MODAL_SELECTOR)) return
+    if (store.activePane?.status === 'connected') store.focusTerminal()
+  })
+}
+function closeTabMenu(): void {
+  menu.open = false
+  restoreMenuFocus()
+}
+function closeLayoutMenu(): void {
+  layoutMenu.open = false
+  restoreMenuFocus()
+}
 function run(action: (id: string) => void): void {
   action(menu.tabId)
-  menu.open = false
+  closeTabMenu()
 }
 /** Close all is not per-tab, so it can't go through `run` (which passes the id). */
 function closeAllTabs(): void {
-  menu.open = false
+  closeTabMenu()
   void store.closeAll()
 }
 
@@ -388,8 +405,8 @@ function cancelRename(): void {
     </div>
   </div>
 
-  <div v-if="layoutMenu.open" class="ctx-overlay" @mousedown="layoutMenu.open = false" @contextmenu.prevent="layoutMenu.open = false">
-    <div ref="layoutMenuEl" class="ctx layout-menu" tabindex="-1" :style="{ left: layoutMenu.x + 'px', top: layoutMenu.y + 'px' }" @mousedown.stop @keydown.esc="layoutMenu.open = false">
+  <div v-if="layoutMenu.open" class="ctx-overlay" @mousedown="closeLayoutMenu()" @contextmenu.prevent="closeLayoutMenu()">
+    <div ref="layoutMenuEl" class="ctx layout-menu" tabindex="-1" :style="{ left: layoutMenu.x + 'px', top: layoutMenu.y + 'px' }" @mousedown.stop @keydown.esc="closeLayoutMenu()">
       <button :disabled="!canLayout" @click="doSplit('row')">{{ t('tabbar.splitAction') }}</button>
       <button :disabled="!canLayout" @click="doSplit('col')">{{ t('tabbar.splitColAction') }}</button>
       <button :disabled="!canLayout" @click="openPicker">{{ t('cmp.add') }}</button>
@@ -402,8 +419,8 @@ function cancelRename(): void {
 
   <SplitHostPicker :open="picker.open" :x="picker.x" :y="picker.y" @close="picker.open = false" />
 
-  <div v-if="menu.open" class="ctx-overlay" @mousedown="menu.open = false" @contextmenu.prevent="menu.open = false">
-    <div ref="menuEl" class="ctx" tabindex="-1" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop @keydown.esc="menu.open = false">
+  <div v-if="menu.open" class="ctx-overlay" @mousedown="closeTabMenu()" @contextmenu.prevent="closeTabMenu()">
+    <div ref="menuEl" class="ctx" tabindex="-1" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop @keydown.esc="closeTabMenu()">
       <button @click="run(store.reconnectTab)">{{ t('tabbar.reconnect') }}</button>
       <button @click="run(store.duplicate)">{{ t('tabbar.duplicate') }}</button>
       <button @click="startRename">{{ t('tabbar.rename') }}</button>

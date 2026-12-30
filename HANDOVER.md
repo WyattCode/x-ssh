@@ -41,9 +41,19 @@
 - **文件夹选择器多文件下载后本地窗格不刷新**(P3):成功后 `refreshLocal()`。
 - **换会话时远程过滤词残留**(P3):会话切换清 `filterText`。
 
+## 复核后补修(差异复核 6 条 + CI 修复,`81f2d9f` 之上)
+
+- **TransferPanel 多文件下载历史「在文件夹中显示」拼出 `items:N`**(P2):多文件直接开 `localDir`;错误走 `sftpErrorText`(不再显示原始码)。
+- **SftpDrawer 焦点恢复漏了部署 / 同步成功与内联编辑取消 / 空输入路径**(P2):部署成功、同步(单次 / 持续)成功、Esc 取消路径编辑 / 新建 / 重命名、空输入 / 未改名回车都调 `refocusDrawer()`。
+- **命令面板密码提示在 Ctrl/⌘+K 关掉面板后仍会连接**(P2):关闭分支清 `pending` / `password` / `broadcastOpen`;`submitPassword` 在 `!store.paletteOpen` 或提示已变时放弃。
+- **打包下载成功后历史记成 `/tmp` 源目录**(P3,`ssh.ts`):`downloadJob` 加 `historyRemoteDir` 参数,打包传源目录并省掉临时 `remotePath`。
+- **标签右键菜单拿过焦点后关闭不还焦点**(P3,`TabBar.vue`):`closeTabMenu` / `closeLayoutMenu` 关闭后无对话框且已连接时 `store.focusTerminal()`。
+- **`sftpErrorText` / `formatTransferError` 对空 `raw-error:` 返回空串**(P3):剥前缀后为空回 `err.unknown`。
+- **CI `52669800392`(`81f2d9f`)失败:`lint:i18n` 的 `lint-i18n-main` 报 `ssh.ts:4286`**:`verifyChecksum` 里嵌套模板字符串(`\`'\${…replace(/'/g, \`'\\\\''\`)}'\``)让扫描器字符串状态错位,后续区域被当成字符串(中文注释被当成字面量,且之后真正的中文字面量会被漏检)。改成字符串拼接(`"'" + … + "'"`,等价),扫描器恢复正确解析全文件。
+
 ## 验证
 
-- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` / `lint-i18n-mobile` / `lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 
 ---

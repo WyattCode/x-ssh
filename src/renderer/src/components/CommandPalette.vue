@@ -570,6 +570,11 @@ watch(
         else inputEl.value?.focus()
       })
     } else {
+      // 面板被关掉(Ctrl+K / Esc / 点遮罩):未完成的密码提示一并作废,否则异步保存
+      // 完成后还会按着旧提示去连接。
+      pending.value = null
+      password.value = ''
+      broadcastOpen.value = false
       // 关闭面板后把焦点还给终端:焦点输入框被卸载后落到 body 上,之后打字全没反应。
       // 有别的对话框开着(比如从面板里打开了主机编辑)时不抢。
       nextTick(() => {
@@ -683,8 +688,8 @@ async function submitPassword(): Promise<void> {
         }
       }
     }
-    // 提示已被关掉(用户取消):不再连接。
-    if (pending.value !== prompt) return
+    // 提示已被关掉(用户取消 / 面板被快捷键关掉):不再连接。
+    if (!store.paletteOpen || pending.value !== prompt) return
     connect({ ...params, password: secret }, title)
   } finally {
     submitting.value = false

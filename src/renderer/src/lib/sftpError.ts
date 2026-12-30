@@ -39,6 +39,8 @@ export function sftpErrorText(
     // friendlyError wraps markers with a colon (delete-failed:3 / files-failed:2) into
     // `raw-error:…`: strip the prefix before matching markers.
     const raw = err.startsWith('raw-error:') ? err.slice('raw-error:'.length) : err
+    // `raw-error:` / `raw-error:   `: mainErrorText would return undefined/whitespace; say "unknown".
+    if (!raw.trim()) return t('err.unknown')
     const fixed = SFTP_ERROR_KEYS[raw]
     if (fixed) return t(fixed)
 

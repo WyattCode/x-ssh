@@ -3055,7 +3055,10 @@ export class SshManager {
     jobId: string,
     concurrency?: number,
     rateBytesPerSec = 0,
-    verifyChecksums = false
+    verifyChecksums = false,
+    /** Pack jobs download a temporary /tmp archive: report the source directory as
+     *  remoteDir and leave remotePath unset so history's Locate/retry don't target /tmp. */
+    historyRemoteDir?: string
   ): Promise<{
     files: number
     failures: number
@@ -3111,7 +3114,7 @@ export class SshManager {
     const queue: { remote: string; local: string; name: string }[] = []
     let walkDone = false
     const emit = (name: string, done?: boolean, error?: string, withItems = false): void =>
-      this.emitProgress({ id: jobId, name, direction: 'down', transferred: bytesDone, total: knownTotal, count: discovered, index: filesDone, remoteDir: items[0]?.path ? this.parentOf(items[0].path) : undefined, localDir: localBase, isDir: items.length === 1 ? items[0].isDir : undefined, remotePath: items.length === 1 ? items[0].path : undefined, items: withItems ? items : undefined, done, error })
+      this.emitProgress({ id: jobId, name, direction: 'down', transferred: bytesDone, total: knownTotal, count: discovered, index: filesDone, remoteDir: historyRemoteDir ?? (items[0]?.path ? this.parentOf(items[0].path) : undefined), localDir: localBase, isDir: items.length === 1 ? items[0].isDir : undefined, remotePath: historyRemoteDir ? undefined : (items.length === 1 ? items[0].path : undefined), items: withItems ? items : undefined, done, error })
 
     const walk = async (remote: string, base: string, name: string, isDir: boolean, depth: number): Promise<void> => {
       if (this.cancelledJobs.has(jobId) || depth > 64) return
@@ -3337,7 +3340,9 @@ export class SshManager {
   private async verifyChecksum(sessionId: string, remotePath: string, localPath: string): Promise<void> {
     // Single-quote the path (escaping embedded quotes) so spaces stay in one
     // token; `--` guards against names that start with a dash.
-    const q = `'${remotePath.replace(/'/g, `'\\''`)}'`
+    // Plain concatenation, not a template inside a template: the nested backticks
+    // desynced scripts/lint-i18n-main.mjs's string scanner and hid the rest of the file.
+    const q = "'" + remotePath.replace(/'/g, "'\\''") + "'"
     let out: string
     try {
       out = await this.execCommand(sessionId, `sha256sum -- ${q} 2>/dev/null`)
@@ -4296,7 +4301,11 @@ export class SshManager {
         [{ path: tmp, name, isDir: false }],
         localDir,
         randomUUID(),
-        1
+        1,
+        0,
+        false,
+        // 归档本身是 /tmp 里的临时文件:历史里记源目录,别让「定位」跳到 /tmp。
+        parent
       )
       await this.execRemote(sessionId, `rm -f "${tmp}"`).catch(() => {})
       // downloadJob reports per-file failures / cancellation in its return value
