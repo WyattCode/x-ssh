@@ -157,6 +157,10 @@ function recordChord(e: KeyboardEvent, id: RebindableAction): void {
   // "Mod+Shift+Shift" — nothing can ever match that, and it had already
   // replaced the action's working default.
   if (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'AltGraph') return
+  // Dead / Unidentified / Process never match a real key, and '+' is the chord
+  // separator: storing "Mod+Shift++" parsed to an empty key, which then matched
+  // every event with those modifiers.
+  if (e.key === 'Dead' || e.key === 'Unidentified' || e.key === 'Process' || e.key === '+') return
   if (!mods.length) return // require at least one modifier to avoid eating typing
   let key = e.key
   if (key === ' ') key = 'Space'
@@ -211,6 +215,9 @@ watch(
   () => store.settingsTab,
   () => {
     if (dialogEl.value) dialogEl.value.scrollTop = 0
+    // The key-capture element lives inside the Shortcuts tab: leaving the tab
+    // unmounts it, so a recording in progress would be stuck with no input.
+    recording.value = null
   }
 )
 
@@ -792,6 +799,10 @@ function applyUpdateState(s: { phase: string; latest?: string; url?: string; per
   if (s.phase === 'checking') {
     updateState.checking = true
     updateState.error = ''
+    // A new check supersedes the previous result: showing "Restart to install"
+    // next to "Checking…" (or keeping a stale "Up to date") is wrong.
+    updateState.phase = ''
+    updateState.percent = 0
     return
   }
   updateState.checking = false
@@ -813,6 +824,10 @@ function applyUpdateState(s: { phase: string; latest?: string; url?: string; per
     updateState.error = ''
   } else if (s.phase === 'error') {
     updateState.error = s.error ?? 'update-check-failed'
+    // Main drops these on error; keeping them showed "Up to date" / "Restart to
+    // install" together with the failure (and diverged from getUpdateState).
+    updateState.fresh = false
+    updateState.phase = ''
   }
 }
 let offUpdateState: (() => void) | null = null
@@ -839,11 +854,14 @@ async function checkForUpdates(): Promise<void> {
   if (updateState.checking) return
   updateState.checking = true
   updateState.error = ''
+  updateState.phase = ''
+  updateState.percent = 0
   try {
     const r = await window.api.checkUpdate()
     if (!r.ok) {
       // 只存码(update-dev-mode 也是一种码),文案交给 updateErrText 按当前语言取。
       updateState.error = r.error ?? 'update-check-failed'
+      updateState.fresh = false
       return
     }
     updateState.fresh = !!r.fresh
@@ -1194,42 +1212,57 @@ async function pickBackupDir(): Promise<void> {
 async function onBackupHours(e: Event): Promise<void> {
   // Clearing must not snap back to 24h; values beyond the box's max were
   // persisted verbatim before (5000h ran the backup… never).
-  const raw = (e.target as HTMLInputElement).value
+  const el = e.target as HTMLInputElement
+  const raw = el.value
   if (raw.trim() === '') return
   const n = Math.round(Number(raw))
-  if (!Number.isFinite(n) || n <= 0) return
+  if (!Number.isFinite(n) || n <= 0) {
+    // Invalid text must not stay in the box while the stored value is unchanged.
+    syncNumberBox(el, store.autoBackupEveryHours)
+    return
+  }
   const prev = store.autoBackupEveryHours
   const next = Math.min(720, Math.max(1, n))
   store.autoBackupEveryHours = next
   if (!(await store.saveSetting('autoBackupEveryHours', next))) {
     store.autoBackupEveryHours = prev
-    ;(e.target as HTMLInputElement).value = String(prev)
+    el.value = String(prev)
     return
   }
+  // Typing 5000 stored 720 but the box kept showing 5000 (the clamped value
+  // equalled the stored one, so no re-render happened).
+  syncNumberBox(el, next)
   await store.rescheduleBackup()
 }
 async function backupNow(): Promise<void> {
   if (backupBusy.value) return
   backupBusy.value = true
-  // One call. A merge left a second implementation below, so a single click
-  // wrote two backups (the toast de-duplicated, which hid it).
-  const r = await window.api.data.backupNow()
-  backupBusy.value = false
-  if (r.ok) {
-    toast(t('set.sec.backupDone'), 'success')
-    return
+  try {
+    // One call. A merge left a second implementation below, so a single click
+    // wrote two backups (the toast de-duplicated, which hid it).
+    const r = await window.api.data.backupNow()
+    if (r.ok) {
+      toast(t('set.sec.backupDone'), 'success')
+      return
+    }
+    // Main answers with a code, not a sentence: "not configured" and "the write
+    // failed" are different problems and must not share one message.
+    const msg =
+      r.error === 'app-locked'
+        ? t('app.locked')
+        : r.error === 'backup-not-configured'
+          ? t('set.sec.backupNotConfigured')
+          : r.error === 'backup-failed'
+            ? t('set.sec.backupWriteFail')
+            : (r.error ?? t('set.sec.backupFail'))
+    toast(msg, 'error')
+  } catch {
+    // A rejected invoke must not leave backupBusy stuck (every backup button
+    // disabled) with nothing said.
+    toast(t('set.sec.backupFail'), 'error')
+  } finally {
+    backupBusy.value = false
   }
-  // Main answers with a code, not a sentence: "not configured" and "the write
-  // failed" are different problems and must not share one message.
-  const msg =
-    r.error === 'app-locked'
-      ? t('app.locked')
-      : r.error === 'backup-not-configured'
-        ? t('set.sec.backupNotConfigured')
-        : r.error === 'backup-failed'
-          ? t('set.sec.backupWriteFail')
-          : (r.error ?? t('set.sec.backupFail'))
-  toast(msg, 'error')
 }
 
 // ---- App master-lock ----
@@ -1246,7 +1279,8 @@ async function loadSecretsStatus(): Promise<void> {
   try {
     secretsBad.value = (await window.api.hosts.secretsStatus()) === 'bad'
   } catch {
-    secretsBad.value = false
+    // A transient status-IPC failure must not hide the Reset-vault recovery
+    // section after a bad vault was already detected: keep the previous value.
   }
 }
 async function resetVault(): Promise<void> {
@@ -1380,10 +1414,16 @@ async function disableMasterLock(): Promise<void> {
     const ok = await store.disableMasterLock(currentPass.value)
     if (ok) {
       currentPass.value = ''
+      // Same refresh as unlockNow: while locked, host secrets are hidden, and
+      // tabs deferred by restorePendingUnlock still wait for a reconnect.
+      await store.loadHosts()
+      store.connectPendingAfterUnlock()
       toast(t('lock.disabled'), 'success')
     } else {
       toast(t('lock.wrong'), 'error')
     }
+  } catch {
+    toast(t('lock.saveFail'), 'error')
   } finally {
     lockBusy.value = false
   }
@@ -1411,6 +1451,8 @@ async function resetMasterLock(): Promise<void> {
     } else {
       toast(t('lock.wrong'), 'error')
     }
+  } catch {
+    toast(t('lock.saveFail'), 'error')
   } finally {
     lockBusy.value = false
   }

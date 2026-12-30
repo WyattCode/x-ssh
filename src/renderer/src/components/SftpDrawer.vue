@@ -129,27 +129,28 @@ const localError = ref('')
 let localSeq = 0
 async function refreshLocal(dir?: string): Promise<void> {
   const prev = localPath.value
-  if (dir) localPath.value = dir
-  if (!localPath.value) return
-  // Navigating to a different local directory invalidates the selection.
-  if (dir && dir !== prev) {
-    localSelSet.value = new Set()
-    localAnchor.value = null
-    // 目录变了:上一个目录的右键菜单目标作废(否则「重命名 / 删除」会作用到
-    // 新目录里同名的文件上)。
-    localMenu.open = false
-    localMenu.target = null
-  }
+  const target = dir ?? prev
+  if (!target) return
   localLoading.value = true
   localError.value = ''
   // The remote pane already guards this: a slow reply from the directory the
   // user just left must not repaint over the one they are in now, or uploads
   // and deletes run against the wrong folder.
   const seq = ++localSeq
-  const target = localPath.value
   try {
     const r = await window.api.local.list(target)
     if (seq !== localSeq) return
+    // Navigating to a different local directory invalidates the selection.
+    // Only commit the new path once the listing succeeded: a refused parent
+    // (outside the granted root) must leave the pane where it was.
+    if (r.path !== prev) {
+      localSelSet.value = new Set()
+      localAnchor.value = null
+      // 目录变了:上一个目录的右键菜单目标作废(否则「重命名 / 删除」会作用到
+      // 新目录里同名的文件上)。
+      localMenu.open = false
+      localMenu.target = null
+    }
     localPath.value = r.path
     localEntries.value = r.entries
   } catch {
@@ -162,7 +163,11 @@ async function refreshLocal(dir?: string): Promise<void> {
 }
 function toggleLocal(): void {
   localOpen.value = !localOpen.value
-  if (!localOpen.value) return
+  if (!localOpen.value) {
+    // A hidden pane must not keep the keyboard shortcuts (Delete / F2 / Backspace).
+    localActive.value = false
+    return
+  }
   if (!localPath.value) {
     void window.api.local.home()
       .then((h) => {
@@ -384,6 +389,23 @@ function localEnterSelection(): void {
 function isImeEnter(e?: Event): boolean {
   return isImeKey(e)
 }
+/** True until the drawer unmounts: a watcher start that resolves afterwards is stopped at once. */
+let alive = true
+/** Esc cancels an inline edit — unless the IME is composing (Esc closes its candidate list). */
+function onEditEsc(e: KeyboardEvent, cancel: () => void): void {
+  if (isImeKey(e)) return
+  e.preventDefault()
+  e.stopPropagation()
+  cancel()
+}
+function onFilterEsc(e: KeyboardEvent): void {
+  if (isImeKey(e)) return
+  filterText.value = ''
+}
+function onDialogEsc(e: KeyboardEvent, close: () => void): void {
+  if (isImeKey(e)) return
+  close()
+}
 
 function closeLocalModal(): void {
   localModal.open = false
@@ -576,6 +598,9 @@ let dragDepth = 0
 function onDragEnter(e: DragEvent): void {
   const types = e.dataTransfer?.types ?? []
   if (!types.includes('Files') && !types.includes('application/x-ssh-local')) return
+  // A drag over the local pane is a local drop (its own handler takes it): the
+  // remote upload veil must not claim it.
+  if ((e.target as HTMLElement | null)?.closest?.('.pane.local')) return
   dragDepth++
   dragOver.value = true
 }
@@ -719,7 +744,11 @@ const sorted = computed(() => {
 // active pane's, but keep the rest so a backgrounded transfer's completion
 // (and its history entry) is never lost.
 const activeTransfers = computed(() =>
-  store.transfers.filter((t) => !t.done && !t.error && (!t.sessionId || t.sessionId === props.sessionId))
+  // Keep failed / cancelled rows too (they linger a few seconds) so the inline
+  // list can show the localized reason, like TransferPanel does.
+  store.transfers.filter(
+    (t) => (!t.done || !!t.error || isCancelled(t)) && (!t.sessionId || t.sessionId === props.sessionId)
+  )
 )
 const activeHistory = computed(() => store.transferHistory)
 
@@ -845,6 +874,7 @@ onMounted(() => {
   window.addEventListener('resize', onWindowResize)
 })
 onBeforeUnmount(() => {
+  alive = false
   // Drop any in-flight preview read: without this its late result still set
   // preview state / toast after the drawer is gone.
   previewSeq++
@@ -1102,6 +1132,8 @@ function onWindowResize(): void {
   menu.open = false
   moreMenu.open = false
   historyMenu.open = false
+  bookmarksMenu.open = false
+  localMenu.open = false
 }
 
 function onRowClick(entry: FileEntry, e: MouseEvent): void {
@@ -1132,12 +1164,26 @@ function goHome(): void {
 
 // ---- keyboard (file-manager shortcuts) ----
 function onKeydown(e: KeyboardEvent): void {
-  if (renamingName.value || creatingKind.value) return
+  if (renamingName.value || creatingKind.value) {
+    // The edit row may not be mounted (e.g. its entry was filtered out): Escape
+    // must still cancel instead of leaving the keyboard dead.
+    if (e.key === 'Escape' && !isImeKey(e)) {
+      renamingName.value = null
+      creatingKind.value = null
+    }
+    return
+  }
+  const target = e.target as HTMLElement | null
   // Ignore keys bubbling up from the rename/create inputs — commitRename/
   // commitCreate clear the editing flag synchronously before the event reaches
   // here, so the guard above can be stale on Enter/Esc.
-  if ((e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
+  if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
   if (sync.open || deploy.open || preview.value.open || localModal.open || perm.open || dirDiff.open || diff.open) return
+  const menuOpen = menu.open || moreMenu.open || historyMenu.open || bookmarksMenu.open || localMenu.open
+  // A focused button keeps its native Enter activation; an open dropdown owns
+  // Enter / Delete / Backspace (Escape still closes it below).
+  if (target?.closest('button, a, [role="button"]') && e.key === 'Enter') return
+  if (menuOpen && e.key !== 'Escape') return
   const mod = e.ctrlKey || e.metaKey
   if (localActive.value) {
     // Filter to local-pane file-manager shortcuts.
@@ -1186,8 +1232,8 @@ function onKeydown(e: KeyboardEvent): void {
     if (path.value !== '/') goUp()
   } else if (e.key === 'Escape') {
     // Close an open dropdown first; only clear the selection if none was open.
-    if (menu.open || moreMenu.open || historyMenu.open || bookmarksMenu.open) {
-      menu.open = moreMenu.open = historyMenu.open = bookmarksMenu.open = false
+    if (menuOpen) {
+      menu.open = moreMenu.open = historyMenu.open = bookmarksMenu.open = localMenu.open = false
     } else {
       selected.value = new Set()
     }
@@ -1388,6 +1434,9 @@ async function onDrop(e: DragEvent): Promise<void> {
   }
 }
 function startRename(entry: FileEntry): void {
+  // Only a row that is on screen can host the inline input; starting a rename
+  // for a filtered-out entry mounted nothing and locked every key.
+  if (!sorted.value.some((x) => x.name === entry.name)) return
   renamingName.value = entry.name
   renameInput.value = entry.name
   focusEdit()
@@ -1425,6 +1474,9 @@ async function commitRename(entry: FileEntry, e?: Event): Promise<void> {
 }
 
 function startCreate(kind: 'folder' | 'file'): void {
+  // The creating row lives inside the listing: with an error / spinner on screen
+  // no input would mount and the keyboard would stay locked.
+  if (loading.value || error.value) return
   creatingKind.value = kind
   newName.value = ''
   focusEdit()
@@ -1495,6 +1547,9 @@ async function downloadSelected(): Promise<void> {
         const msg = sftpErr(r.error, 'sfp.downloadFail')
         error.value = msg
         toast(msg, 'error')
+      } else if (r.ok) {
+        // Saved into the directory the local pane is showing: make it visible.
+        await refreshLocal()
       }
       return
     }
@@ -1675,14 +1730,22 @@ function historyErrorText(err: string): string {
 }
 async function startSync(): Promise<void> {
   if (!props.sessionId || !sync.local || !sync.remote || sync.busy) return
+  const sid = props.sessionId
   sync.error = ''
   sync.busy = true
   try {
     // Continuous mode keeps a background watcher alive on the session.
     if (sync.watch) {
       const r = await window.api.sftp.watchStart(
-        props.sessionId, sync.local, sync.remote, sync.mode, sync.del, sync.interval
+        sid, sync.local, sync.remote, sync.mode, sync.del, sync.interval
       )
+      // Closed / switched sessions while the watcher was priming its baseline:
+      // stop it at once instead of leaving an invisible watcher (or marking
+      // another pane as syncing).
+      if (!alive || props.sessionId !== sid) {
+        if (r.ok) void window.api.sftp.watchStop(sid)
+        return
+      }
       if (r.ok) {
         watchActive.value = true
         sync.open = false
@@ -1967,7 +2030,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
             class="path-input"
             spellcheck="false"
             @keydown.enter="commitPathEdit($event)"
-            @keydown.esc.prevent="cancelPathEdit()"
+            @keydown.esc="onEditEsc($event, cancelPathEdit)"
             @blur="commitPathEdit"
           />
           <!-- Hovering the path should tell you the path, not repeat what the
@@ -2020,7 +2083,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
 
     <div class="panes">
       <!-- ---- 远程 ---- -->
-      <section class="pane remote">
+      <section class="pane remote" @mousedown="localActive = false">
         <div class="pane-head">
           <OsIcon v-if="page" :os="sessionHost?.os" :color="sessionHost?.color" :size="26" />
           <div v-if="page" class="ph-text">
@@ -2029,7 +2092,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
           </div>
           <label class="filter">
             <Icon name="search" :size="13" />
-            <input v-model="filterText" :placeholder="tt('sfp.filterPh')" spellcheck="false" @keydown.esc.stop="filterText = ''" />
+            <input v-model="filterText" :placeholder="tt('sfp.filterPh')" spellcheck="false" @keydown.esc.stop="onFilterEsc" />
             <button v-if="filterText" class="filter-x" :aria-label="tt('sfp.clearFilter')" @click="filterText = ''"><Icon name="close" :size="10" /></button>
           </label>
         </div>
@@ -2062,7 +2125,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
                 class="edit-input"
                 :placeholder="creatingKind === 'folder' ? tt('sfp.folderName') : tt('sfp.fileName')"
                 @keydown.enter="commitCreate($event)"
-                @keydown.esc.prevent="cancelCreate()"
+                @keydown.esc="onEditEsc($event, cancelCreate)"
                 @blur="commitCreate"
               />
             </div>
@@ -2085,7 +2148,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
                 class="edit-input"
                 @click.stop
                 @keydown.enter="commitRename(entry, $event)"
-                @keydown.esc.prevent="cancelRename()"
+                @keydown.esc="onEditEsc($event, cancelRename)"
                 @blur="commitRename(entry)"
               />
               <template v-else>
@@ -2143,8 +2206,9 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
 
       <!-- ---- 本机 ---- -->
       <section v-if="localOpen" class="pane local" @click="localActive = true" @dragover.prevent @drop.prevent.stop="onLocalDrop">
-        <!-- .stop: without it the click bubbles back to the section and flips localActive to true again. -->
-        <div class="pane-bar" @click.stop="localActive = false">
+        <!-- .self.stop: a click on the bar itself hands shortcuts back to the remote pane;
+             clicks on its buttons / inputs bubble to the section and keep localActive true. -->
+        <div class="pane-bar" @click.self.stop="localActive = false">
           <!-- Page: the same head as the remote card (tile + name over path). -->
           <template v-if="page">
             <span class="local-tile"><Icon name="monitor" :size="15" /></span>
@@ -2338,7 +2402,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
           class="box"
           :placeholder="localModal.kind === 'folder' ? tt('sfp.folderName') : tt('sfp.fileName')"
           @keydown.enter="localSubmit($event)"
-          @keydown.esc="closeLocalModal()"
+          @keydown.esc="onDialogEsc($event, closeLocalModal)"
         />
         <p v-if="localModal.error" class="dlg-err">{{ localModal.error }}</p>
         <div class="dlg-foot">
@@ -2358,7 +2422,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
     />
 
     <div v-if="sync.open" class="dlg-layer" @mousedown.self="closeSync">
-      <div ref="syncDlgEl" class="dlg" tabindex="-1" @keydown.esc="closeSync" @keydown="onSyncEnter">
+      <div ref="syncDlgEl" class="dlg" tabindex="-1" @keydown.esc="onDialogEsc($event, closeSync)" @keydown="onSyncEnter">
         <div class="dlg-head">
           <h3>{{ tt('sfp.sync') }}</h3>
           <button class="ib sm" :title="tt('sfp.close')" :aria-label="tt('sfp.close')" @click="closeSync"><Icon name="close" :size="14" /></button>
@@ -2413,7 +2477,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
     />
 
     <div v-if="deploy.open" class="dlg-layer" @mousedown.self="closeDeploy">
-      <div ref="deployDlgEl" class="dlg" tabindex="-1" @keydown.esc="closeDeploy">
+      <div ref="deployDlgEl" class="dlg" tabindex="-1" @keydown.esc="onDialogEsc($event, closeDeploy)">
         <div class="dlg-head">
           <h3>{{ tt('sfp.deploy') }}</h3>
           <button class="ib sm" :title="tt('sfp.close')" :aria-label="tt('sfp.close')" @click="closeDeploy"><Icon name="close" :size="14" /></button>
@@ -2451,7 +2515,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
     </div>
 
     <div v-if="preview.open" class="dlg-layer" @mousedown.self="closePreview">
-      <div ref="previewDlgEl" class="dlg preview" tabindex="-1" @keydown.esc="closePreview">
+      <div ref="previewDlgEl" class="dlg preview" tabindex="-1" @keydown.esc="onDialogEsc($event, closePreview)">
         <div class="dlg-head">
           <h3 class="ellipsis">{{ preview.name }}</h3>
           <button class="ib sm" :title="tt('sfp.close')" :aria-label="tt('sfp.close')" @click="closePreview"><Icon name="close" :size="14" /></button>

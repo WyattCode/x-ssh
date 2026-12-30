@@ -1,3 +1,41 @@
+# 会话记录:M3.289(2026-12-31,全面审查项目:桌面 SftpDrawer.vue + SettingsDialog.vue 余下部分审查 + 修复 19 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `SftpDrawer.vue`(3830 行)余下部分;2) `SettingsDialog.vue`(2857 行)余下部分。确认 SftpDrawer 11 条(P2 5 / P3 6)+ SettingsDialog 8 条(P2 5 / P3 3),修复 19 条。
+
+## 改动
+
+### 桌面(`SftpDrawer.vue` / `src/main/index.ts`)
+- **键盘快捷键作用到错误的窗格**(P2):远程 pane 加 `@mousedown` 清 `localActive`;`.pane-bar` 改 `@click.self.stop`(点其输入框 / 按钮保持本地激活,点条本身仍交回远程);`toggleLocal` 关本地窗格时清 `localActive`。
+- **Esc 打断输入法组词**(P2):路径 / 新建 / 重命名输入、过滤框、本地弹窗 / 同步 / 部署 / 预览对话框的 Esc 全部改为 `isImeKey` 守卫后再 `preventDefault` / 关闭(`onEditEsc` / `onFilterEsc` / `onDialogEsc`)。
+- **`onKeydown` 抢走聚焦按钮的 Enter / 菜单打开时的 Delete**(P2):聚焦按钮 / 链接时 Enter 交给原生;下拉菜单打开时除 Esc 外不处理(并让 Esc 也关 `localMenu`)。
+- **watch-sync 启动竞态**(P2):`startSync` 捕获 sid 与 `alive`,drawer 关闭 / 切会话后才返回的 `watchStart` 立刻 `watchStop` 且不置 `watchActive`。
+- **失败 / 取消的传输行在文件面板内联列表消失**(P2):`activeTransfers` 保留 `!done || error || isCancelled` 的行。
+- **本地窗格在授权根上翻不再弹目录选择器**(P2):main `localList` 改为抛 `local-path-denied`(只有 `localHome` 弹选择器);`refreshLocal` 成功后才提交 `localPath`,失败保持原目录。
+- **拖到本地窗格时远端显示上传遮罩**(P3):`onDragEnter` 忽略 `.pane.local` 内的事件。
+- **列表处于 error / loading 时新建出隐形输入框并锁死键盘**(P3):`startCreate` 在 loading / error 时直接返回。
+- **窗口缩放后书签 / 本地右键菜单留在原地**(P3):`onWindowResize` 同时关 `bookmarksMenu` / `localMenu`。
+- **单文件另存为下载后不刷新本地窗格**(P3):成功时 `await refreshLocal()`。
+- **F2 对被过滤隐藏的选区启动无输入框的重命名**(P3):`startRename` 只对 `sorted` 里可见的条目生效;重命名 / 新建状态下 Esc 即使没有输入框也能取消。
+
+### 桌面(`SettingsDialog.vue`)
+- **`disableMasterLock` 不刷新主机、不重连待恢复标签**(P2):成功后 `await store.loadHosts(); store.connectPendingAfterUnlock()`(同 `unlockNow` / `resetMasterLock`)。
+- **`disableMasterLock` / `resetMasterLock` 不接锁 IPC 拒绝**(P2):catch 后 toast `lock.saveFail`。
+- **录制快捷键接受 `+` 存出匹配一切按键的 chord**(P2):`recordChord` 拒绝 `+` 与 Dead / Unidentified / Process。
+- **更新面板在 checking / error 时保留旧的 phase / fresh**(P2):checking 清 `phase` / `percent`,error 清 `fresh` / `phase`(`checkForUpdates` 同步)。
+- **备份间隔输入框显示值与保存值不一致**(P2):非法输入恢复显示,钳制后 `syncNumberBox`(输入 5000 存 720 并显示 720)。
+- **录制状态跨 tab 残留**(P3):切 tab 时清 `recording`(捕获元素随 Shortcuts 页卸载)。
+- **`loadSecretsStatus` 失败把坏库提示清掉**(P3):catch 保留旧值。
+- **`backupNow` 没有 try/finally**(P3):invoke 拒绝不再卡住 `backupBusy`,并 toast `set.sec.backupFail`。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
+- 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.288(2026-12-31,全面审查项目:桌面 HostEditor.vue 余下部分 + Android HomeScreen / RemoteFiles 余下部分审查 + 修复 15 条)
 
 ## 审查方式
@@ -28,7 +66,7 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、锁顺序、`@Volatile`)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52810283303`(`0427733`)成功。
+- `main` CI `52810283303`(`0427733`)成功;`main` CI `52811529019`(`920d2e9`,M3.288 复核修复)成功。
 
 ## 复核结果
 

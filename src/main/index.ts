@@ -2032,13 +2032,13 @@ function registerIpc(): void {
   handle(
     IPC.localList,
     async (_e, dir: string): Promise<{ path: string; entries: LocalEntry[] }> => {
-      let resolved = resolveDir(dir)
-      if (resolved && !await localAccess.allows(resolved)) resolved = await chooseLocalDirectory(resolved) ?? null
-      if (resolved) await localAccess.assert(resolved)
-      // Echo the caller's own path back rather than an empty one: the drawer
-      // assigns `r.path` to its current directory, so returning '' would blank
-      // the pane and make every later navigation a no-op with no explanation.
-      if (!resolved) return { path: dir, entries: [] }
+      const resolved = resolveDir(dir)
+      // Navigation never pops a folder picker (Up at the granted root used to
+      // open one, and cancelling left the pane on an unlisted parent): only
+      // Home (localHome) asks. A path outside the granted roots is refused so
+      // the drawer keeps its current directory and shows the error.
+      if (!resolved || !await localAccess.allows(resolved)) throw new Error('local-path-denied')
+      await localAccess.assert(resolved)
       try {
         const st = await stat(resolved)
         if (!st.isDirectory()) return { path: resolved, entries: [] }
