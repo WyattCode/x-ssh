@@ -1,4 +1,4 @@
-# 会话记录:M3.286(2026-12-31,全面审查项目:桌面小型 / 中型组件 + Android TerminalScreen / Tablet 余下部分审查 + 修复 14 条)
+# 会话记录:M3.286(2026-12-31,全面审查项目:桌面小型 / 中型组件 + Android TerminalScreen / Tablet 余下部分审查 + 修复 19 条)
 
 ## 审查方式
 
@@ -28,6 +28,18 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(import、类型、调用点、`collectAsState` 可用、状态委托捕获)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52795525343`(`410e1f6`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`1e6b810..410e1f6`):确认 5 条并全部修复 ——
+  - `PermDialog` 底部「取消」按钮仍直接 `emit('close')` 绕过 `cancel()`(忙碌时取消不置 `aborted`);改用 `cancel`。
+  - `DirDiffDialog` 扫描进行中改路径后,迟到的 `run()` 仍把旧路径对的结果标 `done=true`;加 `runSeq` + 路径快照比较,过期的丢弃。
+  - `TooltipLayer` 的 `next === null` 分支没清延迟显示计时器和 `state.text`,600ms 延迟里的旧提示仍会弹出;补 `clearShowTimer()` 与清空文本。
+  - Android `TerminalScreen` 直接读 `frame.collectAsState().value` 会在 Duo 里每帧重组整个界面;改为 `derivedStateOf` 只取 `alive`。
+  - `App.vue` 的 `invalid-name` 走 `err.invalidName`(只提路径分隔符),对 `editExternal` / `openWith` 不准确;保留 `sfp.invalidName` 覆盖。
+- 其余复核点(`mainError.ts` 键唯一、`StatusBar` 监听、`PublishKeyDialog` / `TmuxDialog` `runSeq`、`AppSidebar` capture、`CompareBar`、Android 焦点 / 字号逻辑、`Tablet.kt`)无缺陷。
+- 复核后验证:桌面 `tsc`(node)/ `vue-tsc` 通过 + vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` 通过;`git diff --check` 干净。
 
 ---
 

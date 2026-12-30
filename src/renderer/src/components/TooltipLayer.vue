@@ -34,8 +34,11 @@ function watchTitle(el: HTMLElement): void {
     const next = el.getAttribute('title')
     if (next === null) {
       // Vue removed the binding while hovered (:title became undefined): the
-      // element no longer has a title, so do not restore the old text on leave.
+      // element no longer has a title, so do not restore the old text on leave,
+      // and a delayed show for the old text must not fire.
+      clearShowTimer()
       originalTitle = null
+      state.text = ''
       state.visible = false
       return
     }

@@ -64,12 +64,21 @@ const identical = computed(
   () => done.value && !onlyLocal.value.length && !onlyRemote.value.length && !sizeDiff.value.length
 )
 
+let runSeq = 0
+
 async function run(): Promise<void> {
   if (!canRun.value) return
   busy.value = true
   err.value = ''
+  const seq = ++runSeq
+  const localPath = local.value
+  const remotePath = remote.value
+  // The paths were edited while the scan was running: its result describes the
+  // old pair, so drop it (the watch above already cleared the old display).
+  const stale = (): boolean => seq !== runSeq || local.value !== localPath || remote.value !== remotePath
   try {
-    const r = await window.api.sftp.diffDirs(props.sessionId, local.value, remote.value)
+    const r = await window.api.sftp.diffDirs(props.sessionId, localPath, remotePath)
+    if (stale()) return
     if (!r.ok) {
       // Dialog-local err alone is lost on dismiss — toast like PermDialog (#104).
       const msg = diffErr(r.error)
@@ -83,6 +92,7 @@ async function run(): Promise<void> {
     sizeDiff.value = r.sizeDiff ?? []
     done.value = true
   } catch (e) {
+    if (stale()) return
     const msg = diffErr(ipcReason(e) || undefined)
     err.value = msg
     toast(msg, 'error')

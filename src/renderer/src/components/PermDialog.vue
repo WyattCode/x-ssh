@@ -169,7 +169,7 @@ onMounted(() => nextTick(() => dialogEl.value?.focus()))
       </label>
       <p v-if="error" class="pm-err">{{ error }}</p>
       <div class="pm-foot">
-        <button class="pm-btn ghost" @click="emit('close', { applied: false })">{{ tt('sfp.cancel') }}</button>
+        <button class="pm-btn ghost" @click="cancel">{{ tt('sfp.cancel') }}</button>
         <button class="pm-btn primary" :disabled="busy" @click="apply">
           {{ busy ? tt('sfp.applying') : tt('sfp.ok') }}
         </button>

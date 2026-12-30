@@ -69,6 +69,9 @@ watch(
 )
 /** Maps a main-process error code from editExternal / openWith to a message. */
 function openErr(err?: string): string {
+  // editExternal / openWith 的 invalid-name 覆盖空名、. / ..、Windows 保留名等,
+  // 不是 err.invalidName(「不能包含路径分隔符」)那一句。
+  if (err === 'invalid-name') return t('sfp.invalidName')
   return mainErrorOr(err, 'sfp.openFail', t)
 }
 

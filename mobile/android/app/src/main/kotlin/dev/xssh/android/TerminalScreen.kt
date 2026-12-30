@@ -452,8 +452,10 @@ fun TerminalScreen(
     if (duo != null) {
         // 自动重连撞上"密钥变了":右栏是确认页,行上也该是「待确认」,不能还写着已连接。
         val keyHaltNow = session?.keyHalt?.collectAsState()?.value
-        // frame 是 StateFlow,直接读 .value 不是快照读取(对端断开不会触发重组);collect 它。
-        val alive = session?.frame?.collectAsState()?.value?.alive
+        // frame 是 StateFlow,直接读 .value 不是快照读取(对端断开不会触发重组);collect 后经
+        // derivedStateOf 只取 alive,不然每来一帧都会重组整个 TerminalScreen。
+        val frameCollected = session?.frame?.collectAsState()
+        val alive by remember(frameCollected) { derivedStateOf { frameCollected?.value?.alive == true } }
         val status = when {
             pending != null || keyHaltNow != null -> DuoStatus.Confirm
             // 只是还差一个凭据(和右栏的「需要密码」页一致):行上不写红色的「连接失败」。
@@ -465,7 +467,7 @@ fun TerminalScreen(
             failure != null -> DuoStatus.Failed
             session == null -> DuoStatus.Connecting
             // 从文件页带回来的已断会话不是活着的连接:主机行上别显示「已连接」。
-            alive != true -> DuoStatus.None
+            !alive -> DuoStatus.None
             else -> DuoStatus.Live
         }
         val report by androidx.compose.runtime.rememberUpdatedState(duo.onStatus)
