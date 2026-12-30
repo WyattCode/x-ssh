@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { reactive, ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useSessions, type Tab } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
 import { isMac } from '../composables/platform'
@@ -128,8 +128,39 @@ function openTabMenu(e: MouseEvent, id: string): void {
   menu.x = e.clientX
   menu.y = e.clientY
   menu.open = true
-  void nextTick(() => clampMenu(menu, menuEl.value))
+  void nextTick(() => {
+    clampMenu(menu, menuEl.value)
+    menuEl.value?.focus()
+  })
 }
+// 标签没了(快捷键关掉 / 全部关闭):菜单跟着关,别对着已关闭的标签操作。
+watch(
+  () => store.tabs.some((x) => x.id === menu.tabId),
+  (exists) => {
+    if (!exists) menu.open = false
+  }
+)
+// 激活的标签在溢出时必须滚进视野(滚动条是隐藏的):键盘切换 / 新建 / 重开 / 从面板打开。
+watch(
+  () => [store.activeId, visibleTabs.value.map((x) => x.id).join(',')] as const,
+  () => {
+    void nextTick(() => {
+      stripEl.value
+        ?.querySelector<HTMLElement>('.tab.active')
+        ?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    })
+  }
+)
+// 标签全关掉时清掉过滤(过滤按钮会随 tabs 一起消失,过滤框却还在,新标签全被滤没)。
+watch(
+  () => store.tabs.length,
+  (n) => {
+    if (n === 0) {
+      filterOpen.value = false
+      filterQuery.value = ''
+    }
+  }
+)
 function run(action: (id: string) => void): void {
   action(menu.tabId)
   menu.open = false
@@ -294,7 +325,13 @@ function cancelRename(): void {
           :aria-label="t('app.broadcastTip')"
         ><Icon name="send" :size="11" /></span>
         <span v-if="tabStatus(tab) === 'connected'" class="cursor" :class="{ off: tab.id !== store.activeId }" aria-hidden="true" />
-        <span class="close" :title="t('tabbar.close')" @click.stop="store.closeTabSafe(tab.id)"><Icon name="close" :size="13" /></span>
+        <button
+          type="button"
+          class="close"
+          :title="t('tabbar.close')"
+          :aria-label="t('tabbar.close')"
+          @click.stop="store.closeTabSafe(tab.id)"
+        ><Icon name="close" :size="13" /></button>
       </div>
     </div>
     <button class="new" :title="t('tabbar.newConn', { key: `${modKey}+K` })" :aria-label="t('tabbar.newConn', { key: `${modKey}+K` })" @click="store.openNewTabPalette()">
@@ -352,7 +389,7 @@ function cancelRename(): void {
   </div>
 
   <div v-if="layoutMenu.open" class="ctx-overlay" @mousedown="layoutMenu.open = false" @contextmenu.prevent="layoutMenu.open = false">
-    <div ref="layoutMenuEl" class="ctx layout-menu" :style="{ left: layoutMenu.x + 'px', top: layoutMenu.y + 'px' }" @mousedown.stop>
+    <div ref="layoutMenuEl" class="ctx layout-menu" tabindex="-1" :style="{ left: layoutMenu.x + 'px', top: layoutMenu.y + 'px' }" @mousedown.stop @keydown.esc="layoutMenu.open = false">
       <button :disabled="!canLayout" @click="doSplit('row')">{{ t('tabbar.splitAction') }}</button>
       <button :disabled="!canLayout" @click="doSplit('col')">{{ t('tabbar.splitColAction') }}</button>
       <button :disabled="!canLayout" @click="openPicker">{{ t('cmp.add') }}</button>
@@ -366,7 +403,7 @@ function cancelRename(): void {
   <SplitHostPicker :open="picker.open" :x="picker.x" :y="picker.y" @close="picker.open = false" />
 
   <div v-if="menu.open" class="ctx-overlay" @mousedown="menu.open = false" @contextmenu.prevent="menu.open = false">
-    <div ref="menuEl" class="ctx" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop>
+    <div ref="menuEl" class="ctx" tabindex="-1" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @mousedown.stop @keydown.esc="menu.open = false">
       <button @click="run(store.reconnectTab)">{{ t('tabbar.reconnect') }}</button>
       <button @click="run(store.duplicate)">{{ t('tabbar.duplicate') }}</button>
       <button @click="startRename">{{ t('tabbar.rename') }}</button>
@@ -593,6 +630,9 @@ function cancelRename(): void {
   justify-content: center;
   width: 18px;
   height: 18px;
+  border: none;
+  padding: 0;
+  background: none;
   border-radius: 5px;
   color: var(--text-faint);
   transition: background 0.14s, color 0.14s;

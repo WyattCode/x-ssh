@@ -1,3 +1,53 @@
+# 会话记录:M3.279(2026-12-30,全面审查项目:桌面 SftpDrawer + CommandPalette/HostRail/TabBar 审查 + 修复 32 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `SftpDrawer.vue` 及其调用的 SFTP store / 错误映射;2) 桌面 `CommandPalette.vue` / `HostRail.vue` / `TabBar.vue`。确认 SftpDrawer 17 条(P1 1 / P2 9 / P3 7)+ 面板 / 侧栏 / 标签条 15 条(P1 2 / P2 4 / P3 9),全部修复。
+
+## 改动
+
+### 命令面板 / 主机侧栏 / 标签条
+- **关闭命令面板后焦点落到 body,终端收不到输入**(P1,`CommandPalette.vue`):关闭分支在无其他对话框时 `store.focusTerminal()`。
+- **面板里「删除快照」不确认就删**(P1):改走带 `confirm` 的 `deleteSnap()`。
+- **快速连接行盖住同地址的已保存主机**(P2):解析出的地址匹配已保存主机(同 host / 端口,未写用户名或相同)时不再出快速连接行。
+- **`fuzzyScore` 匹配分 ≤ -1 被当成不匹配**(P2,`lib/fuzzy.ts`):匹配分下限夹到 0(长文本的惩罚不再把真匹配压到哨兵 -1 以下)。
+- **启动时主机在线探测被跳过**(P2,`HostRail.vue`):空→加载完也算新主机,不再等 3 分钟。
+- **标签溢出时激活的标签不滚进视野**(P2,`TabBar.vue`):watch `activeId` / 可见标签并 `scrollIntoView`。
+- **标签全关后过滤还在**(P3):`tabs.length === 0` 时清空过滤。
+- **空格激活的是焦点所在行而不是高亮行**(P3,`CommandPalette.vue`):空格按高亮行执行(输入框内照常打空格)。
+- **搜索框里 Ctrl/⌘+E 被当成「编辑主机」**(P3):目标为 INPUT 时放行(Emacs 行尾)。
+- **密码提示异步保存期间取消仍会连接**(P3):捕获提示与密码,await 后提示已变则放弃。
+- **HostRail 对话框守卫是缺 `.picker-overlay` 的旧副本**(P3):改用 `ANY_MODAL_SELECTOR`。
+- **Shift+点击无已存密码的密码主机落到新标签而不是分屏**(P3):提示 `cmp.needsPassword` 并返回。
+- **面板主机行不显示分组 / 主机密钥状态**(P3):渲染 `sub-tail` 与 `key-badge`(用已有 `pal.trusted` / `pal.unknown`)。
+- **`duplicate()` 复制第 0 栏而不是当前聚焦栏**(P3,`stores/sessions.ts`):取 `activePaneId` 对应栏。
+- **标签右键菜单不算模态**(P3,`TabBar.vue` / `lib/modals.ts`):`.ctx-overlay` 加入 `MODAL_ROOTS`;菜单打开时聚焦、Esc 关闭、标签消失即关;关闭按钮改为可聚焦 `<button>`。
+
+### SFTP 抽屉(`SftpDrawer.vue` / `sftpError.ts` / `transferFormat.ts` / `main/ssh.ts` / `main/index.ts` / `shared/fsUtils.ts`)
+- **恢复上传在切换窗格后把剩余文件传到另一台服务器**(P1):`resumePending` 开头捕获 `sid`,全程用它和归属判断。
+- **本地「主目录」保留旧目录选区 / 取消选择器后路径变空**(P2):`refreshLocal(h)` 传参(触发清选区),空路径直接返回。
+- **内联重命名 / 新建失败时列表被错误横幅顶掉、快捷键锁死**(P2):失败只 toast,保留行内输入框与焦点。
+- **选中计数与操作对象在过滤时不一致**(P2):`selectedEntries()` 从完整 `entries` 取。
+- **远程框选 / 右键后键盘仍作用在本地窗格**(P2):两处清 `localActive`。
+- **关闭抽屉内对话框 / 内联编辑后焦点落到 body**(P2):新增 `refocusDrawer()`,在预览 / 同步 / 部署 / 权限 / 本地新建 / 路径编辑 / diff / 重命名成功等关闭点调用。
+- **远程「主目录」回到第一次打开的目录而不是主目录**(P2):`goHome()` 调 `load()`(main 解析 `realpath('.')`),删掉 `homePath`。
+- **目录读取失败显示 Electron IPC 包装原文**(P2):catch 用 `ipcReason`;main `sftp:list` 包 `friendlyError`。
+- **多种传输 / SFTP 机器码原样显示**(P2):`sftpErrorText` 先剥 `raw-error:` 再认 `delete-failed:N`、`files-failed:`、`checksum-mismatch:`、`sync-items-failed:`;新增 `pack-failed` / `nothing-to-pack` / `local-path-denied` 映射(三语);`formatTransferError` 末尾交 `mainErrorText`(传输行 / 通知 / 历史一致);`packAndDownload` 失败只回 `pack-failed`(原始 tar 输出进日志);删 `transferStatusText` 不可达分支。
+- **下载成功事件丢目标目录 / 条目,多文件历史「在文件夹中显示」拼出 `items:N`**(P2):`ssh.ts` 成功事件改 `emit(label, true, undefined, true)`;`revealHistory` 多文件直接开 `localDir`。
+- **预览失败显示机器码**(P3):走 `sftpErr`。
+- **恢复循环覆盖期间新入队的传输 / 取消的下载算成已恢复**(P3):合并当前队列;只在 `r.ok` 计数。
+- **本地 / 远程右键菜单目标跨目录导航过期**(P3):目录变化时关菜单并清目标。
+- **`windowsParent` 把 UNC 共享根变成 `\\server`**(P3,`shared/fsUtils.ts`):共享根返回自身。
+- **文件夹选择器多文件下载后本地窗格不刷新**(P3):成功后 `refreshLocal()`。
+- **换会话时远程过滤词残留**(P3):会话切换清 `filterText`。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
+- 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.278(2026-12-30,全面审查项目:桌面主进程核心(store/keyManager/lock/knownHosts/sshConfigParse) + Android Tablet/HomeScreen 审查 + 修复 25 条)
 
 ## 审查方式

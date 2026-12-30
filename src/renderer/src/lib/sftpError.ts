@@ -13,7 +13,9 @@ const SFTP_ERROR_KEYS: Record<string, string> = {
   'sync-list-failed': 'sfp.syncListFailed',
   'window-not-ready': 'app.windowNotReady',
   'path-invalid': 'sfp.pathInvalid',
-  'file-too-large': 'sfp.fileTooLarge'
+  'file-too-large': 'sfp.fileTooLarge',
+  'pack-failed': 'sfp.packFail',
+  'nothing-to-pack': 'sfp.packEmpty'
 }
 
 /**
@@ -34,23 +36,33 @@ export function sftpErrorText(
   t: Translate
 ): string {
   if (err) {
-    const fixed = SFTP_ERROR_KEYS[err]
+    // friendlyError wraps markers with a colon (delete-failed:3 / files-failed:2) into
+    // `raw-error:…`: strip the prefix before matching markers.
+    const raw = err.startsWith('raw-error:') ? err.slice('raw-error:'.length) : err
+    const fixed = SFTP_ERROR_KEYS[raw]
     if (fixed) return t(fixed)
 
     // "delete-failed:3" — some of the batch failed; 3 is the count.
-    const del = /^delete-failed:(\d+)$/.exec(err)
+    const del = /^delete-failed:(\d+)$/.exec(raw)
     if (del) return t('sfp.deletePartial', { n: Number(del[1]) })
 
-    // "files-failed:3" carries its own wording (see transferFormat).
-    if (err.startsWith('files-failed:')) return formatTransferError(err, t)
+    // Transfer markers (files-failed:N / checksum-mismatch:N / sync-items-failed:N) carry
+    // their own wording (see transferFormat).
+    if (
+      raw.startsWith('files-failed:') ||
+      raw.startsWith('checksum-mismatch:') ||
+      raw.startsWith('sync-items-failed:')
+    ) {
+      return formatTransferError(raw, t)
+    }
 
     // Codes from friendlyError (fs-permission, conn-reset, …) and the tagged
     // raw-error:<text> carry. Before this, an unrecognized fs error reached an
     // English UI as Chinese prose written by the main process.
-    const mapped = mainErrorText(err, t)
+    const mapped = mainErrorText(raw, t)
     if (mapped) return mapped
 
-    return err
+    return raw
   }
   return t(fallbackKey)
 }

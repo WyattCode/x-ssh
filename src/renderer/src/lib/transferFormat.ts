@@ -6,6 +6,7 @@
  * correctly in the other.
  */
 import type { SftpProgress } from '../../../shared/types'
+import { mainErrorText } from './mainError'
 
 /**
  * The marker main puts in `error` when a transfer was cancelled.
@@ -122,15 +123,19 @@ export function formatTransferError(
   err: string,
   translate: (key: string, vars?: Record<string, string | number>) => string
 ): string {
-  if (err === CANCELLED_MARKER || err === '已取消') return translate('sfp.cancelled')
-  if (err === 'sync-list-failed') return translate('sfp.syncListFailed')
-  const ff = /^files-failed:(\d+)$/.exec(err)
+  // friendlyError wraps markers with a colon into `raw-error:…`: strip before matching.
+  const raw = err.startsWith('raw-error:') ? err.slice('raw-error:'.length) : err
+  if (raw === CANCELLED_MARKER || raw === '已取消') return translate('sfp.cancelled')
+  if (raw === 'sync-list-failed') return translate('sfp.syncListFailed')
+  const ff = /^files-failed:(\d+)$/.exec(raw)
   if (ff) return translate('sfp.filesFailed', { n: Number(ff[1]) })
-  const cm = /^checksum-mismatch:(\d+)$/.exec(err)
+  const cm = /^checksum-mismatch:(\d+)$/.exec(raw)
   if (cm) return translate('sfp.checksumMismatch', { n: Number(cm[1]) })
-  const sm = /^sync-items-failed:(\d+)$/.exec(err)
+  const sm = /^sync-items-failed:(\d+)$/.exec(raw)
   if (sm) return translate('sfp.syncItemsFailed', { n: Number(sm[1]) })
-  return err
+  // Everything else is a main code (conn-reset, fs-permission, …) or a raw-error: text:
+  // translate it here so every caller (transfer row, OS notification, history) agrees.
+  return mainErrorText(raw, translate) ?? raw
 }
 
 /** Maps a machine-readable transfer error code from main to display text.
@@ -156,7 +161,6 @@ export function transferStatusText(
     const tr = translate as unknown as (key: string, vars?: Record<string, string | number>) => string
     return formatTransferError(t.error, tr)
   }
-  if (t.error) return transferErrorText(t.error, translate)
   if (t.done) return translate('sfp.done')
   return `${pct({ total: t.total ?? 0, transferred: t.transferred ?? 0, done: t.done })}%`
 }

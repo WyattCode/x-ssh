@@ -42,6 +42,8 @@ export function fuzzyScore(query: string, text: string): number {
     if (ti === 0 || /[\s\-_.@:/]/.test(t[ti - 1])) score += 3
     prev = ti
   }
-  // Prefer shorter matches overall.
-  return score - text.length * 0.05
+  // Prefer shorter matches overall. Clamped at 0: callers test `> -1`, and a
+  // long string's penalty (length * 0.05) used to push a real match below that
+  // sentinel (a 47-char snippet with a 1-point match scored -1.35 and vanished).
+  return Math.max(0, score - text.length * 0.05)
 }

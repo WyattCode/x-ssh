@@ -3307,8 +3307,9 @@ export class SshManager {
       } else if (sumFails.length) {
         emit(label, false, `checksum-mismatch:${sumFails.length}`, true)
       } else {
-        const t = bytesDone || 1
-        this.emitProgress({ id: jobId, name: label, direction: 'down', transferred: t, total: t, count: discovered, done: true })
+        // 成功也带上目标目录 / 条目(和失败那条一样):否则下载历史没有 localDir,
+        // 「在文件夹中显示」出不来,多文件下载的 items 也丢了。
+        emit(label, true, undefined, true)
       }
     } finally {
       this.cancelledJobs.delete(jobId)
@@ -4283,7 +4284,9 @@ export class SshManager {
     const pack = await this.execRemote(sessionId, buildPackCommand(parent, tmp, names))
     if (pack.code !== 0) {
       await this.execRemote(sessionId, `rm -f "${tmp}"`).catch(() => {})
-      return { ok: false, error: pack.out.trim() || 'pack-failed' }
+      // 原始 tar 输出可能混着路径 / 本地化文本:日志里留一份,给界面的只给稳定机器码。
+      console.error('pack failed:', pack.out.trim())
+      return { ok: false, error: 'pack-failed' }
     }
     const name = archiveName || (items.length === 1 ? items[0].name : 'archive') + '.tar.gz'
     const outPath = resolve(localDir, name).replace(/\.tar\.gz$/, '.tar.gz')

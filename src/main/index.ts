@@ -2462,9 +2462,15 @@ function registerIpc(): void {
   })
 
   // ---- SFTP ----
-  handle(IPC.sftpList, (_e, sessionId: string, path?: string) => {
+  handle(IPC.sftpList, async (_e, sessionId: string, path?: string) => {
     if (!sshManager) throw new Error('window-not-ready')
-    return sshManager.listDir(sessionId, path)
+    try {
+      return await sshManager.listDir(sessionId, path)
+    } catch (e) {
+      // 抛裸机器码(session-missing / fs-permission / raw-error:…):ipcReason 会剥掉
+      // Electron 的 `Error invoking remote method` 外壳,渲染层才能翻译。
+      throw new Error(friendlyError((e as Error).message))
+    }
   })
   handle(
     IPC.sftpDownload,

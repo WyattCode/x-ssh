@@ -24,7 +24,9 @@ const MODAL_ROOTS = [
   '.fw-overlay',
   '.dlg-layer',
   '.sv-backdrop',
-  '.picker-overlay'
+  '.picker-overlay',
+  // 右键菜单遮罩:菜单开着时全局快捷键不该落到背后的界面上。
+  '.ctx-overlay'
 ].join(',')
 
 /** How many modal surfaces are up; the palette uses `1` to mean "only me". */

@@ -2595,7 +2595,9 @@ export const useSessions = defineStore('sessions', {
     /** Opens a fresh tab to the same target as an existing tab. */
     duplicate(tabId: string): void {
       const tab = this.tabs.find((t) => t.id === tabId)
-      if (tab) void this.openConnection({ ...tab.panes[0].params }, tab.title)
+      // 分屏时复制的是当前聚焦的那一栏,不是永远第 0 栏。
+      const pane = tab ? (tab.panes.find((p) => p.id === tab.activePaneId) ?? tab.panes[0]) : undefined
+      if (tab && pane) void this.openConnection({ ...pane.params }, tab.title)
     },
 
     /** Applies a status event coming from the main process. */

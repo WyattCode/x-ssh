@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n'
 import { hostMatches } from '../lib/hostMatch'
 import { formatTarget, hasExplicitPort, parseTarget } from '../lib/target'
 import { isImeKey } from '../lib/ime'
+import { ANY_MODAL_SELECTOR } from '../lib/modals'
 import { useToast } from '../composables/toast'
 import { useConfirm } from '../composables/confirm'
 import type { Host } from '../../../shared/types'
@@ -20,8 +21,8 @@ const { t } = useI18n()
 const { toast } = useToast()
 const { confirm } = useConfirm()
 
-const MODAL_SELECTOR =
-  '[aria-modal="true"], .overlay, .pm-overlay, .layer, .key-layer, .fd-overlay, .lock-overlay, .tm-overlay, .rp-overlay, .kp-overlay, .fw-overlay, .dlg-layer, .sv-backdrop'
+// 统一用 lib/modals 的列表(原来的副本少了 .picker-overlay 等新对话框)。
+const MODAL_SELECTOR = ANY_MODAL_SELECTOR
 const query = ref('')
 const searchEl = ref<HTMLInputElement>()
 const busy = reactive(new Set<string>())
@@ -273,8 +274,10 @@ onBeforeUnmount(() => {
 watch(
   () => store.hosts.map((h) => `${h.id}|${h.host}|${h.port}`).join(','),
   (now, before) => {
-    if (!before) return
-    const old = new Set(before.split(','))
+    // 首次加载(挂载时 hosts 还是空的)也算新主机:原来 `if (!before) return`
+    // 把启动时的探活跳过了,在线 / 离线圆点要等 3 分钟才出现。
+    if (!now) return
+    const old = new Set(before ? before.split(',') : [])
     const fresh = store.hosts.filter((h) => !old.has(`${h.id}|${h.host}|${h.port}`)).map((h) => h.id)
     if (fresh.length) {
       store.clearReach(fresh)
@@ -362,8 +365,11 @@ async function open(h: Host, side: boolean): Promise<void> {
     let asked = false
     if (side && tab && store.activePane?.status === 'connected') {
       const r = await store.splitWithHost(tab.id, h)
-      if (r === 'needs-password') asked = true
-      else if (r === 'unavailable') toast(t('cmp.unavailable'), 'error')
+      if (r === 'needs-password') {
+        // 分屏只认已保存的密码(内联提示只会连成新标签):说清楚,和面板里的「并排」一致。
+        toast(t('cmp.needsPassword', { name: h.label }), 'error')
+        return
+      } else if (r === 'unavailable') toast(t('cmp.unavailable'), 'error')
     } else if ((await store.quickConnect(h)) === 'needs-password') {
       asked = true
     }

@@ -9,6 +9,7 @@ import { toPlain } from '../lib/plain'
 import { paletteHostScore } from '../lib/paletteHostScore'
 import { parseTarget } from '../lib/target'
 import { isImeKey } from '../lib/ime'
+import { ANY_MODAL_SELECTOR } from '../lib/modals'
 import { connectedSessionIds } from '../lib/broadcast'
 import { useI18n } from '../lib/i18n'
 import { mainErrorOr } from '../lib/mainError'
@@ -165,15 +166,27 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
 
   const parsed = parseTarget(q)
   if (parsed) {
-    const username = parsed.username ?? 'root'
-    add('quick', t('pal.quick'), [
-      {
-        kind: 'quick',
-        title: t('pal.connectTo', { user: username, host: parsed.host }),
-        sub: t('pal.portPw', { port: parsed.port }),
-        params: { host: parsed.host, port: parsed.port, username, auth: 'password' }
-      }
-    ])
+    // 解析出来的地址正好是某台保存的主机(同 host、同端口、没写用户名或用户名相同):
+    // 不再另起一行「快速连接」—— 否则回车会用 root + 密码去连保存过的那台,
+    // 用户名 / 密钥 / 跳板机 / 已存密码全丢了(和 HostRail 的 quickTarget.saved 一致)。
+    const host = parsed.host.toLowerCase()
+    const saved = store.hosts.some(
+      (h) =>
+        h.host.toLowerCase() === host &&
+        (h.port || 22) === parsed.port &&
+        (!parsed.username || h.username === parsed.username)
+    )
+    if (!saved) {
+      const username = parsed.username ?? 'root'
+      add('quick', t('pal.quick'), [
+        {
+          kind: 'quick',
+          title: t('pal.connectTo', { user: username, host: parsed.host }),
+          sub: t('pal.portPw', { port: parsed.port }),
+          params: { host: parsed.host, port: parsed.port, username, auth: 'password' }
+        }
+      ])
+    }
   }
 
   const scored = store.hosts
@@ -461,7 +474,8 @@ const sections = computed<{ id: string; title: string; items: Item[] }[]>(() => 
         title: t('pal.snapDelete', { name: s.name }),
         sub: t('pal.snapDeleteDesc'),
         icon: 'trash',
-        run: () => void store.deleteSnapshot(s.id)
+        // 和行尾的垃圾桶一样先确认:不可恢复的删除不能一个回车就没了。
+        run: () => void deleteSnap({ id: s.id, title: s.name })
       })
     }
     add('snapshots', t('pal.snapshots'), snaps)
@@ -555,6 +569,13 @@ watch(
         else if (quick && first?.kind === 'quick') activate(first)
         else inputEl.value?.focus()
       })
+    } else {
+      // 关闭面板后把焦点还给终端:焦点输入框被卸载后落到 body 上,之后打字全没反应。
+      // 有别的对话框开着(比如从面板里打开了主机编辑)时不抢。
+      nextTick(() => {
+        if (store.paletteOpen || document.querySelector(ANY_MODAL_SELECTOR)) return
+        if (store.activePane?.status === 'connected') store.focusTerminal()
+      })
     }
   }
 )
@@ -641,16 +662,20 @@ async function deleteSnap(item: { id: string; title: string }): Promise<void> {
 async function submitPassword(): Promise<void> {
   // Enter can arrive twice while the first attempt is still saving/writing —
   // without this each press started its own connection.
-  if (!pending.value || submitting.value) return
+  const prompt = pending.value
+  if (!prompt || submitting.value) return
   submitting.value = true
   try {
-    const { params, title } = pending.value
+    const { params, title } = prompt
+    // 捕获此刻的密码:等待保存期间用户 Esc / 点遮罩关掉提示会把 password 清空,
+    // 继续连会把空密码发出去(而且提示已经取消了)。
+    const secret = password.value
     // Persist the password to the host (encrypted) so we don't prompt next time.
-    if (remember.value && params.hostId && password.value) {
+    if (remember.value && params.hostId && secret) {
       const h = store.hosts.find((x) => x.id === params.hostId)
       if (h) {
         try {
-          store.hosts = await window.api.hosts.save(toPlain(h), password.value)
+          store.hosts = await window.api.hosts.save(toPlain(h), secret)
         } catch {
           // Remembering it is a convenience; connect anyway and say why it
           // wasn't saved instead of dropping the connect on the floor.
@@ -658,7 +683,9 @@ async function submitPassword(): Promise<void> {
         }
       }
     }
-    connect({ ...params, password: password.value }, title)
+    // 提示已被关掉(用户取消):不再连接。
+    if (pending.value !== prompt) return
+    connect({ ...params, password: secret }, title)
   } finally {
     submitting.value = false
   }
@@ -753,7 +780,21 @@ function onKey(e: KeyboardEvent): void {
       if (e.shiftKey && item.kind === 'host' && canSide.value) void openBeside(item.host)
       else activate(item)
     }
+  } else if (e.key === ' ') {
+    // 空格是「激活高亮的行」:方向键只改高亮、DOM 焦点还留在旧行上,原生按钮激活
+    // 会点到焦点所在的那一行 —— 连错主机。搜索框里照常输入空格。
+    const tgt = e.target as HTMLElement | null
+    if (tgt?.tagName === 'INPUT' || tgt?.tagName === 'TEXTAREA' || tgt?.isContentEditable) return
+    if (tgt?.closest('.hint-new')) return
+    e.preventDefault()
+    const item = items.value[selected.value]
+    if (item) {
+      if (e.shiftKey && item.kind === 'host' && canSide.value) void openBeside(item.host)
+      else activate(item)
+    }
   } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+    // 在搜索框里 Ctrl / ⌘+E 是行尾(Emacs 键位),不是「编辑主机」。
+    if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return
     const item = selItem.value
     if (item?.kind === 'host') {
       e.preventDefault()
@@ -860,6 +901,18 @@ function onKey(e: KeyboardEvent): void {
                   <template v-else>{{ seg.text }}</template>
                 </template>
               </span>
+              <span v-if="item.kind === 'host' && item.tail" class="sub-tail" :title="item.tail">
+                <template v-for="(seg, sk) in highlight(item.tail, qTrim)" :key="'g' + sk">
+                  <mark v-if="seg.hit" class="match">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </span>
+              <span
+                v-if="item.kind === 'host'"
+                class="key-badge"
+                :class="item.known ? 'known' : 'unknown'"
+                :title="item.known ? t('pal.trusted') : t('pal.unknown')"
+              >{{ item.known ? '✓' : '?' }}</span>
               <!-- What Enter does here, on the highlighted row only. -->
               <span v-if="sectionStarts[si] + ii === selected" class="verb">{{ enterVerb(item) }} ↵</span>
               <span

@@ -16,6 +16,7 @@ import { sftpErrorText } from '../lib/sftpError'
 import { globMatch } from '../lib/glob'
 import { toPlain } from '../lib/plain'
 import { ipcReason } from '../lib/ipcError'
+import { ANY_MODAL_SELECTOR } from '../lib/modals'
 import { isImeKey } from '../lib/ime'
 import { pruneSelection } from '../lib/selectionPrune'
 import { useFocusTrap } from '../composables/focusTrap'
@@ -52,7 +53,6 @@ const emit = defineEmits<{
 }>()
 
 const path = ref('')
-const homePath = ref('')
 const entries = ref<FileEntry[]>([])
 const loading = ref(false)
 const busy = ref(false)
@@ -91,6 +91,7 @@ let previewSeq = 0
 function closePreview(): void {
   previewSeq++
   preview.value = { open: false, name: '', url: '', error: '' }
+  refocusDrawer()
 }
 async function previewFile(entry: FileEntry): Promise<void> {
   if (!props.sessionId) return
@@ -105,9 +106,17 @@ async function previewFile(entry: FileEntry): Promise<void> {
   }
   // Dialog is dismissible, so the inline line alone can be missed — toast too.
   const msg =
-    r.error === 'preview-too-large' ? tt('sfp.previewTooLarge') : (r.error ?? tt('sfp.previewFail'))
+    r.error === 'preview-too-large' ? tt('sfp.previewTooLarge') : sftpErr(r.error, 'sfp.previewFail')
   preview.value.error = msg
   toast(msg, 'error')
+}
+/** 对话框 / 内联编辑关闭后把焦点还给抽屉:被卸载的输入框会把焦点丢到 body 上,
+ *  之后 Delete / F2 / Ctrl+A 全都不响应。别的对话框还开着时不抢。 */
+function refocusDrawer(): void {
+  void nextTick(() => {
+    if (document.querySelector(ANY_MODAL_SELECTOR)) return
+    drawerEl.value?.focus()
+  })
 }
 
 // ---- local (dual-panel) pane: browse the machine's own filesystem ----
@@ -126,6 +135,10 @@ async function refreshLocal(dir?: string): Promise<void> {
   if (dir && dir !== prev) {
     localSelSet.value = new Set()
     localAnchor.value = null
+    // 目录变了:上一个目录的右键菜单目标作废(否则「重命名 / 删除」会作用到
+    // 新目录里同名的文件上)。
+    localMenu.open = false
+    localMenu.target = null
   }
   localLoading.value = true
   localError.value = ''
@@ -153,8 +166,9 @@ function toggleLocal(): void {
   if (!localPath.value) {
     void window.api.local.home()
       .then((h) => {
-        localPath.value = h
-        void refreshLocal()
+        // 取消目录选择时 home() 返回空串:别把 localPath 置空、还留着旧列表。
+        if (!h) return
+        void refreshLocal(h)
       })
       .catch(() => {
         localError.value = tt('sfp.localErr')
@@ -173,8 +187,9 @@ function localGoHome(): void {
   void window.api.local
     .home()
     .then((h) => {
-      localPath.value = h
-      void refreshLocal()
+      if (!h) return
+      // 传参给 refreshLocal(而不是先赋值):它看到 dir !== prev 才会清掉旧目录的选区。
+      void refreshLocal(h)
     })
     .catch(() => {
       localError.value = tt('sfp.localErr')
@@ -370,6 +385,12 @@ function isImeEnter(e?: Event): boolean {
   return isImeKey(e)
 }
 
+function closeLocalModal(): void {
+  localModal.open = false
+  localModal.error = ''
+  refocusDrawer()
+}
+
 async function localSubmit(e?: Event): Promise<void> {
   if (isImeEnter(e)) return
   if (localSubmitting.value) return
@@ -399,6 +420,7 @@ async function localSubmit(e?: Event): Promise<void> {
       }
     }
     localModal.open = false
+    refocusDrawer()
     await refreshLocal()
   } finally {
     localSubmitting.value = false
@@ -417,7 +439,10 @@ function fmtLocalTime(ms?: number): string {
 const resuming = ref(false)
 async function resumePending(): Promise<void> {
   if (!props.sessionId || resuming.value) return
-  const currentPane = store.paneBySession(props.sessionId)
+  // 捕获本次恢复用的会话 id:循环里每个 await 之后 props.sessionId 可能已经换成
+  // 另一个窗格 / 标签的会话 —— 继续用 props.sessionId 会把剩余文件传到另一台服务器。
+  const sid = props.sessionId
+  const currentPane = store.paneBySession(sid)
   const currentHostId = currentPane?.params.hostId
   const currentKey = currentPane ? connectOwnerKey(currentPane.params) : undefined
   // Spread only unwraps the OUTER array: each element is still a Pinia proxy,
@@ -440,13 +465,13 @@ async function resumePending(): Promise<void> {
         : op.hostKey
           ? op.hostKey === currentKey
           : op.sessionId
-            ? op.sessionId === props.sessionId
+            ? op.sessionId === sid
             : true
       if (!mine) {
         keep.push(op)
         continue
       }
-      const r = await window.api.sftp.uploadPaths(props.sessionId, op.remoteDir, op.localPaths, store.transferConcurrency)
+      const r = await window.api.sftp.uploadPaths(sid, op.remoteDir, op.localPaths, store.transferConcurrency)
       if (!r.ok) {
         if (!r.canceled) {
           // Don't abort the whole resume on the first failure — skip this op and
@@ -459,7 +484,11 @@ async function resumePending(): Promise<void> {
         resumed++
       }
     }
-    if (keep.length) await store.setTransferQueue(keep)
+    // 恢复期间新排进来的传输不能被这次的快照覆盖掉(合并当前队列里不在快照中的条目)。
+    const snapshot = new Set(ops.map((o) => o.id))
+    const added = store.transferQueue.filter((o) => !snapshot.has(o.id))
+    const next = [...added, ...keep]
+    if (next.length) await store.setTransferQueue(next)
     else await store.clearTransferQueue()
     // Report through a toast: writing to `error` replaced the remote file list
     // with a red banner that looked like the directory had failed to load.
@@ -514,13 +543,16 @@ async function resumeDownloads(): Promise<void> {
       // (which also blocked the resume forever when nobody was at the keyboard)
       // is skipped.
       const r = await window.api.sftp.downloadTo(sid, op.items, op.localDir, store.transferConcurrency, true)
-      resumed++
-      if (!r.ok && !r.canceled) {
+      if (r.ok) resumed++
+      else if (!r.canceled) {
         failed++
         keep.push(op)
       }
     }
-    if (keep.length) await store.setDownloadQueue(keep)
+    const snapshot = new Set(ops.map((o) => o.id))
+    const added = store.downloadQueue.filter((o) => !snapshot.has(o.id))
+    const next = [...added, ...keep]
+    if (next.length) await store.setDownloadQueue(next)
     else await store.clearDownloadQueue()
     // Only the ops that ran count; the rest are waiting for their host.
     if (failed > 0) toast(tt('sfp.resumeDownloadPartial', { n: failed }), 'error')
@@ -733,18 +765,22 @@ async function load(p?: string): Promise<void> {
   try {
     const res = await window.api.sftp.list(props.sessionId, p)
     if (seq !== loadSeq || sidAtCall !== props.sessionId) return
-    if (res.path !== path.value) filterText.value = ''
+    if (res.path !== path.value) {
+      filterText.value = ''
+      // 换了目录:上一个目录的右键菜单目标作废。
+      menu.open = false
+      menu.target = null
+    }
     path.value = res.path
-    if (!homePath.value) homePath.value = res.path
     if (props.sessionId) store.setSftpPath(props.sessionId, res.path)
     entries.value = res.entries
     if (res.path !== '/') void store.addSftpRecent(res.path)
   } catch (e) {
     if (seq !== loadSeq || sidAtCall !== props.sessionId) return
-    // One localized message for both the banner and the toast. This used to
-    // assign sftpErr(...) and then overwrite it with the RAW error text, so a
-    // machine code (`files-failed:2`, `unsafe-filename`) reached the toast.
-    const msg = sftpErr((e as Error).message || undefined, 'sfp.readDirFail')
+    // One localized message for both the banner and the toast. The IPC rejection
+    // wrapper (`Error invoking remote method 'sftp:list': Error: …`) is peeled
+    // off by ipcReason; sftpErr then maps the code / raw-error:… payload.
+    const msg = sftpErr(ipcReason(e) || (e as Error).message || undefined, 'sfp.readDirFail')
     error.value = msg
     toast(msg, 'error')
   } finally {
@@ -765,6 +801,9 @@ watch(
       menu.open = moreMenu.open = historyMenu.open = bookmarksMenu.open = perm.open = false
       localMenu.open = false
       menu.target = null
+      // 换了会话:过滤词不该跟着带过去(两台主机的当前目录都可能是 `/` 时
+      // res.path !== path.value 不成立,过滤会留下来)。
+      filterText.value = ''
       // Leave any continuous sync on the previous session.
       if (old[0]) void window.api.sftp.watchStop(old[0])
       watchActive.value = false
@@ -774,7 +813,6 @@ watch(
     }
     if (!open) closePreview()
     if (open && sid) {
-      homePath.value = ''
       // Open at the terminal's current directory when shell integration knows
       // it; otherwise fall back to the last directory shown here, else ~.
       const last = store.paneBySession(sid)?.lastSftpPath
@@ -936,7 +974,9 @@ async function downloadSelectionToLocal(): Promise<void> {
 }
 
 function selectedEntries(): FileEntry[] {
-  return sorted.value.filter((e) => selected.value.has(e.name))
+  // 用整份列表而不是 sorted(过滤 / 隐藏文件后的视图):选中状态跨过滤保留,
+  // 菜单 / 页脚的计数(selected.size)和实际操作的对象必须一致。
+  return entries.value.filter((e) => selected.value.has(e.name))
 }
 function selectOne(name: string): void {
   selected.value = new Set([name])
@@ -972,6 +1012,8 @@ function onBodyMousedown(e: MouseEvent): void {
   if (e.button !== 0) return
   const t = e.target as HTMLElement
   if (t.closest('.row') || t.closest('input')) return // rows/inputs handle their own
+  // 在远程区里框选:键盘快捷键之后该作用在远程选区上,不是本地窗格。
+  localActive.value = false
   marqueeBase.value = e.ctrlKey || e.metaKey ? new Set(selected.value) : new Set()
   if (!(e.ctrlKey || e.metaKey)) selected.value = new Set()
   marquee.active = true
@@ -1082,6 +1124,11 @@ function onRowDblClick(entry: FileEntry): void {
 function goUp(): void {
   load(parentOf(path.value))
 }
+/** 远程「主目录」:交给 main 解析 realpath('.')。不能用第一次打开时的路径 ——
+ *  有 shell 集成时那是终端 cwd,浏览过之后是上次的目录。 */
+function goHome(): void {
+  void load()
+}
 
 // ---- keyboard (file-manager shortcuts) ----
 function onKeydown(e: KeyboardEvent): void {
@@ -1151,6 +1198,8 @@ function onKeydown(e: KeyboardEvent): void {
 function openMenu(e: MouseEvent, target: FileEntry | null): void {
   e.preventDefault()
   e.stopPropagation()
+  // 右键远程区:键盘快捷键该作用在远程选区上(原来还留在本地窗格,Delete 会删本地文件)。
+  localActive.value = false
   // Right-clicking an unselected row selects just it; otherwise keep the set.
   if (target && !selected.value.has(target.name)) selectOne(target.name)
   menu.target = target
@@ -1222,6 +1271,7 @@ function closeDeploy(): void {
   if (deploy.busy) return
   deploy.open = false
   deploy.error = ''
+  refocusDrawer()
 }
 /** Enter runs the deploy (Shift+Enter keeps the newline); the Enter that
  *  commits an IME candidate belongs to the input method. */
@@ -1357,16 +1407,16 @@ async function commitRename(entry: FileEntry, e?: Event): Promise<void> {
   if (!r.ok) {
     // Keep the editor open with what the user typed: a failed rename (name
     // taken, permission denied) is fixed by editing the name, not by starting
-    // over from the context menu. load() clears `error` at start, so also toast
-    // — otherwise the failure reads as a silent no-op.
-    const msg = sftpErr(r.error, 'sfp.renameFail')
-    error.value = msg
-    toast(msg, 'error')
+    // over from the context menu. Toast only — setting `error` replaced the
+    // whole listing with the banner, so the restored inline editor never
+    // mounted and the keyboard stayed locked on renamingName.
+    toast(sftpErr(r.error, 'sfp.renameFail'), 'error')
     renameInput.value = next
     renamingName.value = entry.name
     focusEdit()
     return
   }
+  refocusDrawer()
   await load(path.value)
 }
 
@@ -1390,15 +1440,15 @@ async function commitCreate(e?: Event): Promise<void> {
   if (!r.ok) {
     // Same as rename: a failed mkdir/createFile (already exists, no write
     // permission) leaves the row in place with the typed name so it can be
-    // corrected and retried, instead of vanishing into a banner.
-    const msg = sftpErr(r.error, 'sfp.createFail')
-    error.value = msg
-    toast(msg, 'error')
+    // corrected and retried. Toast only — `error` would hide the listing and
+    // the restored inline input with it.
+    toast(sftpErr(r.error, 'sfp.createFail'), 'error')
     newName.value = name
     creatingKind.value = kind
     focusEdit()
     return
   }
+  refocusDrawer()
   await load(path.value)
 }
 
@@ -1452,6 +1502,9 @@ async function downloadSelected(): Promise<void> {
       const msg = sftpErr(r.error, 'sfp.downloadFail')
       error.value = msg
       toast(msg, 'error')
+    } else if (r.ok) {
+      // 选的目标文件夹可能正是本地窗格正在看的那个:刷新一下,新文件立刻可见。
+      await refreshLocal()
     }
   } finally {
     busy.value = false
@@ -1599,6 +1652,7 @@ function closeSync(): void {
   // Reopening starts from a clean form: a stale error from the last attempt
   // would look like the new one had already failed.
   sync.error = ''
+  refocusDrawer()
 }
 /** Maps the main process's `sync-items-failed:N` marker to a localized message;
  *  anything else goes through the regular SFTP error mapping. */
@@ -1716,11 +1770,15 @@ async function retryHistory(h: TransferHistoryItem): Promise<void> {
 // Open a finished transfer in the OS file manager: a download reveals its local
 // destination, an upload reveals its local source file.
 async function revealHistory(h: TransferHistoryItem): Promise<void> {
+  // 多文件下载的 name 是 `items:N` 标记,不是文件名:直接打开目标目录。
+  const multi = /^items:\d+$/.test(h.name) || (h.items?.length ?? 0) > 1
   const target =
     h.direction === 'up'
       ? h.localPaths?.[0]
       : h.localDir
-        ? localJoin(h.localDir, h.name)
+        ? multi
+          ? h.localDir
+          : localJoin(h.localDir, h.name)
         : undefined
   if (!target) return
   historyMenu.open = false
@@ -1782,6 +1840,8 @@ function commitPathEdit(e?: Event): void {
   pathEditing.value = false
   const p = pathInput.value.trim()
   if (p && p !== path.value) load(p)
+  // 路径输入框被卸载了:焦点还给抽屉,快捷键继续可用。
+  refocusDrawer()
 }
 
 // ---- permission tooltip ----
@@ -1805,7 +1865,9 @@ function fmtSpeed(id: string): string {
   return formatSpeed(store.transferSpeeds[id])
 }
 function statusText(t: SftpProgress): string {
-  return transferStatusText(t, tt)
+  // 传输层的标记先翻,剩下没认出来的 main 机器码(conn-reset / fs-permission / raw-error:…)
+  // 交给 sftpErr,别把机器码直接显示在行上。
+  return sftpErr(transferStatusText(t, tt), 'sfp.failed')
 }
 
 // ---- permissions (chmod) ----
@@ -1829,7 +1891,7 @@ function openPerm(): void {
 function onPermClose(payload: { applied: boolean }): void {
   perm.open = false
   // Restore focus to the drawer so its shortcuts stay live.
-  nextTick(() => drawerEl.value?.focus())
+  refocusDrawer()
   if (payload.applied) void load(path.value)
 }
 
@@ -1875,7 +1937,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
       <span v-if="!page" class="bar-title">{{ tt('sfp.files') }}</span>
       <div class="nav-grp">
         <button class="ib" :title="tt('sfp.upLevel')" :aria-label="tt('sfp.upLevel')" :disabled="path === '/' || loading" @click="goUp"><Icon name="arrow-up" :size="15" /></button>
-        <button class="ib" :title="tt('sfp.home')" :aria-label="tt('sfp.home')" :disabled="!homePath" @click="load(homePath)"><Icon name="home" :size="15" /></button>
+        <button class="ib" :title="tt('sfp.home')" :aria-label="tt('sfp.home')" :disabled="!sessionId" @click="goHome()"><Icon name="home" :size="15" /></button>
         <div class="path-field" :class="{ editing: pathEditing }">
           <input
             v-if="pathEditing"
@@ -2246,7 +2308,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
     </div>
 
     <!-- ================= Dialogs ================= -->
-    <div v-if="localModal.open" class="dlg-layer" @mousedown.self="localModal.open = false">
+    <div v-if="localModal.open" class="dlg-layer" @mousedown.self="closeLocalModal()">
       <div ref="localDlgEl" class="dlg small" tabindex="-1">
         <h3>{{ localModal.action === 'new' ? (localModal.kind === 'folder' ? tt('sfp.newFolder') : tt('sfp.newFile')) : tt('sfp.rename') }}</h3>
         <input
@@ -2255,11 +2317,11 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
           class="box"
           :placeholder="localModal.kind === 'folder' ? tt('sfp.folderName') : tt('sfp.fileName')"
           @keydown.enter="localSubmit($event)"
-          @keydown.esc="localModal.open = false"
+          @keydown.esc="closeLocalModal()"
         />
         <p v-if="localModal.error" class="dlg-err">{{ localModal.error }}</p>
         <div class="dlg-foot">
-          <button class="btn" @click="localModal.open = false">{{ tt('sfp.cancel') }}</button>
+          <button class="btn" @click="closeLocalModal()">{{ tt('sfp.cancel') }}</button>
           <button class="btn btn-primary" :disabled="localSubmitting" @click="localSubmit">{{ tt('sfp.ok') }}</button>
         </div>
       </div>
@@ -2326,7 +2388,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
       :session-id="props.sessionId"
       :local-path="dirDiff.local"
       :remote-path="dirDiff.remote"
-      @close="dirDiff.open = false"
+      @close="dirDiff.open = false; refocusDrawer()"
     />
 
     <div v-if="deploy.open" class="dlg-layer" @mousedown.self="closeDeploy">
@@ -2386,7 +2448,7 @@ watch(() => bookmarksMenu.open, (o) => o && keepInView(bookmarksMenu, '.ctx.bm-m
       :remote-content="diff.remoteContent"
       :local-name="diff.localName"
       :local-content="diff.localContent"
-      @close="diff.open = false"
+      @close="diff.open = false; refocusDrawer()"
     />
   </aside>
 </template>

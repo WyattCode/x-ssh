@@ -139,6 +139,9 @@ export function windowsParent(p: string): string {
   // directory on drive C", not its root — `path.normalize('C:')` is `C:.` — so
   // going up from `C:\Users` must land on `C:\`, and `C:\` has nothing above it.
   if (DRIVE.test(norm)) return norm + '\\'
+  // UNC share root (`\\server\share`) has nothing above it: going "up" must stay
+  // on the share root, not `\\server` (which is not a listable directory).
+  if (/^\\\\[^\\]+\\[^\\]+$/.test(norm)) return norm + '\\'
   const idx = Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/'))
   if (idx <= 0) return norm
   const parent = norm.slice(0, idx)

@@ -58,6 +58,7 @@ export const MAIN_ERROR_KEYS: Record<string, string> = {
   'secrets-unreadable': 'err.secretsUnreadable',
   'secrets-unavailable': 'err.secretsUnavailable',
   'known-hosts-unreadable': 'err.knownHostsUnreadable',
+  'local-path-denied': 'err.localPathDenied',
 
   // in-app update checks (stable codes from src/main/updater.ts classifyUpdateError;
   // raw exception text stays in the main-process log and never reaches the UI)
