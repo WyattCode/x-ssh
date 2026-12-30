@@ -452,6 +452,8 @@ fun TerminalScreen(
     if (duo != null) {
         // 自动重连撞上"密钥变了":右栏是确认页,行上也该是「待确认」,不能还写着已连接。
         val keyHaltNow = session?.keyHalt?.collectAsState()?.value
+        // frame 是 StateFlow,直接读 .value 不是快照读取(对端断开不会触发重组);collect 它。
+        val alive = session?.frame?.collectAsState()?.value?.alive
         val status = when {
             pending != null || keyHaltNow != null -> DuoStatus.Confirm
             // 只是还差一个凭据(和右栏的「需要密码」页一致):行上不写红色的「连接失败」。
@@ -463,7 +465,7 @@ fun TerminalScreen(
             failure != null -> DuoStatus.Failed
             session == null -> DuoStatus.Connecting
             // 从文件页带回来的已断会话不是活着的连接:主机行上别显示「已连接」。
-            !session.frame.value.alive -> DuoStatus.None
+            alive != true -> DuoStatus.None
             else -> DuoStatus.Live
         }
         val report by androidx.compose.runtime.rememberUpdatedState(duo.onStatus)
@@ -799,7 +801,12 @@ private fun TerminalView(
     }
     // 平板:外面(关浮层、退出搜索、点侧边栏的会话)要求把焦点还给终端。
     LaunchedEffect(tablet?.focusRequest) {
-        if (tablet != null && tablet.focusRequest > 0) focusInput()
+        if (tablet != null && tablet.focusRequest > 0) {
+            if (hardKeyboard) focusInput()
+            // 没插实体键盘时 focusInput() 是空操作:焦点可能还在侧栏搜索框里(敲字还在
+            // 过滤主机、inTerminal 为 false)。终端自己已经握着焦点时别动(那会收起软键盘)。
+            else if (!imeFocused && !sinkFocused) focusManager.clearFocus()
+        }
     }
     // 进来**不抢焦点**,也就不弹键盘。
     //
@@ -852,9 +859,13 @@ private fun TerminalView(
         derivedStateOf { !frameState.value.modes.altScreen && !frameState.value.modes.mouseReport }
     }
     var fontSize by remember { mutableStateOf(prefs.terminalFontSize) }
-    // 进这一屏时的字号:没改过就不必写盘(会话换了重建本块时,旧块的 onDispose 刚把
-    // 新字号写下去,这里若拿旧初值再写一遍会把它盖回去)。
-    val initialFontSize = remember { fontSize }
+    // 本屏自己改过字号才在离开时补写:另一个终端(Duo 双栏)或别处改过 pref 时,
+    // 拿 pending 和 pref 比较会把旧字号写回去。
+    var fontDirty by remember { mutableStateOf(false) }
+    fun setFontSize(v: Float) {
+        fontSize = v.coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
+        fontDirty = true
+    }
     var ctrl by remember { mutableStateOf(false) }
     // 快捷键面板默认收起,终端多出两行;点轨道上的 ⌘ 才出来。
     var showKeys by remember { mutableStateOf(false) }
@@ -870,26 +881,30 @@ private fun TerminalView(
     // 写盘失败(磁盘满、SharedPreferences 坏掉)时把字号滚回去并提示 —— 否则这一屏
     // 按新字号排好了,下次启动又变回旧的,用户只会觉得"调了没用"。
     LaunchedEffect(fontSize) {
-        if (fontSize == initialFontSize) return@LaunchedEffect
+        if (!fontDirty) return@LaunchedEffect
         delay(400)
-        if (prefs.setTerminalFontSize(fontSize)) return@LaunchedEffect
+        if (prefs.setTerminalFontSize(fontSize)) {
+            fontDirty = false
+            return@LaunchedEffect
+        }
         val saved = prefs.terminalFontSize
         if (fontSize != saved) {
+            fontDirty = false
             fontSize = saved
             android.widget.Toast.makeText(context, R.string.font_size_persist_failed, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
     // 还在 400ms 防抖里就离开页面(捏完马上返回):把没写下去的字号补写掉。
     val latestFontSize = rememberUpdatedState(fontSize)
+    val latestFontDirty = rememberUpdatedState(fontDirty)
     DisposableEffect(Unit) {
         onDispose {
-            val pending = latestFontSize.value
-            if (pending != prefs.terminalFontSize) runCatching { prefs.setTerminalFontSize(pending) }
+            if (latestFontDirty.value) runCatching { prefs.setTerminalFontSize(latestFontSize.value) }
         }
     }
 
     val transformState = rememberTransformableState { _: Offset, zoomChange: Float, _: Offset, _: Float ->
-        fontSize = (fontSize * zoomChange).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
+        setFontSize(fontSize * zoomChange)
     }
 
     // 读剪贴板可能被系统拒绝(SecurityException),也可能根本没有 ClipboardManager(个别精简系统)。
@@ -977,10 +992,10 @@ private fun TerminalView(
                 android.view.KeyEvent.KEYCODE_C -> { copySelection(); true }
                 android.view.KeyEvent.KEYCODE_EQUALS, android.view.KeyEvent.KEYCODE_PLUS,
                 android.view.KeyEvent.KEYCODE_NUMPAD_ADD -> {
-                    fontSize = (fontSize + 1f).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX); true
+                    setFontSize(fontSize + 1f); true
                 }
                 android.view.KeyEvent.KEYCODE_MINUS, android.view.KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> {
-                    fontSize = (fontSize - 1f).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX); true
+                    setFontSize(fontSize - 1f); true
                 }
                 else -> false
             }
@@ -1013,10 +1028,10 @@ private fun TerminalView(
             live.sendRaw(byteArrayOf(12))
         })
         add(MenuAction(context.getString(R.string.term_menu_font_bigger), shortcut = "Ctrl+Shift+=") {
-            fontSize = (fontSize + 1f).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
+            setFontSize(fontSize + 1f)
         })
         add(MenuAction(context.getString(R.string.term_menu_font_smaller), shortcut = "Ctrl+Shift+-") {
-            fontSize = (fontSize - 1f).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
+            setFontSize(fontSize - 1f)
         })
         // 暂时用不上,先隐藏(命令片段 / 端口转发 / 会话合照):
         // add(MenuAction(context.getString(R.string.term_menu_snippets)) { snippetsOpen = true })
@@ -1292,7 +1307,7 @@ private fun TerminalView(
                 onCtrl = { ctrl = !ctrl },
                 onAlt = { alt = !alt },
                 onFont = { step ->
-                    fontSize = (fontSize + step).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
+                    setFontSize(fontSize + step)
                 },
                 // 三条出口都在发完之后收掉粘滞键、清掉选区(和实体键盘那条路一致)。
                 send = { bytes ->

@@ -28,32 +28,37 @@ let timer: ReturnType<typeof setInterval> | null = null
 /** The link a pane is on, so a reconnect under the same pane id is noticed
  *  even if it happened while another pane was being watched. */
 const linkOf = (p: { sshSessionId?: string } | undefined): string | undefined => p?.sshSessionId
+/** The active pane's connect time, read from the per-pane map. */
+function syncActive(): void {
+  const p = pane.value
+  connectedAt.value = p && p.status === 'connected' ? (connectedAtByPane.get(p.id)?.at ?? null) : null
+}
+// Track EVERY pane, not just the active one: a pane can connect in the
+// background (split / restored tab) and its uptime must not start at 0 when it
+// is first viewed. A new ssh session id means a new connection: restart the count.
 watch(
-  () => [pane.value?.id, pane.value?.status, linkOf(pane.value)] as const,
-  ([id, status, link]) => {
-    if (!id) {
-      connectedAt.value = null
-      return
-    }
-    if (status === 'connected') {
-      let entry = connectedAtByPane.get(id)
-      // A new ssh session id means a new connection: restart the count.
-      if (!entry || entry.sshSessionId !== link) {
-        entry = { at: Date.now(), sshSessionId: link }
-        connectedAtByPane.set(id, entry)
+  () =>
+    store.tabs.flatMap((t) =>
+      t.panes.map((p) => [p.id, p.status, linkOf(p)] as const)
+    ),
+  (panes) => {
+    const live = new Set<string>()
+    for (const [id, status, link] of panes) {
+      live.add(id)
+      if (status === 'connected') {
+        const entry = connectedAtByPane.get(id)
+        if (!entry || entry.sshSessionId !== link) connectedAtByPane.set(id, { at: Date.now(), sshSessionId: link })
+      } else {
+        connectedAtByPane.delete(id)
       }
-      connectedAt.value = entry.at
-    } else {
-      connectedAtByPane.delete(id)
-      connectedAt.value = null
     }
     // Forget panes that no longer exist at all (tab closed, pane split away).
-    for (const k of connectedAtByPane.keys()) {
-      if (!store.tabs.some((t) => t.panes.some((p) => p.id === k))) connectedAtByPane.delete(k)
-    }
+    for (const k of [...connectedAtByPane.keys()]) if (!live.has(k)) connectedAtByPane.delete(k)
+    syncActive()
   },
   { immediate: true }
 )
+watch(() => [pane.value?.id, pane.value?.status, linkOf(pane.value)] as const, () => syncActive())
 if (typeof window !== 'undefined') {
   timer = setInterval(() => (now.value = Date.now()), 1000)
 }

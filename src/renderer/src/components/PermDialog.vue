@@ -13,6 +13,7 @@ import { useI18n } from '../lib/i18n'
 import { useToast } from '../composables/toast'
 import { useFocusTrap } from '../composables/focusTrap'
 import { BIT_GROUPS, clampMode, parseOctal, sanitizeOctalText, toOctal, toSymbolic } from '../lib/fileMode'
+import { isImeKey } from '../lib/ime'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
@@ -37,6 +38,8 @@ const recursive = ref(false)
 const busy = ref(false)
 const error = ref('')
 const octalText = ref(toOctal(bits.value))
+/** Set when the dialog is dismissed while apply() is still looping. */
+let aborted = false
 const dialogEl = ref<HTMLElement>()
 // Mounted only while the parent shows this dialog (v-if in SftpDrawer), so
 // the trap is active for the component's whole lifetime.
@@ -85,6 +88,8 @@ async function apply(): Promise<void> {
     // Apply to every target; don't abort on the first failure so one bad item
     // doesn't hide the outcome of the rest.
     for (const it of props.targets) {
+      // Dismissed while busy: stop chmod-ing the remaining targets.
+      if (aborted) return
       const r = await window.api.sftp.chmod(
         props.sessionId,
         posixJoin(props.dir, it.name),
@@ -94,6 +99,7 @@ async function apply(): Promise<void> {
       )
       if (!r.ok) failed.push(it.name)
     }
+    if (aborted) return
     if (failed.length) {
       // Dialog-local error alone is easy to miss if the user dismisses quickly —
       // toast the same message (rename/create wave already does this).
@@ -115,9 +121,16 @@ async function apply(): Promise<void> {
   }
 }
 
+function cancel(): void {
+  aborted = true
+  emit('close', { applied: false })
+}
+
 function onKey(e: KeyboardEvent): void {
   e.stopPropagation() // don't let the drawer's global shortcuts fire while the dialog is open
-  if (e.key === 'Escape') emit('close', { applied: false })
+  // While an IME is composing, Enter / Escape belong to the candidate list.
+  if (isImeKey(e)) return
+  if (e.key === 'Escape') cancel()
   else if (e.key === 'Enter' && !(e.target as HTMLElement | null)?.closest('button')) void apply()
 }
 
@@ -125,11 +138,11 @@ onMounted(() => nextTick(() => dialogEl.value?.focus()))
 </script>
 
 <template>
-  <div class="pm-overlay" @mousedown.self="emit('close', { applied: false })">
+  <div class="pm-overlay" @mousedown.self="cancel">
     <div ref="dialogEl" class="pm-dialog" role="dialog" aria-modal="true" :aria-label="tt('sfp.perm')" tabindex="-1" @keydown="onKey">
       <div class="pm-head">
         <span>{{ tt('sfp.perm') }}</span>
-        <button class="pm-x" :title="tt('sfp.close')" :aria-label="tt('sfp.close')" @click="emit('close', { applied: false })">
+        <button class="pm-x" :title="tt('sfp.close')" :aria-label="tt('sfp.close')" @click="cancel">
           <Icon name="close" />
         </button>
       </div>

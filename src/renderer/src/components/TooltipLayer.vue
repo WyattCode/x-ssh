@@ -32,9 +32,18 @@ let titleWatch: MutationObserver | null = null
 function watchTitle(el: HTMLElement): void {
   titleWatch = new MutationObserver(() => {
     const next = el.getAttribute('title')
-    if (next === null) return // our own removal
+    if (next === null) {
+      // Vue removed the binding while hovered (:title became undefined): the
+      // element no longer has a title, so do not restore the old text on leave.
+      originalTitle = null
+      state.visible = false
+      return
+    }
     originalTitle = next
     el.removeAttribute('title')
+    // Drop the record our own removal just queued: the next callback's
+    // `next === null` then really means Vue removed the binding.
+    titleWatch?.takeRecords()
     state.text = next
     if (!next) state.visible = false
     else if (state.visible) void place(el)

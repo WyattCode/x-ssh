@@ -69,9 +69,11 @@ function summaryMany(r: NonNullable<typeof result.value>): string {
       ? t('cmp.sumManyDiskSame', { n, p: s.high.pct })
       : t('cmp.sumManyDisk', { high: s.high.name, hp: s.high.pct, low: s.low.name, lp: s.low.pct })
   }
-  const first = s.same
-    ? t('cmp.sumManyVersionSame', { n, svc: r.service, v: s.v ?? '' })
-    : t('cmp.sumManyVersionDiff', { svc: r.service, list: s.items.map((i) => `${i.name} ${i.v ?? '?'}`).join('、') })
+  const first = s.items.every((i) => i.v === undefined)
+    ? t('cmp.sumVersionUnknown', { svc: r.service })
+    : s.same
+      ? t('cmp.sumManyVersionSame', { n, svc: r.service, v: s.v ?? '' })
+      : t('cmp.sumManyVersionDiff', { svc: r.service, list: s.items.map((i) => `${i.name} ${i.v ?? '?'}`).join('、') })
   const off = inactiveNames(r.items)
   const second = off.length ? t('cmp.sumActiveSome', { names: off.join('、') }) : t('cmp.sumManyActiveAll')
   return `${first}${t('cmp.sumJoin')}${second}`

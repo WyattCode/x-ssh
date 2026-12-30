@@ -4,7 +4,7 @@
  * which differ in size. Extracted from SftpDrawer's drawer template; it owns
  * its own scan so the drawer only has to decide when to open it.
  */
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useFocusTrap } from '../composables/focusTrap'
 
 const dialogEl = ref<HTMLElement>()
@@ -38,6 +38,11 @@ const onlyRemote = ref<string[]>([])
 const sizeDiff = ref<string[]>([])
 
 const canRun = computed(() => !!local.value && !!remote.value && !busy.value)
+// Editing either path invalidates the displayed result (it described the old pair).
+watch([local, remote], () => {
+  done.value = false
+  err.value = ''
+})
 
 /** Main-process errors arrive as machine codes; localize the ones we know and
  *  fall back to the generic "diff failed" for anything else. */

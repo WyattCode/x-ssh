@@ -5,6 +5,7 @@ const trapEl = ref<HTMLElement>()
 useFocusTrap(trapEl, () => store.tmuxOpen)
 import { useSessions } from '../stores/sessions'
 import { useI18n } from '../lib/i18n'
+import { isImeKey } from '../lib/ime'
 import { useToast } from '../composables/toast'
 import Icon from './Icon.vue'
 
@@ -21,12 +22,19 @@ function sid(): string | undefined {
   return store.activePane?.sshSessionId
 }
 
+/** Bumped on open/close: answers from an earlier open (or another pane) are dropped. */
+let runSeq = 0
+
 async function list(): Promise<void> {
   const id = sid()
   if (!id) return
+  const seq = runSeq
   try {
-    sessions.value = await window.api.ssh.tmuxList(id)
+    const list = await window.api.ssh.tmuxList(id)
+    if (seq !== runSeq || !store.tmuxOpen) return
+    sessions.value = list
   } catch {
+    if (seq !== runSeq || !store.tmuxOpen) return
     sessions.value = []
     toast(t('tmux.listFail'), 'error')
   }
@@ -34,21 +42,21 @@ async function list(): Promise<void> {
 
 async function attach(name: string): Promise<void> {
   const id = sid()
-  if (!id) return
-  if (busy.value) return
   if (!id || busy.value) return
   // Attaching types into the terminal: show it.
   store.setPage('terminal')
   busy.value = true
+  const seq = runSeq
   try {
     const r = await window.api.ssh.tmuxAttach(id, name)
+    if (seq !== runSeq) return
     if (!r.ok) {
       toast(t('tmux.attachFail'), 'error')
       return
     }
     store.toggleTmux(false)
   } finally {
-    busy.value = false
+    if (seq === runSeq) busy.value = false
   }
 }
 
@@ -57,12 +65,21 @@ function submit(): void {
   if (n) attach(n)
 }
 
+// Enter in the name field attaches / creates — bound plainly (no `.prevent`)
+// so an IME candidate key is never cancelled.
+function onEnter(e: KeyboardEvent): void {
+  if (isImeKey(e)) return
+  e.preventDefault()
+  submit()
+}
+
 watch(
   () => store.tmuxOpen,
   async (open) => {
+    runSeq++
+    busy.value = false
     if (!open) return
     newName.value = ''
-    busy.value = false
     sessions.value = []
     await list()
     nextTick(() => inputEl.value?.focus())
@@ -72,7 +89,7 @@ watch(
 
 <template>
   <div v-if="store.tmuxOpen" class="tm-overlay" @mousedown.self="store.toggleTmux(false)">
-    <div ref="trapEl" tabindex="-1" class="tm-dialog" @keydown.esc="store.toggleTmux(false)">
+    <div ref="trapEl" role="dialog" aria-modal="true" :aria-label="t('pal.tmux').replace(/…$/, '')" tabindex="-1" class="tm-dialog" @keydown.esc="store.toggleTmux(false)">
       <div class="tm-head">
         <Icon name="terminal" :size="15" />
         <span class="tm-title">{{ t('pal.tmux').replace(/…$/, '') }}</span>
@@ -91,6 +108,7 @@ watch(
             :placeholder="t('tmux.newPh')"
             spellcheck="false"
             :disabled="busy"
+            @keydown.enter="onEnter"
           />
           <button class="tm-btn" type="submit" :disabled="busy || !newName.trim()">
             {{ t('tmux.attachCreate') }}

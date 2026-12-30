@@ -63,6 +63,10 @@ function toggleHost(h: Host): void {
  *  translated in one and shown raw in the other. */
 const mapError = pubErr
 
+/** Bumped on every open/close: a publish/revoke answer that lands after the
+ *  dialog was closed or reopened belongs to the old session and is dropped. */
+let runSeq = 0
+
 async function publish(): Promise<void> {
   if (!keyId.value || !selected.size) return
   // One publish at a time: a second in-flight call would interleave two
@@ -71,8 +75,10 @@ async function publish(): Promise<void> {
   busy.value = true
   err.value = ''
   results.value = []
+  const seq = runSeq
   try {
     const r = await window.api.keys.publish(keyId.value, [...selected])
+    if (seq !== runSeq) return
     if (!r.ok) {
       // Dialog is dismissible, so a banner alone is lost on close — toast too.
       const msg = mapError(r.error || r.code) || t('keyPub.fail')
@@ -82,7 +88,7 @@ async function publish(): Promise<void> {
     }
     results.value = r.results ?? []
   } finally {
-    busy.value = false
+    if (seq === runSeq) busy.value = false
   }
 }
 
@@ -97,21 +103,29 @@ async function revoke(): Promise<void> {
   revokeBusy.value = true
   revokeResults.value = []
   err.value = ''
+  const seq = runSeq
   try {
     const r = await window.api.keys.revoke(keyId.value, [...selected])
+    if (seq !== runSeq) return
     if (!r.ok) {
-      err.value = mapError(r.error || r.code) || t('keyPub.revokeFail')
+      // Same as publish: the dialog is dismissible, so a banner alone is lost.
+      const msg = mapError(r.error || r.code) || t('keyPub.revokeFail')
+      err.value = msg
+      toast(msg, 'error')
       return
     }
     revokeResults.value = r.results ?? []
   } finally {
-    revokeBusy.value = false
+    if (seq === runSeq) revokeBusy.value = false
   }
 }
 
 watch(
   () => store.publishOpen,
   async (open) => {
+    runSeq++
+    busy.value = false
+    revokeBusy.value = false
     if (!open) return
     results.value = []
     revokeResults.value = []

@@ -362,6 +362,8 @@ fun TabletApp(
     fun connect(host: Host) {
         // 明确点主机打开终端:自动拨号,不继承文件页断线留下的「已断开」状态。
         deadFor = deadFor - host.id
+        // 正在看它的文件页时,点会话 / 主机行是要回终端(和 Duo 的 filesOpen = false 一致)。
+        filesFor = filesFor - host.id
         onSelect(host.id)
         onOpenTerminal(host)
         // 从搜索框回车连上时,搜索词清掉、焦点交给终端(同一个会话再点一次也要把焦点拿回去)。

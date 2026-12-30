@@ -49,6 +49,8 @@ export const MAIN_ERROR_KEYS: Record<string, string> = {
   'dir-not-listed': 'err.dirChanged',
   'not-listed': 'err.notListed',
   'invalid-name': 'err.invalidName',
+  'program-not-allowed': 'sfp.programNotAllowed',
+  'editor-missing': 'sfp.editorMissing',
   'copy-into-self': 'err.copyIntoSelf',
   'bad-input': 'err.badInput',
   'keygen-failed': 'err.keygenFailed',

@@ -1,3 +1,36 @@
+# 会话记录:M3.286(2026-12-31,全面审查项目:桌面小型 / 中型组件 + Android TerminalScreen / Tablet 余下部分审查 + 修复 14 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `App.vue`、`StatusBar`、`LockScreen`、`PublishKeyDialog`、`CompareBar`、`SessionReplayDialog`、`TmuxDialog`、`PermDialog`、`ForwardDialog`、`StartScreen`、`DirDiffDialog`、`SplitHostPicker`、`SnippetVarsDialog`、`AppSidebar`、`TooltipLayer`、`ZoomHud`、`OsIcon`;2) Android `TerminalScreen.kt`(2869 行)与 `Tablet.kt`(1744 行)余下部分。确认桌面 10 条(P2 5 / P3 5)+ Android 4 条(P2 3 / P3 1),修复 14 条。
+
+## 改动
+
+### 桌面(`PublishKeyDialog.vue` / `App.vue` / `StatusBar.vue` / `TooltipLayer.vue` / `PermDialog.vue` / `TmuxDialog.vue` / `CompareBar.vue` / `DirDiffDialog.vue` / `AppSidebar.vue` / `mainError.ts`)
+- **PublishKeyDialog 迟到结果漏进重开的对话框**(P2):publish / revoke 原来不区分「哪一次打开」;加 `runSeq`(打开 / 关闭都自增),迟到结果 / 错误丢弃,关闭时复位 busy;revoke 失败也 toast(原来只写横幅,关掉就丢)。
+- **App.vue 外部编辑 / 打开方式的错误码原样显示**(P2):`openErr` 改用 `mainErrorOr`(fs-not-found 等走表),`mainError.ts` 补 `program-not-allowed` → `sfp.programNotAllowed`、`editor-missing` → `sfp.editorMissing`。
+- **StatusBar 后台连上的窗格首次查看时 uptime 从 0 开始**(P2):连接时间原来只跟踪活动窗格;改为跟踪所有窗格的 `(id, status, sshSessionId)` 转换,活动窗格只读表。
+- **TooltipLayer 悬停时 Vue 移除 title 后离开会恢复旧 title**(P2):观察器 `takeRecords()` 丢弃自己移除 title 的记录,`next === null` 视为 Vue 移除了绑定(清掉 originalTitle 并隐藏提示)。
+- **PermDialog 不识别输入法 Enter / Esc,忙碌时取消也不停止 chmod**(P2):`onKey` 加 `isImeKey` 守卫;取消路径置 `aborted`,apply 循环停止且不再重复 emit close。
+- **TmuxDialog 迟到结果 / 缺对话框语义 / 输入法 Enter**(P3):list / attach 加 `runSeq`(重开后不覆盖列表、不关掉新对话框);补 `role="dialog" aria-modal aria-label`;名字输入 Enter 走 `isImeKey` 守卫。
+- **CompareBar 3+ 主机全都没取到版本时显示「版本不一致 … ?」**(P3):改用 `cmp.sumVersionUnknown`。
+- **DirDiffDialog 改路径后仍显示旧结果**(P3):编辑任一路径清 `done` / `err`。
+- **AppSidebar 拖动丢失 pointer capture 时监听器残留**(P3):加 `lostpointercapture` 并做幂等清理。
+
+### Android(`Tablet.kt` / `TerminalScreen.kt`)
+- **Tablet 点运行中的会话 / 主机行仍停在文件页**(P2):`connect()` 清掉 `filesFor` 里该主机(与 Duo 一致)。
+- **无实体键盘的平板退出搜索后焦点留在搜索框**(P2):`TerminalScreen` 的 `tablet.focusRequest` 效果在 `!hardKeyboard` 且终端未握焦点时 `focusManager.clearFocus()`(清掉搜索框焦点,`searchFocused` 归 false、`inTerminal` 恢复);终端已握焦点时不动(不收软键盘)。
+- **Duo 状态不随对端断开更新**(P3):`session.frame` 是 StateFlow,`.value` 不是快照读取;改为 `collectAsState()` 取 `alive`。
+- **离开终端时把别的终端改过的字号写回旧值**(P2):字号加 `fontDirty`(本屏自己改过才置真,写盘成功清掉),`onDispose` 只在 dirty 时补写,不再拿 pending 和 pref 比较;所有本屏改字号的入口走 `setFontSize`。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(import、类型、调用点、`collectAsState` 可用、状态委托捕获)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.285(2026-12-30,全面审查项目:iOS HostsView + 桌面 ssh.ts 持续同步 / 传输 / 暂存上传审查 + 修复 15 条)
 
 ## 审查方式
@@ -25,7 +58,7 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - iOS:`swiftc -parse HostsView.swift XSSHApp.swift` 通过;`Localizable.xcstrings` JSON 合法(119 条)。
 - 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52784470539`(`4169a8f`)成功。
+- `main` CI `52784470539`(`4169a8f`)成功;`main` CI `52787475830`(`1e6b810`,M3.285 复核修复)成功。
 
 ## 复核结果
 

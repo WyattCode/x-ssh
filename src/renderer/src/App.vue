@@ -12,6 +12,7 @@ import {
 import { useSessions } from './stores/sessions'
 import { appMod, isMac } from './composables/platform'
 import { ANY_MODAL_SELECTOR, modalCount } from './lib/modals'
+import { mainErrorOr } from './lib/mainError'
 import TabBar from './components/TabBar.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import HostEditor from './components/HostEditor.vue'
@@ -68,10 +69,7 @@ watch(
 )
 /** Maps a main-process error code from editExternal / openWith to a message. */
 function openErr(err?: string): string {
-  if (err === 'invalid-name') return t('sfp.invalidName')
-  if (err === 'program-not-allowed') return t('sfp.programNotAllowed')
-  if (err === 'editor-missing') return t('sfp.editorMissing')
-  return err ?? t('sfp.openFail')
+  return mainErrorOr(err, 'sfp.openFail', t)
 }
 
 // Modifier symbol shown in hints (⌘ on macOS, Ctrl elsewhere).

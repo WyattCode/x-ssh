@@ -45,17 +45,24 @@ function onEdgeDown(e: PointerEvent): void {
   const el = e.currentTarget as HTMLElement
   el.setPointerCapture(e.pointerId)
   dragging.value = true
+  let finished = false
   const move = (ev: PointerEvent): void => store.setSidebarWidth(startW + ev.clientX - startX, false)
   const up = (): void => {
+    if (finished) return
+    finished = true
     dragging.value = false
     el.removeEventListener('pointermove', move)
     el.removeEventListener('pointerup', up)
     el.removeEventListener('pointercancel', up)
+    el.removeEventListener('lostpointercapture', up)
     store.setSidebarWidth(store.sidebarWidth)
   }
   el.addEventListener('pointermove', move)
   el.addEventListener('pointerup', up)
   el.addEventListener('pointercancel', up)
+  // Capture can be lost without pointerup/pointercancel (window blur, capture
+  // stolen): without this the drag stayed stuck and the width was never saved.
+  el.addEventListener('lostpointercapture', up)
 }
 </script>
 
