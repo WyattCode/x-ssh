@@ -50,6 +50,7 @@
 - **标签右键菜单拿过焦点后关闭不还焦点**(P3,`TabBar.vue`):`closeTabMenu` / `closeLayoutMenu` 关闭后无对话框且已连接时 `store.focusTerminal()`。
 - **`sftpErrorText` / `formatTransferError` 对空 `raw-error:` 返回空串**(P3):剥前缀后为空回 `err.unknown`。
 - **CI `52669800392`(`81f2d9f`)失败:`lint:i18n` 的 `lint-i18n-main` 报 `ssh.ts:4286`**:`verifyChecksum` 里嵌套模板字符串(`\`'\${…replace(/'/g, \`'\\\\''\`)}'\``)让扫描器字符串状态错位,后续区域被当成字符串(中文注释被当成字面量,且之后真正的中文字面量会被漏检)。改成字符串拼接(`"'" + … + "'"`,等价),扫描器恢复正确解析全文件。
+- `main` CI `52673768119`(`71a2a02`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ## 验证
 
@@ -110,6 +111,7 @@
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 - `main` CI `52659608114`(`5dbe203`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- `main` CI `52663903464`(`a8b3bcb`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
