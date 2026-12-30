@@ -1,3 +1,33 @@
+# 会话记录:M3.285(2026-12-30,全面审查项目:iOS HostsView + 桌面 ssh.ts 持续同步 / 传输 / 暂存上传审查 + 修复 10 条)
+
+## 审查方式
+
+- 2 个只读审查代理(首轮两个代理因模型重试卡住无输出,终止后换更窄范围重跑):1) iOS `HostsView.swift`(及与 `XSSHApp.swift` / `Host.swift` / `HostKeyCard.swift` 的契约);2) 桌面 `src/main/ssh.ts` 的持续同步(`startWatchSync` / `runWatchPass` / 基线)、`downloadJob` / `uploadJob`(限速 / 暂停 / 续传)、`replaceRemote` / `stagedUpload`、树遍历。确认 iOS 6 条(P2 3 / P3 3)+ 桌面 4 条(P2 3 / P3 1),修复 10 条。
+
+## 改动
+
+### iOS(`HostsView.swift` / `XSSHApp.swift` / `Localizable.xcstrings`)
+- **取消 / 失败的文件选择或空剪贴板粘贴会取消旧私钥还在跑的解析**(P2):失败分支原来 `keyInspect?.cancel()`,旧私钥不变但 `keyInfo` 一直为 nil,Save 永久灰着;不再取消、忽略 `NSUserCancelledError`(取消选择不算错误)。
+- **折叠 / 展开时编辑页被拆掉、未保存输入丢失**(P2):`RootView` 的 `.id(sizeClass == .compact)` 会重建整棵 `HostsView` 子树,`@State editing` / `isNew` / `query` 全丢;把三者提升到 `RootView`(`editingHost` / `editingIsNew` / `hostQuery`),以 `@Binding` 传给 `HostsView`。
+- **纯空白用户名 + `user@host` 能通过 `canSave` 却保存空用户名**(P2/P3):`applyTarget` 原来查 `host.username.isEmpty`(纯空白不算空),改为 `host.username = n.username`(已去空白、必要时从地址取)。
+- **换密钥后旧口令残留**(P3):粘贴 / 导入的 PEM 变化时清空 `credentials.passphrase`(原来会带着旧口令保存 / 连接)。
+- **生成密钥失败清掉旧密钥的 `keyInfo`**(P3):失败时保留旧密钥的 `keyInfo`(只报生成错误),仅当为空时重新解析旧密钥。
+- **读屏**(P3):行 `accessibilityValue` 补「Waiting for confirmation」;状态行的「点一下切换时刻 / 时长」手势补 `.accessibilityAction`(`Toggle connected time`,三语加入 `Localizable.xcstrings`)。
+
+### 桌面(`src/main/ssh.ts`)
+- **持续同步同步后重设基线会吞掉同步期间的编辑**(P2,`runWatchPass`):同步后重走两树,对同步期间在源侧变化的条目保留同步前的快照(新出现的条目从基线删掉),下一轮重新检出;`both` 模式只在编辑确实比另一侧新(`mtimeMs` 更大)时保留 —— 远端 mtime 是传输时间,盲目保留会让下一轮下载旧内容覆盖编辑。新增 `keepChanged`。
+- **`replaceRemote` 回退路径把同名目录改名成 `.xssh-old-*` 再换成文件**(P2):没有 posix-rename 扩展的服务器上,文件覆盖同名目录时目录被挪走、`unlink` 清理失败留下隐藏目录;`stat` 发现目标是目录时直接抛原始 rename 错误。
+- **限速是每流各一份且 5 秒 sleep 上限会丢掉欠账**(P2,`pipeStream`):并发 > 1 时总吞吐达 N × rate;低速率(低于 chunk/5s)时每次 sleep 重置窗口,单流也超限。改为按 job 共享 `jobBuckets`(同一 job 的所有流共用一份预算),分片 sleep(≤1s)不丢欠账;速率变化时重开窗口;`clearJobRate` 在 job 释放时一并清桶(替换 4 处 `jobRate.delete`)。
+- **本地符号链接在树遍历里不可见**(P3,`walkLocalTree`):本地符号链接既不进 `localMap`,远端同名文件会被 `deleteExtras` 当成多余删掉。符号链接记为 `{link: true}` 条目(算「存在」、不上传、不触发删除;`down` 模式可被远端覆盖、`both` 模式不动它);新增 `TreeEntry` 类型。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
+- iOS:`swiftc -parse HostsView.swift XSSHApp.swift` 通过;`Localizable.xcstrings` JSON 合法(119 条)。
+- 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.284(2026-12-30,全面审查项目:桌面 main index.ts 处理器与生命周期 + Android Components/Duo/ConnectGate 审查 + 修复 15 条)
 
 ## 审查方式
@@ -26,7 +56,7 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(`onDelete` 签名、调用点、返回类型、`persist` 返回 Boolean)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
-- `main` CI `52769769170`(`0ff4074`)成功。
+- `main` CI `52769769170`(`0ff4074`)成功;`main` CI `52771618517`(`e27962d`,M3.284 复核修复)成功。
 
 ## 复核结果
 

@@ -1,4 +1,4 @@
-import { readFile, stat, readdir, mkdir, unlink, rename } from 'node:fs/promises'
+import { readFile, stat, lstat, readdir, mkdir, unlink, rename } from 'node:fs/promises'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { basename, dirname, join, resolve, relative, isAbsolute } from 'node:path'
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
@@ -98,6 +98,9 @@ interface Session {
   logging?: boolean
 }
 
+/** One tree entry: size + mtime; `link` marks a local symlink (present, never uploaded). */
+type TreeEntry = { size: number; mtimeMs: number; link?: boolean }
+
 /** A running continuous-sync watcher (polls both trees for changes). */
 interface WatchSyncState {
   sessionId: string
@@ -106,8 +109,8 @@ interface WatchSyncState {
   mode: 'up' | 'down' | 'both'
   deleteExtras: boolean
   /** Baseline snapshots (rel → {size, mtimeMs}) from the last completed pass. */
-  baselineLocal: Map<string, { size: number; mtimeMs: number }>
-  baselineRemote: Map<string, { size: number; mtimeMs: number }>
+  baselineLocal: Map<string, TreeEntry>
+  baselineRemote: Map<string, TreeEntry>
   timer: ReturnType<typeof setTimeout> | null
   busy: boolean
 }
@@ -152,6 +155,10 @@ export class SshManager {
   private pausedJobs = new Set<string>()
   /** jobId → bytes/sec cap (0 = unlimited), applied via a leaky-bucket. */
   private jobRate = new Map<string, number>()
+  /** Leaky-bucket state per job, shared by every stream of that job (a folder
+   *  transfer runs several files at once; per-stream buckets let
+   *  concurrency × rate through). */
+  private jobBuckets = new Map<string, { windowStart: number; windowBytes: number; lastRate: number }>()
   /** jobId → sessionId, so progress events can be tagged for the right pane. */
   private jobSession = new Map<string, string>()
   /** Jobs that run silently (continuous sync) — progress is not sent to the UI. */
@@ -191,7 +198,12 @@ export class SshManager {
   setTransferRate(id: string, bytesPerSec: number): void {
     if (!this.jobSession.has(id)) return
     if (bytesPerSec > 0) this.jobRate.set(id, bytesPerSec)
-    else this.jobRate.delete(id)
+    else this.clearJobRate(id)
+  }
+  /** Drops a job's rate cap and its shared leaky-bucket state. */
+  private clearJobRate(id: string): void {
+    this.jobRate.delete(id)
+    this.jobBuckets.delete(id)
   }
   /** True when a job is currently paused (globally or individually). Only live,
    *  panel-tracked jobs are pausable — silent helper transfers (drag-out,
@@ -2550,7 +2562,7 @@ export class SshManager {
    *  stat'ed) — the caller must then treat the map as unusable: a partial
    *  snapshot makes "absent on this side" mean "unreadable", which would turn
    *  `deleteExtras` into mass deletion of real files. */
-  private async walkLocalTree(dir: string, base: string, map: Map<string, { size: number; mtimeMs: number }>): Promise<boolean> {
+  private async walkLocalTree(dir: string, base: string, map: Map<string, TreeEntry>): Promise<boolean> {
     let items: import('node:fs').Dirent[]
     try {
       await this.assertLocal?.(dir)
@@ -2574,6 +2586,18 @@ export class SshManager {
         } catch {
           return false
         }
+      } else if (it.isSymbolicLink()) {
+        // A local symlink is recorded as "present" (link: true) without being
+        // followed: leaving it out of the map made deleteExtras treat a remote
+        // file with the same name as an extra and delete it. syncJob never
+        // uploads a link entry.
+        try {
+          await this.assertLocal?.(abs)
+          const st = await lstat(this.longPath(abs))
+          map.set(rel, { size: st.size, mtimeMs: st.mtimeMs, link: true })
+        } catch {
+          return false
+        }
       }
     }
     return true
@@ -2582,7 +2606,7 @@ export class SshManager {
   /** Recursively enumerates a remote directory into rel-path → {size, mtime}.
    *  Returns false when anything can't be read — see walkLocalTree for why a
    *  partial snapshot must never be trusted. */
-  private async walkRemoteTree(sftp: SFTPWrapper, dir: string, base: string, map: Map<string, { size: number; mtimeMs: number }>): Promise<boolean> {
+  private async walkRemoteTree(sftp: SFTPWrapper, dir: string, base: string, map: Map<string, TreeEntry>): Promise<boolean> {
     let list: { filename: string; attrs: { size: number; isDirectory(): boolean } }[]
     try {
       list = await this.readdirFull(sftp, dir)
@@ -2633,7 +2657,7 @@ export class SshManager {
     const releaseJob = (): void => {
       this.cancelledJobs.delete(jobId)
       this.pausedJobs.delete(jobId)
-      this.jobRate.delete(jobId)
+      this.clearJobRate(jobId)
       this.lastProgressAt.delete(jobId)
       this.finishJobAudit(jobId)
       this.jobSession.delete(jobId)
@@ -2645,8 +2669,8 @@ export class SshManager {
       throw e
     })
 
-    const localMap = new Map<string, { size: number; mtimeMs: number }>()
-    const remoteMap = new Map<string, { size: number; mtimeMs: number }>()
+    const localMap = new Map<string, TreeEntry>()
+    const remoteMap = new Map<string, TreeEntry>()
     // Neither walk rejects (readdir/stat failures become `false`), so this
     // await needs no release-on-throw path of its own.
     const [localOk, remoteOk] = await Promise.all([
@@ -2673,15 +2697,19 @@ export class SshManager {
         const newer = (a: { mtimeMs: number }, b: { mtimeMs: number }): boolean => a.mtimeMs > b.mtimeMs
         if (mode === 'up') {
           // Local is the source of truth: push local when it's absent/mismatched/newer.
-          if (L && (!R || L.size !== R.size || newer(L, R))) plan.push({ dir: 'up', local: lp, remote: rp, rel, size: L.size })
+          // A local symlink is present but never uploaded (and never triggers a
+          // remote delete: it is not "missing" on the local side).
+          if (L && !L.link && (!R || L.size !== R.size || newer(L, R))) plan.push({ dir: 'up', local: lp, remote: rp, rel, size: L.size })
           if (deleteExtras && !L && R) deletions.push({ rel, dir: 'up' })
         } else if (mode === 'down') {
           // Remote is the source of truth.
           if (R && (!L || R.size !== L.size || newer(R, L))) plan.push({ dir: 'down', local: lp, remote: rp, rel, size: R.size })
-          if (deleteExtras && !R && L) deletions.push({ rel, dir: 'down' })
+          if (deleteExtras && !R && L && !L.link) deletions.push({ rel, dir: 'down' })
         } else if (mode === 'both') {
           // Newer side wins per file; equal mtime (with different size) falls back
           // to the local side, so a divergent file isn't left silently in sync.
+          // A local symlink is left alone in both mode.
+          if (L?.link) continue
           if (L && !R) plan.push({ dir: 'up', local: lp, remote: rp, rel, size: L.size })
           else if (!L && R) plan.push({ dir: 'down', local: lp, remote: rp, rel, size: R.size })
           else if (L && R) {
@@ -2791,10 +2819,7 @@ export class SshManager {
 
   // ---- Continuous sync (watch) ----
   /** Compares two map snapshots for any membership/size/mtime difference. */
-  private static mapsDiffer(
-    a: Map<string, { size: number; mtimeMs: number }>,
-    b: Map<string, { size: number; mtimeMs: number }>
-  ): boolean {
+  private static mapsDiffer(a: Map<string, TreeEntry>, b: Map<string, TreeEntry>): boolean {
     if (a.size !== b.size) return true
     for (const [k, va] of a) {
       const vb = b.get(k)
@@ -2805,8 +2830,8 @@ export class SshManager {
 
   /** Refreshes a watch state's baseline snapshot from both trees. */
   private async refreshWatchBaseline(state: WatchSyncState): Promise<void> {
-    const local = new Map<string, { size: number; mtimeMs: number }>()
-    const remote = new Map<string, { size: number; mtimeMs: number }>()
+    const local = new Map<string, TreeEntry>()
+    const remote = new Map<string, TreeEntry>()
     try {
       const sftp = await this.getSftp(state.sessionId)
       const [localOk, remoteOk] = await Promise.all([
@@ -2881,8 +2906,8 @@ export class SshManager {
     if (!state || state.busy) return
     state.busy = true
     try {
-      const local = new Map<string, { size: number; mtimeMs: number }>()
-      const remote = new Map<string, { size: number; mtimeMs: number }>()
+      const local = new Map<string, TreeEntry>()
+      const remote = new Map<string, TreeEntry>()
       try {
         const sftp = await this.getSftp(state.sessionId)
         const [localOk, remoteOk] = await Promise.all([
@@ -2919,13 +2944,68 @@ export class SshManager {
         // SFTP uploads stamp the destination mtime with the transfer time, so a
         // pre-sync snapshot would report that file as "changed" on the next pass
         // and re-sync it forever.
-        await this.refreshWatchBaseline(state)
+        const postLocal = new Map<string, TreeEntry>()
+        const postRemote = new Map<string, TreeEntry>()
+        try {
+          const sftp = await this.getSftp(state.sessionId)
+          const [lOk, rOk] = await Promise.all([
+            this.walkLocalTree(state.localDir, '', postLocal),
+            this.walkRemoteTree(sftp, state.remoteDir, '', postRemote)
+          ])
+          if (!lOk || !rOk) return
+        } catch {
+          return
+        }
+        // An edit made on the source side WHILE the sync was running was not
+        // propagated by it: keep the pre-sync snapshot for those entries so the
+        // next pass re-detects the change (folding the new state into the
+        // baseline would silently swallow the edit).
+        if (state.mode === 'up') {
+          SshManager.keepChanged(local, postLocal)
+        } else if (state.mode === 'down') {
+          SshManager.keepChanged(remote, postRemote)
+        } else {
+          // both: re-sync an edit made during the sync only when it is
+          // unambiguously newer than the other side — remote mtimes are stamped
+          // with the transfer time, so an in-flight edit can look older and a
+          // re-sync would overwrite it with the old content.
+          SshManager.keepChanged(local, postLocal, (rel) => {
+            const l = postLocal.get(rel)
+            const r = postRemote.get(rel)
+            return !!l && (!r || l.mtimeMs > r.mtimeMs)
+          })
+          SshManager.keepChanged(remote, postRemote, (rel) => {
+            const r = postRemote.get(rel)
+            const l = postLocal.get(rel)
+            return !!r && (!l || r.mtimeMs > l.mtimeMs)
+          })
+        }
+        state.baselineLocal = postLocal
+        state.baselineRemote = postRemote
       } else {
         state.baselineLocal = local
         state.baselineRemote = remote
       }
     } finally {
       state.busy = false
+    }
+  }
+
+  /** For entries whose snapshot changed between the pre-sync walk and the
+   *  post-sync walk, restore the pre-sync value (or drop a newly appeared one)
+   *  so the next pass sees the change the sync did not propagate. */
+  private static keepChanged(
+    pre: Map<string, TreeEntry>,
+    post: Map<string, TreeEntry>,
+    allow: (rel: string) => boolean = () => true
+  ): void {
+    for (const [rel, before] of pre) {
+      const after = post.get(rel)
+      if (after && after.size === before.size && after.mtimeMs === before.mtimeMs) continue
+      if (allow(rel)) post.set(rel, before)
+    }
+    for (const rel of [...post.keys()]) {
+      if (!pre.has(rel) && allow(rel)) post.delete(rel)
     }
   }
 
@@ -2983,32 +3063,46 @@ export class SshManager {
         while (!settled && this.isPaused(jobId)) await new Promise((r) => setTimeout(r, 150))
         if (settled) throw new Error(SshManager.CANCELLED_TEXT)
       }
-      // Leaky-bucket rate budget: allow the job's current rate bytes/sec with a
-      // small burst. Read per chunk so changing the limit (or clearing it with
-      // 0) applies to a transfer already in flight, not just the next file.
-      let windowStart = Date.now()
-      let windowBytes = 0
-      let lastRate = -1
+      // Leaky-bucket rate budget shared by every stream of this job: a job can
+      // run several files at once (concurrency > 1), and a per-stream bucket let
+      // concurrency × rate through. Read per chunk so changing the limit (or
+      // clearing it with 0) applies to a transfer already in flight.
       const throttle = async (n: number): Promise<void> => {
-        const rate = this.jobRate.get(jobId) ?? 0
+        const first = this.jobRate.get(jobId) ?? 0
+        if (first <= 0) return
+        let bucket = this.jobBuckets.get(jobId)
+        if (!bucket) {
+          bucket = { windowStart: Date.now(), windowBytes: 0, lastRate: first }
+          this.jobBuckets.set(jobId, bucket)
+        }
         // A rate change (including 0 → limit mid-transfer) starts a fresh
         // window: keeping the old windowStart would hand out `rate × elapsed`
         // as one burst, ignoring the new cap until it is used up.
-        if (rate !== lastRate) {
-          lastRate = rate
-          windowStart = Date.now()
-          windowBytes = 0
+        if (first !== bucket.lastRate) {
+          bucket.lastRate = first
+          bucket.windowStart = Date.now()
+          bucket.windowBytes = 0
         }
-        if (rate <= 0) return
-        windowBytes += n
-        const elapsed = Date.now() - windowStart
-        const budget = (rate * elapsed) / 1000
-        if (windowBytes <= budget) return
-        // Sleep just long enough to stay on budget, then re-anchor the window.
-        const wait = Math.min(5000, ((windowBytes - budget) / rate) * 1000 + 10)
-        await new Promise((r) => setTimeout(r, wait))
-        windowStart = Date.now()
-        windowBytes = 0
+        bucket.windowBytes += n
+        for (;;) {
+          const rate = this.jobRate.get(jobId) ?? 0
+          if (rate <= 0) return
+          if (rate !== bucket.lastRate) {
+            bucket.lastRate = rate
+            bucket.windowStart = Date.now()
+            bucket.windowBytes = 0
+            return
+          }
+          const elapsed = Date.now() - bucket.windowStart
+          const budget = (rate * elapsed) / 1000
+          if (bucket.windowBytes <= budget) return
+          if (settled) throw new Error(SshManager.CANCELLED_TEXT)
+          // Sleep in short slices until the shared budget covers the bytes sent
+          // so far. The old single 5 s sleep reset the window and dropped the
+          // debt, so a low rate (below chunk/5s) ran over the cap.
+          const wait = Math.min(1000, ((bucket.windowBytes - budget) / rate) * 1000 + 5)
+          await new Promise((r) => setTimeout(r, wait))
+        }
       }
 
       ;(async () => {
@@ -3088,7 +3182,7 @@ export class SshManager {
     const releaseJob = (): void => {
       this.cancelledJobs.delete(jobId)
       this.pausedJobs.delete(jobId)
-      this.jobRate.delete(jobId)
+      this.clearJobRate(jobId)
       this.finishJobAudit(jobId)
       this.jobSession.delete(jobId)
       this.lastProgressAt.delete(jobId)
@@ -3332,7 +3426,7 @@ export class SshManager {
     } finally {
       this.cancelledJobs.delete(jobId)
       this.pausedJobs.delete(jobId)
-      this.jobRate.delete(jobId)
+      this.clearJobRate(jobId)
       this.finishJobAudit(jobId)
       this.jobSession.delete(jobId)
       this.lastProgressAt.delete(jobId)
@@ -3378,8 +3472,8 @@ export class SshManager {
     remoteDir: string
   ): Promise<{ onlyLocal: string[]; onlyRemote: string[]; sizeDiff: string[] }> {
     const sftp = await this.getSftp(sessionId)
-    const localMap = new Map<string, { size: number; mtimeMs: number }>()
-    const remoteMap = new Map<string, { size: number; mtimeMs: number }>()
+    const localMap = new Map<string, TreeEntry>()
+    const remoteMap = new Map<string, TreeEntry>()
     const [localOk, remoteOk] = await Promise.all([
       this.walkLocalTree(localDir, '', localMap),
       this.walkRemoteTree(sftp, remoteDir, '', remoteMap)
@@ -3597,7 +3691,7 @@ export class SshManager {
       // (which only runs once workers start) ever gets there.
       this.cancelledJobs.delete(jobId)
       this.pausedJobs.delete(jobId)
-      this.jobRate.delete(jobId)
+      this.clearJobRate(jobId)
       this.finishJobAudit(jobId)
       this.jobSession.delete(jobId)
       this.lastProgressAt.delete(jobId)
@@ -3889,8 +3983,19 @@ export class SshManager {
         await rename(temp, target)
         return
       } catch (first) {
-        const exists = await new Promise<boolean>(resolve => sftp.stat(target, err => resolve(!err)))
+        let targetIsDir = false
+        const exists = await new Promise<boolean>(resolve =>
+          sftp.stat(target, (err, attrs) => {
+            if (err) return resolve(false)
+            targetIsDir = typeof attrs.isDirectory === 'function' && attrs.isDirectory()
+            resolve(true)
+          })
+        )
         if (!exists) throw first
+        // A directory must never be renamed aside and replaced by a file: the
+        // backup cleanup would fail (EISDIR) and its contents would be stranded
+        // under a hidden .xssh-old-* name.
+        if (targetIsDir) throw first
       }
       const old = `${target}.xssh-old-${randomUUID()}`
       await rename(target, old)

@@ -112,6 +112,11 @@ struct RootView: View {
     @State private var closeTask: Task<Void, Never>?
     @State private var addHostRequested = false
     @State private var searching = false
+    /// 编辑页的呈现状态和搜索文字放在这里(不被 `.id(sizeClass == .compact)` 重建):
+    /// 折叠 / 展开时编辑页和没保存的输入不会丢。
+    @State private var editingHost: Host?
+    @State private var editingIsNew = false
+    @State private var hostQuery = ""
     /// 拖把手时侧栏内容跟手滑出去的位移(0 = 原位,-侧栏宽度 = 完全滑出)。
     @State private var slide: CGFloat = 0
     @State private var containerSize: CGSize = .zero
@@ -332,7 +337,7 @@ struct RootView: View {
         HostsView(splitLayout: sizeClass == .regular, activeID: active.flatMap { listActive($0) },
                   activeConnecting: activeConnecting, activeClosing: closing, connectedSince: active?.connectedAt, activeNeedsConfirm: activeNeedsConfirm,
                   showsClock: active?.showsConnectedClock ?? false, onToggleClock: { active?.showsConnectedClock.toggle() },
-                  onDeleted: { if active?.host.id == $0.id { close() } }, addRequested: $addHostRequested, searching: $searching, onConnect: open,
+                  onDeleted: { if active?.host.id == $0.id { close() } }, editing: $editingHost, editingIsNew: $editingIsNew, addRequested: $addHostRequested, query: $hostQuery, searching: $searching, onConnect: open,
                   onCollapse: { setDrawer(false) }, slideOffset: 0)
     }
 

@@ -21,8 +21,14 @@ struct HostsView: View {
     var onToggleClock: (() -> Void)?
     /// 删掉了一台主机(外层据此断开正连着它的会话)。
     var onDeleted: ((Host) -> Void)?
+    /// 正在编辑的主机(新建时是一台空 Host)和「是不是新建」。由 RootView 持有:折叠 / 展开
+    /// 会按尺寸类重建 HostsView 子树,放在这里会让编辑页被拆掉、没保存的输入全丢。
+    @Binding var editing: Host?
+    @Binding var editingIsNew: Bool
     /// 详情那一侧的「新建主机」按钮通过它让这里弹出编辑页。
     @Binding var addRequested: Bool
+    /// 搜索框的文字,同样放在 RootView(折叠 / 展开后不丢)。
+    @Binding var query: String
     /// 搜索框开着没有。内屏里搜索 / 新建按钮放在右边会话那一侧的竖条里,状态由外层持有。
     @Binding var searching: Bool
     let onConnect: (Host) -> Void
@@ -55,12 +61,9 @@ struct HostsView: View {
     @State private var frozenRects: [UUID: CGRect] = [:]
     /// `❯` 的字形比字母的中线低约 1.3pt(量过),整体往上抬一点,和名字的中线对齐;随字号缩放。
     private var arrowLift: CGFloat { rowFont * 0.07 }
-    @State private var editing: Host?
-    @State private var isNew = false
     @State private var pendingDelete: Host?
     /// 删除写盘失败(磁盘满 / 空表护栏):弹一句,别让弹窗关了之后什么都没发生。
     @State private var deleteFailed = false
-    @State private var query = ""
     @FocusState private var searchFocused: Bool
     /// 列表卡片的实际左边缘和宽度(量出来的,不是估的):搜索框按它对齐。
     @State private var cardX: CGFloat?
@@ -270,7 +273,7 @@ struct HostsView: View {
             if requested { addRequested = false; startAdding() }
         }
         .sheet(item: $editing) { host in
-            HostEditor(host: host, credentials: isNew ? Credentials() : store.credentials(for: host), elevated: splitLayout) { saved, credentials in
+            HostEditor(host: host, credentials: editingIsNew ? Credentials() : store.credentials(for: host), elevated: splitLayout) { saved, credentials in
                 store.save(saved, credentials: credentials)
             }
             // 内屏:弹层是浮在黑色终端上的一张面,要比黑色亮一档、里面的卡片再亮一档,层次才出得来;窄屏沿用纯黑。
@@ -406,7 +409,11 @@ struct HostsView: View {
         // 读屏:一行 = 主机名;连着的报状态(`❯`、光标、颜色点都只是装饰)。
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: host.displayName))
-        .accessibilityValue(featured ? (activeClosing ? (connectedSince == nil ? Text("Cancelled") : Text("Disconnected")) : (activeConnecting ? Text("Connecting…") : Text("Connected"))) : Text(verbatim: ""))
+        .accessibilityValue(featured ? (activeClosing ? (connectedSince == nil ? Text("Cancelled") : Text("Disconnected")) : (activeConnecting ? (activeNeedsConfirm ? Text("Waiting for confirmation") : Text("Connecting…")) : Text("Connected"))) : Text(verbatim: ""))
+        // 状态行里的「点一下切换时刻 / 时长」是手势,读屏读不到;补一个自定义操作。
+        .accessibilityAction(named: Text("Toggle connected time")) {
+            if featured, !activeConnecting, !activeClosing { onToggleClock?() }
+        }
         .padding(.horizontal, 0).padding(.vertical, rowPad)   // 每行的 `❯` 和标题的 `$`、logo、虚线起点同一条竖线
         // 内容贴着单元格顶边(不居中):状态行收起时单元格高度是一下子变的、内容是慢慢缩的,居中的话名字会先被顶上去再落回来。
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -561,8 +568,8 @@ struct HostsView: View {
         .accessibilityLabel(Text(label))
     }
 
-    private func startAdding() { isNew = true; editing = Host() }
-    private func startEditing(_ host: Host) { isNew = false; editing = host }
+    private func startAdding() { editingIsNew = true; editing = Host() }
+    private func startEditing(_ host: Host) { editingIsNew = false; editing = host }
 }
 
 /// 主机行的长按菜单:系统上下文菜单。三项分成两组(连接 | 编辑 / 删除),组间有分隔线;图标用主色(不跟随全局绿色强调色)。
@@ -897,18 +904,24 @@ struct HostEditor: View {
             NSLog("GENERATED_PUBKEY %@", g.info.publicKey)
             #endif
         } catch {
-            keyInfo = nil
+            // 旧私钥还在 credentials 里:别把它的 keyInfo 清掉(Save 会一直灰着),只报生成失败;
+            // 若旧密钥的解析结果还没回来(刚被取消)就重新解析一次。
             keyProblem = String(localized: "Couldn't generate a key: \(error.localizedDescription)")
+            if keyInfo == nil, !credentials.privateKey.isEmpty { refreshKeyInfo(debounce: false) }
         }
     }
 
     private func pasteKey() {
         guard let text = UIPasteboard.general.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            keyInspect?.cancel()
+            // 空剪贴板不该打断对「没变的旧私钥」还在跑的解析(取消了 keyInfo 会一直是 nil,Save 一直灰着)。
             keyProblem = String(localized: "The clipboard is empty.")
             return
         }
-        credentials.privateKey = text
+        if credentials.privateKey != text {
+            credentials.privateKey = text
+            // 换了一把密钥:旧口令不属于它,留着会被当成新密钥的口令存进去。
+            credentials.passphrase = ""
+        }
         // 换了一把密钥:先把旧 keyInfo 作废,别让防抖 / 后台解析窗口里还能拿旧结论保存。
         refreshKeyInfo(clear: true)
     }
@@ -916,18 +929,22 @@ struct HostEditor: View {
     private func importKey(from result: Result<URL, Error>) {
         switch result {
         case .failure(let e):
-            keyInspect?.cancel()
+            // 取消选择文件不是错误;也不能因此取消对没变的旧私钥还在跑的解析。
+            if (e as NSError).code == NSUserCancelledError { return }
             keyProblem = String(localized: "Couldn't read this key: \(e.localizedDescription)")
         case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), data.count < 64 * 1024,
                   let text = String(data: data, encoding: .utf8) else {
-                keyInspect?.cancel()
                 keyProblem = String(localized: "That file doesn't look like a private key.")
                 return
             }
-            credentials.privateKey = text
+            if credentials.privateKey != text {
+                credentials.privateKey = text
+                // 换了一把密钥:旧口令不属于它。
+                credentials.passphrase = ""
+            }
             refreshKeyInfo(clear: true)
         }
     }
@@ -939,7 +956,9 @@ struct HostEditor: View {
         let typedChanged = port != nil && port != host.port
         let n = h.normalized()
         host.address = n.address
-        if host.username.isEmpty { host.username = n.username }
+        // 用 n.username(已去空白、必要时从 user@host 取):原来查 host.username.isEmpty,
+        // 纯空白用户名不算空 → 地址里的用户名没被采用、保存却把空用户名写进主机。
+        host.username = n.username
         // A port the user typed wins over one embedded in the address (pasting
         // `host:2222` then editing Port to 2200 used to snap back to 2222).
         // When the address supplies the port, keep `host.port` in step so the next

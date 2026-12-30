@@ -2714,6 +2714,29 @@
           }
         }
       }
+    },
+    "Toggle connected time": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle connected time"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换连接时间显示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切換連線時間顯示"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
