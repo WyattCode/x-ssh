@@ -800,9 +800,12 @@ function applyUpdateState(s: { phase: string; latest?: string; url?: string; per
     updateState.checking = true
     updateState.error = ''
     // A new check supersedes the previous result: showing "Restart to install"
-    // next to "Checking…" (or keeping a stale "Up to date") is wrong.
+    // / "Up to date" / "Update available" next to "Checking…" is wrong.
     updateState.phase = ''
     updateState.percent = 0
+    updateState.fresh = false
+    updateState.latest = ''
+    updateState.url = ''
     return
   }
   updateState.checking = false
@@ -825,9 +828,12 @@ function applyUpdateState(s: { phase: string; latest?: string; url?: string; per
   } else if (s.phase === 'error') {
     updateState.error = s.error ?? 'update-check-failed'
     // Main drops these on error; keeping them showed "Up to date" / "Restart to
-    // install" together with the failure (and diverged from getUpdateState).
+    // install" / "Update available" together with the failure (and diverged
+    // from getUpdateState).
     updateState.fresh = false
     updateState.phase = ''
+    updateState.latest = ''
+    updateState.url = ''
   }
 }
 let offUpdateState: (() => void) | null = null
@@ -856,6 +862,9 @@ async function checkForUpdates(): Promise<void> {
   updateState.error = ''
   updateState.phase = ''
   updateState.percent = 0
+  updateState.fresh = false
+  updateState.latest = ''
+  updateState.url = ''
   try {
     const r = await window.api.checkUpdate()
     if (!r.ok) {
@@ -1721,7 +1730,8 @@ function onLockPassEnter(e: KeyboardEvent): void {
                 <div class="row">
                   <div class="r-text">
                     <span class="r-title" :class="{ faint: !updateState.latest }">
-                      <template v-if="updateState.phase === 'downloading'">{{ t('set.gen.updateDownloading', { v: updateState.latest, p: updateState.percent }) }}</template>
+                      <template v-if="updateState.checking">{{ t('set.gen.updateChecking') }}</template>
+                      <template v-else-if="updateState.phase === 'downloading'">{{ t('set.gen.updateDownloading', { v: updateState.latest, p: updateState.percent }) }}</template>
                       <template v-else-if="updateState.phase === 'downloaded'">{{ t('set.gen.updateQuitInstall', { v: updateState.latest }) }}</template>
                       <template v-else-if="updateState.fresh">{{ t('set.gen.upToDate', { v: updateState.latest }) }}</template>
                       <template v-else-if="updateState.latest">{{ t('set.gen.updateAvail', { v: updateState.latest }) }}</template>

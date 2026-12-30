@@ -404,6 +404,10 @@ function onFilterEsc(e: KeyboardEvent): void {
 }
 function onDialogEsc(e: KeyboardEvent, close: () => void): void {
   if (isImeKey(e)) return
+  // Stop here: closing the dialog must not also run the drawer's Escape
+  // shortcut (which would clear the selection behind it).
+  e.preventDefault()
+  e.stopPropagation()
   close()
 }
 
@@ -608,7 +612,10 @@ function endDrag(): void {
   dragDepth = 0
   dragOver.value = false
 }
-function onDragLeave(): void {
+function onDragLeave(e: DragEvent): void {
+  // Same guard as onDragEnter: a leave from inside the local pane must not
+  // decrement the remote-pane depth (it was never counted).
+  if ((e.target as HTMLElement | null)?.closest?.('.pane.local')) return
   if (!dragDepth) return
   dragDepth = Math.max(0, dragDepth - 1)
   if (dragDepth === 0) dragOver.value = false

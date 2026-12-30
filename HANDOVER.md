@@ -1,4 +1,4 @@
-# 会话记录:M3.289(2026-12-31,全面审查项目:桌面 SftpDrawer.vue + SettingsDialog.vue 余下部分审查 + 修复 19 条)
+# 会话记录:M3.289(2026-12-31,全面审查项目:桌面 SftpDrawer.vue + SettingsDialog.vue 余下部分审查 + 修复 22 条)
 
 ## 审查方式
 
@@ -33,6 +33,16 @@
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52815001690`(`f443aa9`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`920d2e9..f443aa9`):确认 3 条并全部修复 ——
+  - 更新面板在检查 / 失败时没清 `fresh` / `latest` / `url`:检查中标题仍显示旧的「已是最新 / 有更新」,失败后仍显示「有更新」+ 打开按钮;检查开始与错误分支一并清掉,并在标题模板加 `checking` 分支显示「正在检查…」。
+  - `onDragEnter` 跳过 `.pane.local` 但 `onDragLeave` 没跳:从本地拖回远程时 `dragDepth` 被本地 leave 减成 0,上传遮罩立即消失;`onDragLeave` 加同样守卫。
+  - `onDialogEsc` 未 `stopPropagation`:Esc 关对话框后事件冒泡到抽屉 `onKeydown`,顺带清掉背后的选区;补 `preventDefault` + `stopPropagation`(同 `onEditEsc`)。
+- 其余复核点(`.self.stop` 修饰符顺序、`menuOpen` / 按钮 Enter 守卫、`localList` 抛错无其他调用方依赖旧回显、`isCancelled`、`alive` / `startSync`、`onEditEsc` / `onFilterEsc`、`startRename` / `startCreate`、`recordChord` / `syncNumberBox` / 锁刷新 / `backupNow`)无缺陷。
+- 复核后验证:桌面 `vue-tsc` 通过 + vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` 通过;`git diff --check` 干净。
 
 ---
 
