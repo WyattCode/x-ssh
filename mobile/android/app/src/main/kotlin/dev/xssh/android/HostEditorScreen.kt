@@ -129,7 +129,7 @@ fun HostEditorScreen(
         // 解锁,都放到 IO 之外由 buildHostForSave 自己安排;这里只管收结果。
         val activity = hostActivity(context)
         if (activity == null) {
-            draft.error = UiText(R.string.edit_err_no_page)
+            draft.fail(UiText(R.string.edit_err_no_page))
             return
         }
         saving = true
@@ -234,7 +234,7 @@ fun HostEditorScreen(
     }
     // 校验失败时滚回顶上:错误只写在表单最上面,滚在下面(比如凭据区)点 ✓ 看不到任何反应。
     val pageScroll = rememberScrollState()
-    LaunchedEffect(error) {
+    LaunchedEffect(errorTick) {
         if (error != null) pageScroll.animateScrollTo(0)
     }
     val onKey: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = handler@{ event ->
@@ -399,6 +399,15 @@ class HostDraft(private val initial: Host?) {
     )
     var error by mutableStateOf<UiText?>(null)
 
+    /** 每次校验失败自增:同样的错误再点一次保存也要把页面滚回顶部(LaunchedEffect 以它为键)。 */
+    var errorTick by mutableStateOf(0)
+        private set
+
+    fun fail(message: UiText) {
+        error = message
+        errorTick++
+    }
+
     var lockSecrets by mutableStateOf(initial?.lockSecrets ?: false)
     /** 用户亲手拨过「用生物识别解锁」开关的值;null = 还没碰过。导入 / 生成私钥时据此决定要不要默认上锁。 */
     var lockUserChoice by mutableStateOf<Boolean?>(null)
@@ -560,12 +569,12 @@ class HostDraft(private val initial: Host?) {
     fun build(): Host? {
         val newAddress = address.trim()
         if (newAddress.isEmpty()) {
-            error = UiText(R.string.edit_err_address_empty)
+            fail(UiText(R.string.edit_err_address_empty))
             return null
         }
         if (auth == AuthKind.KEY) {
             if (!hasKey) {
-                error = UiText(R.string.edit_err_no_key)
+                fail(UiText(R.string.edit_err_no_key))
                 return null
             }
             // 用户在口令格里填了口令(老数据 keyPath / 加锁私钥):也算「带口令」,
@@ -577,12 +586,12 @@ class HostDraft(private val initial: Host?) {
                     keyPublicFingerprint = uniffi.xssh_ffi.inspectKey(keyData, keyPassphrase.ifEmpty { null }).fingerprint
                 } catch (e: uniffi.xssh_ffi.FfiException.KeyEncrypted) {
                     keyLocked = true
-                    error = UiText(
-                        if (keyPassphrase.isEmpty()) R.string.edit_key_has_passphrase else R.string.edit_err_wrong_passphrase,
+                    fail(
+                        UiText(if (keyPassphrase.isEmpty()) R.string.edit_key_has_passphrase else R.string.edit_err_wrong_passphrase),
                     )
                     return null
                 } catch (e: Exception) {
-                    error = UiText(R.string.edit_err_key_unusable)
+                    fail(UiText(R.string.edit_err_key_unusable))
                     return null
                 }
             }
@@ -591,7 +600,7 @@ class HostDraft(private val initial: Host?) {
         if (newPort == null || newPort !in 1..65535) {
             // Don't silently clamp 0 / 65536+ to 1 / 65535: the user would
             // connect to a port they never typed.
-            error = UiText(R.string.fwd_err_bad_port)
+            fail(UiText(R.string.fwd_err_bad_port))
             return null
         }
         error = null
@@ -690,7 +699,7 @@ suspend fun buildHostForSave(activity: android.app.Activity, draft: HostDraft): 
     // 加锁开关没能生效时,把它拨回原状:开关留在"开"而磁盘上是"没锁",
     // 用户以为锁上了 —— 界面必须说同一件事。
     fun fail(message: UiText) {
-        draft.error = message
+        draft.fail(message)
         draft.lockSecrets = draft.originalLocked
     }
 
