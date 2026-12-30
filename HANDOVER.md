@@ -23,6 +23,7 @@
 - iOS:`swiftc -parse` 改动文件通过;`vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
 - 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 - `main` CI `52647704102`(`9a500b3`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- `main` CI `52650490061`(`e561caa`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 
