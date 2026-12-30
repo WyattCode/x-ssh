@@ -121,7 +121,20 @@ class TerminalSession(
     val connectKey: String = listOf(
         host.address, host.port.toString(), host.username, host.auth.name, host.keyPath,
         host.jumpHostId, jump?.address.orEmpty(), (jump?.port ?: 0).toString(), jump?.username.orEmpty(),
+        // Credentials too: editing a password / key / passphrase must not reuse a
+        // live session (its reconnect would keep using the old credentials).
+        // Hashed so the plaintext is not duplicated into this string.
+        credentialDigest(host.password), credentialDigest(host.keyData), credentialDigest(host.keyPassphrase),
+        credentialDigest(jump?.password.orEmpty()), credentialDigest(jump?.keyData.orEmpty()),
+        credentialDigest(jump?.keyPassphrase.orEmpty()),
     ).joinToString("\u0000")
+
+    private fun credentialDigest(value: String): String {
+        if (value.isEmpty()) return ""
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
 
     /**
      * 断线自动重连要用的**已解锁**凭据。

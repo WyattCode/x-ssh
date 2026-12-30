@@ -458,7 +458,10 @@ class HostDraft(private val initial: Host?) {
             lockSecrets != originalLocked ||
             tmux != (initial?.tmux ?: false) ||
             jumpHostId != (initial?.jumpHostId ?: "") ||
-            groupFieldsForSave(groupText, groupNone) != ((initial?.group ?: "").trim() to (initial?.groupLocked ?: false)) ||
+            // Compare through groupFieldsForSave on both sides: an auto-grouped host
+            // (group = "X", groupLocked = false) pre-fills groupText = "X", which the
+            // raw pair comparison counted as a change.
+            groupFieldsForSave(groupText, groupNone) != groupFieldsForSave(initial?.group ?: "", initial?.groupLocked ?: false) ||
             portForwards != (initial?.portForwards ?: emptyList<HostForward>())
 
     /**
@@ -592,6 +595,11 @@ class HostDraft(private val initial: Host?) {
             initial.jumpHostId == jumpHostId
         val key = auth == AuthKind.KEY
         val kept = carriedSecrets(key = key, keyLocked = keyLocked)
+        // An untouched auto-grouped host keeps its auto state: saving another field
+        // must not silently flip groupLocked to true.
+        val initialGroup = groupFieldsForSave(initial?.group ?: "", initial?.groupLocked ?: false)
+        val currentGroup = groupFieldsForSave(groupText, groupNone)
+        val groupChanged = currentGroup != initialGroup
         return Host(
             id = initial?.id ?: UUID.randomUUID().toString(),
             name = name.trim(),
@@ -617,8 +625,8 @@ class HostDraft(private val initial: Host?) {
             lockedPassword = kept.lockedPassword,
             lockedKeyData = kept.lockedKeyData,
             lockedKeyPassphrase = kept.lockedKeyPassphrase,
-            group = groupFieldsForSave(groupText, groupNone).first,
-            groupLocked = groupFieldsForSave(groupText, groupNone).second,
+            group = if (groupChanged) currentGroup.first else (initial?.group ?: ""),
+            groupLocked = if (groupChanged) currentGroup.second else (initial?.groupLocked ?: false),
             // 排序字段不是本页的编辑项:改个备注存一下,置顶和最近使用不能被冲回默认。
             pinned = initial?.pinned ?: false,
             lastUsed = initial?.lastUsed ?: 0,
@@ -823,6 +831,9 @@ internal fun carriedLocked(sealed: String, previous: String?, locking: Boolean):
 
 /** 从系统文件选择器 / 拖放进来的文件里读私钥交给 [draft]。在 IO 线程调用。 */
 fun importKeyFrom(context: android.content.Context, uri: android.net.Uri, draft: HostDraft): String? {
+    // Which key operation was current before the (possibly slow) file read: a
+    // switch to password auth / another import while reading must win.
+    val op = draft.keyOpSeq.get()
     val name = runCatching {
         context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -840,6 +851,7 @@ fun importKeyFrom(context: android.content.Context, uri: android.net.Uri, draft:
         }
     }.getOrNull() ?: return context.getString(R.string.edit_err_read_file)
     if (bytes.size > MaxKeyBytes) return context.getString(R.string.edit_key_invalid_file)
+    if (op != draft.keyOpSeq.get()) return null
     return draft.importKey(String(bytes, Charsets.UTF_8), name, Secrets.lockAvailable(context))?.resolve(context)
 }
 

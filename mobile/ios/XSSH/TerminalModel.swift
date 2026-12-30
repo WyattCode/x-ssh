@@ -404,7 +404,10 @@ final class TerminalModel: Identifiable {
     func send(_ text: String) {
         userActive = true
         resetAltScroll()
-        var bytes = Array(text.utf8)
+        selectClear()
+        // LF from dictation / IME commits must reach raw-mode programs as CR.
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        var bytes = Array(normalized.utf8)
         if ctrlArmed {
             // Ctrl 只对单字符按键生效;多字符输入(听写定稿 / 输入法提交)不转控制码,
             // 但 Ctrl 状态必须收掉 —— 原来只在单字符分支里清,多字符之后下一次单字会被莫名转成控制码。
@@ -427,6 +430,7 @@ final class TerminalModel: Identifiable {
     func sendMeta(_ text: String) {
         userActive = true
         resetAltScroll()
+        selectClear()
         ctrlArmed = false
         altArmed = false
         backend.send(Data([0x1B] + Array(text.utf8)))
@@ -446,6 +450,7 @@ final class TerminalModel: Identifiable {
     func sendRaw(_ bytes: [UInt8]) {
         userActive = true
         resetAltScroll()
+        selectClear()
         ctrlArmed = false
         emit(bytes)
     }
@@ -453,6 +458,7 @@ final class TerminalModel: Identifiable {
     func press(_ key: Key) {
         userActive = true
         resetAltScroll()
+        selectClear()
         let app = backend.currentTerm.inputModes().appCursor
         let csi = "\u{1B}["
         let ss3 = "\u{1B}O"
@@ -498,12 +504,26 @@ final class TerminalModel: Identifiable {
 
     /// 粘贴:换行统一成回车;程序开了括号粘贴就包起来,多行文本不会被当成逐行输入执行。
     func paste() {
+        // Read the clipboard before touching any state: an empty paste used to
+        // leave Ctrl/Alt armed and mark the session user-active.
+        guard let raw = UIPasteboard.general.string, !raw.isEmpty else { return }
         userActive = true
-        guard var text = UIPasteboard.general.string, !text.isEmpty else { return }
+        resetAltScroll()
+        selectClear()
+        // Drop C0/C1 controls (except TAB/CR/LF) before sending: copied ANSI
+        // output used to inject ESC sequences into the remote (Android strips
+        // the same set in PasteSanitize).
+        var filtered = String.UnicodeScalarView()
+        for s in raw.unicodeScalars {
+            let v = s.value
+            if v <= 0x08 || v == 0x0B || v == 0x0C || (0x0E...0x1F).contains(v) || (0x7F...0x9F).contains(v) { continue }
+            filtered.append(s)
+        }
+        var text = String(filtered)
         text = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
         if backend.currentTerm.inputModes().bracketedPaste {
             // 文本里自带的结束标记要去掉,不然能提前逃出括号。
-            text = text.replacingOccurrences(of: "\u{1B}[201~", with: "")
+            text = text.replacingOccurrences(of: "\u{1B}[200~", with: "").replacingOccurrences(of: "\u{1B}[201~", with: "")
             text = "\u{1B}[200~" + text + "\u{1B}[201~"
         }
         ctrlArmed = false

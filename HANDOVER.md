@@ -1,3 +1,29 @@
+# 会话记录:M3.291(2026-12-31,全面审查项目:Android 余下模块 + iOS KeyCapture/TerminalModel/TerminalScreen 余下部分审查 + 修复 6 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) Android `Forwards.kt` / `HostEditorScreen.kt` / `Sessions.kt` / `Snapshots.kt` / `Snippets.kt`;2) iOS `KeyCapture.swift` / `TerminalModel.swift` / `TerminalScreen.swift` 余下部分。确认 Android 6 条(P2 2 / P3 4)+ iOS 7 条(P2 3 / P3 4)。本轮修复 Android 3 条 + iOS 3 条;其余(Android:片段孤儿、重复校验错误不重滚、部分损坏加载后删不掉最后一条;iOS:手势取消清理需 `@GestureState` 重构、KeyCapture 的 Option+非字母 / Shift+方向键 / Ctrl+数字注册、滚动条 / 捏合手势取消)记入已知问题,待后续预算。
+
+## 改动
+
+### Android(`HostEditorScreen.kt` / `Sessions.kt`)
+- **读私钥文件期间的登录方式切换被覆盖**(P2,`importKeyFrom`):在慢速读文件前取 `keyOpSeq`,读完若已变化(切到密码登录 / 另一次导入)返回 null,不再在 `importKey` 里重新自增后覆盖用户的切换。
+- **改凭据后仍复用旧会话**(P2,`Sessions.kt` `connectKey`):`connectKey` 加入密码 / 私钥 / 口令及跳板机凭据的 SHA-256 摘要,改凭据后旧会话不再复用(重连不再用旧凭据);摘要避免把明文再复制一份到 key 字符串里。
+- **自动分组主机一进编辑页就 dirty、保存别的字段把 groupLocked 翻成 true**(P3):`dirty` 与保存都按 `groupFieldsForSave` 两侧比较。
+
+### iOS(`TerminalModel.swift`)
+- **粘贴不过滤控制字符、空粘贴留下粘滞修饰键**(P2):`paste()` 先读剪贴板再改状态;过滤 C0/C1 控制字符(保留 TAB/CR/LF;复制来的 ANSI 输出不再注入 ESC 序列),并去掉文本里自带的 `ESC[200~`。
+- **听写 / 输入法提交的 LF 未归一化成 CR**(P2):`send()` 把 CRLF / LF 归一成 CR(raw-mode 程序里不再变成 Ctrl+J)。
+- **输入时旧选区不清**(P3):`send` / `sendMeta` / `sendRaw` / `press` / `paste` 先 `selectClear()`。
+
+## 验证
+
+- iOS:`swiftc -parse TerminalModel.swift` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、import、成员初始化顺序)。
+- 未改桌面 / Rust;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.290(2026-12-31,全面审查项目:桌面主进程辅助模块 + ssh.ts 余下部分审查 + 修复 15 条)
 
 ## 审查方式
@@ -24,6 +50,7 @@
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 通过。
 - 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52819770330`(`0ca2891`)成功;`main` CI `52820802037`(`aa59464`,M3.290 复核修复)成功。
 
 ## 复核结果
 
