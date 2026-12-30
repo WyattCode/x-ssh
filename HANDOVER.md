@@ -1,4 +1,4 @@
-# 会话记录:M3.290(2026-12-31,全面审查项目:桌面主进程辅助模块 + ssh.ts 余下部分审查 + 修复 14 条)
+# 会话记录:M3.290(2026-12-31,全面审查项目:桌面主进程辅助模块 + ssh.ts 余下部分审查 + 修复 15 条)
 
 ## 审查方式
 
@@ -24,6 +24,12 @@
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 通过。
 - 未改 Rust / Android / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`837b95f..0ca2891`):确认 1 条并修复 —— `localRename` 仅凭同 `dev/ino` 放行会误放:某些虚拟 / 网络文件系统对所有条目报 `ino = 0`(任意两文件同 inode → 覆盖已存在目标),两个硬链接同 inode 时 `rename` 也是空操作却报成功;改为只在 `ino !== 0`、同目录且文件名仅大小写不同时放行。
+- 其余复核点(`ssh.ts` 代理 catch / 终态事件字段、`durableFile` 清理与正则、`x11` 路径 DISPLAY、`x11Server` warming Map / kill / env / writeAtomic、`reachability` 分片 banner)无缺陷。
+- 复核后验证:`tsc`(node)通过;`localRename` / `durableFile` / `x11` / `x11Server` 测试 4 文件 46 通过 | 2 skip;`git diff --check` 干净。
 
 ---
 

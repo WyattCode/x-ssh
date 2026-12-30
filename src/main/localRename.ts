@@ -1,4 +1,5 @@
 import { lstat, rename } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 
 /** Serializes renames in this process: lstat + rename is not atomic, so two
  *  concurrent renames to the same target could both pass the check and the
@@ -22,9 +23,17 @@ async function renameChecked(from: string, to: string): Promise<void> {
   }
   if (target) {
     // Case-only rename on a case-insensitive filesystem (macOS / Windows):
-    // "foo" → "Foo" resolves to the same entry, not a different one.
+    // "foo" → "Foo" resolves to the same entry, not a different one. Only that
+    // exact shape is allowed — two hard links share an inode too, and some
+    // virtual filesystems report ino 0 for every entry.
     const source = await lstat(from)
-    if (source.dev === target.dev && source.ino === target.ino) {
+    const sameEntry =
+      target.ino !== 0 &&
+      source.dev === target.dev &&
+      source.ino === target.ino &&
+      dirname(from).toLowerCase() === dirname(to).toLowerCase() &&
+      basename(from).toLowerCase() === basename(to).toLowerCase()
+    if (sameEntry) {
       await rename(from, to)
       return
     }
