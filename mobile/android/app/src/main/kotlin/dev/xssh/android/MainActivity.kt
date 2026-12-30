@@ -46,23 +46,25 @@ class MainActivity : ComponentActivity() {
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
         super.onProvideKeyboardShortcuts(data, menu, deviceId)
         val ctrlShift = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
-        data += KeyboardShortcutGroup(
-            "X-SSH",
-            listOf(
-                KeyboardShortcutInfo(getString(R.string.main_sc_new_host), KeyEvent.KEYCODE_N, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_search), KeyEvent.KEYCODE_F, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_edit_host), KeyEvent.KEYCODE_E, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_sidebar), KeyEvent.KEYCODE_S, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_next_session), KeyEvent.KEYCODE_TAB, KeyEvent.META_CTRL_ON),
-                KeyboardShortcutInfo(getString(R.string.main_sc_prev_session), KeyEvent.KEYCODE_TAB, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_close_session), KeyEvent.KEYCODE_W, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_toggle_files), KeyEvent.KEYCODE_O, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_paste), KeyEvent.KEYCODE_V, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_ime), KeyEvent.KEYCODE_SPACE, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_zoom_in), KeyEvent.KEYCODE_EQUALS, ctrlShift),
-                KeyboardShortcutInfo(getString(R.string.main_sc_zoom_out), KeyEvent.KEYCODE_MINUS, ctrlShift),
-            ),
+        // 只在平板形态(Tablet 工具栏)里生效的快捷键:手机上按它们不会被当成应用快捷键
+        // (isShellShortcut 只在 tablet != null 时放行),而是作为控制字节发给远端 ——
+        // 系统面板里不能宣传按了会出事的键。
+        val tablet = detectChrome(this) == Chrome.Tablet
+        val shortcuts = listOfNotNull(
+            KeyboardShortcutInfo(getString(R.string.main_sc_new_host), KeyEvent.KEYCODE_N, ctrlShift),
+            KeyboardShortcutInfo(getString(R.string.main_sc_search), KeyEvent.KEYCODE_F, ctrlShift),
+            if (tablet) KeyboardShortcutInfo(getString(R.string.main_sc_edit_host), KeyEvent.KEYCODE_E, ctrlShift) else null,
+            if (tablet) KeyboardShortcutInfo(getString(R.string.main_sc_sidebar), KeyEvent.KEYCODE_S, ctrlShift) else null,
+            if (tablet) KeyboardShortcutInfo(getString(R.string.main_sc_next_session), KeyEvent.KEYCODE_TAB, KeyEvent.META_CTRL_ON) else null,
+            if (tablet) KeyboardShortcutInfo(getString(R.string.main_sc_prev_session), KeyEvent.KEYCODE_TAB, ctrlShift) else null,
+            if (tablet) KeyboardShortcutInfo(getString(R.string.main_sc_close_session), KeyEvent.KEYCODE_W, ctrlShift) else null,
+            if (tablet) KeyboardShortcutInfo(getString(R.string.main_sc_toggle_files), KeyEvent.KEYCODE_O, ctrlShift) else null,
+            KeyboardShortcutInfo(getString(R.string.main_sc_paste), KeyEvent.KEYCODE_V, ctrlShift),
+            KeyboardShortcutInfo(getString(R.string.main_sc_ime), KeyEvent.KEYCODE_SPACE, ctrlShift),
+            KeyboardShortcutInfo(getString(R.string.main_sc_zoom_in), KeyEvent.KEYCODE_EQUALS, ctrlShift),
+            KeyboardShortcutInfo(getString(R.string.main_sc_zoom_out), KeyEvent.KEYCODE_MINUS, ctrlShift),
         )
+        data += KeyboardShortcutGroup("X-SSH", shortcuts)
     }
 
     /** Android 12 及更早:应用内选的界面语言要自己套上(13 起系统按应用语言处理,见 [AppLanguages])。 */
@@ -155,10 +157,10 @@ sealed interface Screen {
     /** [dead]:从文件页断线退回来时带上的已断会话(见 TerminalScreen 的 initialSession)。 */
     data class Terminal(val host: Host, val back: Screen = Home, val dead: TerminalSession? = null) : Screen
 
-    /** 某条连接的文件页(从终端推进来,返回回到终端)。 */
-    data class Files(val terminal: Terminal) : Screen {
-        val host: Host get() = terminal.host
-    }
+    /** 某条连接的文件页(从终端推进来,返回回到终端)。[host] 是打开文件页的那一侧
+     *  的主机(双栏里可能是右窗格);[terminal] 保留原来的终端页 —— 回到它才能恢复双栏,
+     *  只带回被点的那一侧会把另一栏折叠掉。 */
+    data class Files(val terminal: Terminal, val host: Host = terminal.host) : Screen
 }
 
 /** 返回回到哪一页。 */
@@ -725,9 +727,8 @@ private fun PhoneFlow(
                         onOpenBeside = { pickingBeside = true },
                         onTrustKey = ::trustKey,
                         onTrustJumpKey = ::trustJumpKey,
-                        onFiles = { h ->
-                            onScreen(Screen.Files(Screen.Terminal(h, back = current.back)))
-                        },
+                        // 保留原来的终端页(双栏 / 主窗格)当返回目标;文件页只换成被点那一侧的主机。
+                        onFiles = { h -> onScreen(Screen.Files(current, h)) },
                         onEditHost = { h ->
                             onTerminalHost(null)
                             onScreen(Screen.Editor(h, back = current.back))
@@ -740,14 +741,16 @@ private fun PhoneFlow(
                 val shown = hostOf(panes.leftId) ?: current.host
                 TerminalScreen(
                     host = shown,
-                    initialSession = current.dead,
+                    // 断线会话属于哪台主机就只给哪台(窄屏只显示副窗格时别把别台的死会话塞进来)。
+                    initialSession = current.dead?.takeIf { it.hostId == shown.id },
                     onExit = {
                         onTerminalHost(null)
                         onScreen(land(current.back))
                     },
                     onTrustKey = { fingerprint -> trustKey(shown, fingerprint) },
                     onTrustJumpKey = ::trustJumpKey,
-                    onFiles = { onScreen(Screen.Files(Screen.Terminal(shown, back = current.back))) },
+                    // 文件页记着被点那一侧的主机,返回仍是原来的终端页(展开后双栏不塌)。
+                    onFiles = { onScreen(Screen.Files(current, shown)) },
                     onConnected = ::connected,
                     onEditHost = {
                         onTerminalHost(null)

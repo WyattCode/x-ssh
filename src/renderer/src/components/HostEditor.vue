@@ -160,7 +160,12 @@ function tabMarked(tb: Tab): boolean {
 function goToMissing(): void {
   tab.value = 'conn'
   void nextTick(() => {
-    const el = !form.host ? document.getElementById('he-host') : panelEl.value?.querySelector<HTMLElement>('.p-body input:not([value]), .p-body input')
+    // The old `input:not([value])` attribute selector never matched a live value,
+    // so an empty username field was skipped and the host input took the focus.
+    const el =
+      (!form.host.trim() ? document.getElementById('he-host') : null) ??
+      (!form.username.trim() ? document.getElementById('he-user') : null) ??
+      panelEl.value?.querySelector<HTMLElement>('.p-body input')
     el?.focus()
   })
 }
@@ -358,6 +363,9 @@ function commitNewGroup(): void {
   const name = newGroupDraft.value.trim().slice(0, 40)
   newGroupMode.value = false
   if (name) Object.assign(form, { group: name, groupLocked: true })
+  // The focused input is swapped out for the select: put focus back on the
+  // control that replaced it, or Esc/Enter stop reaching the panel.
+  void nextTick(() => document.getElementById('he-group')?.focus())
 }
 function onNewGroupKey(e: KeyboardEvent): void {
   if (isImeKey(e)) return
@@ -370,6 +378,7 @@ function onNewGroupKey(e: KeyboardEvent): void {
     e.preventDefault()
     e.stopPropagation()
     newGroupMode.value = false
+    void nextTick(() => document.getElementById('he-group')?.focus())
   }
 }
 
@@ -447,7 +456,7 @@ function removeForward(i: number): void {
 
 async function pickKey(): Promise<void> {
   const path = await window.api.pickKeyFile()
-  if (path) form.keyPath = path
+  if (path) setKeyPath(path)
 }
 
 // ---- SSH key library ----
@@ -504,17 +513,27 @@ watch(
   },
   { immediate: true }
 )
-function useKey(path: string): void {
+/** Switching keys invalidates a passphrase typed for the previous key: the vault
+ *  stores one passphrase per host id and keyPassphraseMissing() only checks that
+ *  something was typed, so the old key's passphrase would be saved for the new one. */
+function setKeyPath(path: string): void {
+  if (path === form.keyPath) return
   form.keyPath = path
+  passphrase.value = ''
+}
+function useKey(path: string): void {
+  setKeyPath(path)
 }
 function openGenerate(): void {
-  nextTick(() => keyNameEl.value?.focus())
   keyModal.open = true
   keyModal.name = ''
   keyModal.type = 'ed25519'
   keyModal.passphrase = ''
   keyModal.error = ''
   keyModal.busy = false
+  // After open: the sheet's input is behind a v-if, so focusing before setting
+  // open targeted an undefined ref and the focus stayed on the button behind it.
+  nextTick(() => keyNameEl.value?.focus())
 }
 async function generateKey(e?: Event): Promise<void> {
   // The Enter that commits an IME candidate belongs to the input method: taking
@@ -546,7 +565,7 @@ async function generateKey(e?: Event): Promise<void> {
       return
     }
     keyModal.open = false
-    form.keyPath = r.key.path
+    setKeyPath(r.key.path)
     // Keep the passphrase the user just typed for generation — otherwise
     // canSave would still block a passphraseProtected key, and connect would
     // fail late instead.
@@ -555,6 +574,8 @@ async function generateKey(e?: Event): Promise<void> {
       keyModal.passphrase = ''
     }
     await loadKeys()
+    // The sheet (and the input that had focus) is gone: hand focus back to the panel.
+    nextTick(() => panelEl.value?.focus())
     if (r.key.passphraseProtected === false) toast(t('host.keyUnprotected'), 'info')
   } finally {
     keyBusy.value = false
@@ -572,7 +593,7 @@ async function importKey(): Promise<void> {
       toast(keyErrorMessage(r, t) || t('host.keyImportFail'), 'error')
       return
     }
-    form.keyPath = r.key.path
+    setKeyPath(r.key.path)
     await loadKeys()
     if (r.key.passphraseProtected === false) toast(t('host.keyUnprotected'), 'info')
   } finally {
@@ -581,16 +602,18 @@ async function importKey(): Promise<void> {
 }
 async function deleteKey(k: ManagedKey): Promise<void> {
   if (deletingId.value) return
-  const res = await confirm(t('host.keyDeleteConfirm', { name: k.name }), {
-    danger: true,
-    confirmText: t('host.deleteKey')
-  })
-  if (!res) return
+  // Set before awaiting the confirm: a double-click queued two confirmations,
+  // and confirming the first then ran keys.del() twice (duplicate-delete error).
   deletingId.value = k.id
   try {
+    const res = await confirm(t('host.keyDeleteConfirm', { name: k.name }), {
+      danger: true,
+      confirmText: t('host.deleteKey')
+    })
+    if (!res) return
     const r = await window.api.keys.del(k.id)
     if (r.ok) {
-      if (form.keyPath === k.path) form.keyPath = ''
+      if (form.keyPath === k.path) setKeyPath('')
       await loadKeys()
     } else {
       toast(keyOpError(r.error ?? ''), 'error')
@@ -620,13 +643,25 @@ const keyPassphraseMissing = (): boolean => {
   return selectedManagedKey()?.passphraseProtected === true
 }
 
+/** The number inputs' min/max only constrain the spinner: a typed 70000 / 22.5
+ *  lands in the form, so ports are checked to be integers in 1..65535 before save. */
+const validPort = (v: unknown): boolean => {
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 1 && n <= 65535
+}
+const portsValid = (): boolean =>
+  validPort(form.port) && (!form.proxyOn || !form.proxyHost.trim() || validPort(form.proxyPort))
+
 const canSave = (): boolean =>
-  !!form.host && !!form.username && (form.auth !== 'key' || !!form.keyPath) && !keyPassphraseMissing()
+  !!form.host.trim() && !!form.username.trim() && (form.auth !== 'key' || !!form.keyPath) &&
+  !keyPassphraseMissing() && portsValid()
 
 const saveBlockReason = (): string => {
-  if (!form.host || !form.username) return t('host.saveDisabled')
+  if (!form.host.trim() || !form.username.trim()) return t('host.saveDisabled')
+  if (!validPort(form.port)) return t('fw.badPort')
   if (form.auth === 'key' && !form.keyPath) return t('host.keyRequired')
   if (keyPassphraseMissing()) return t('host.passphraseRequired')
+  if (form.proxyOn && form.proxyHost.trim() && !validPort(form.proxyPort)) return t('fw.badPort')
   return ''
 }
 
@@ -661,6 +696,7 @@ async function save(): Promise<void> {
     // Enter in a field reaches save() even while the button is disabled; say
     // why instead of doing nothing.
     if (form.auth === 'key' && !form.keyPath) toast(t('host.keyRequired'), 'error')
+    else if (!portsValid()) toast(t('fw.badPort'), 'error')
     return
   }
   commitTag()
@@ -699,7 +735,12 @@ async function save(): Promise<void> {
     agentForward: form.agentForward || undefined,
     x11Forward: form.x11Forward || undefined,
     onConnect: form.onConnect.trim() || undefined,
-    onConnectDelayMs: Number(form.onConnectDelayMs) > 0 ? Number(form.onConnectDelayMs) : undefined,
+    onConnectDelayMs: (() => {
+      // Clamp to the input's 0..30000: a typed 999999 was persisted and delayed
+      // the startup command for hours.
+      const ms = clampHostTiming(form.onConnectDelayMs, 0, 30000)
+      return ms ? ms : undefined
+    })(),
     keepaliveSec: clampHostTiming(form.keepaliveSec, 0, KEEPALIVE_MAX_SEC),
     connectTimeoutSec: clampHostTiming(form.connectTimeoutSec, 1, CONNECT_TIMEOUT_MAX_SEC),
     portForwards: forwards.length ? forwards : undefined,
@@ -741,6 +782,17 @@ async function save(): Promise<void> {
     // crosses IPC goes through toPlain.
     store.hosts = await window.api.hosts.save(toPlain(host), pw, pp)
   } catch (e) {
+    const msg = (e as Error)?.message ?? ''
+    // A vault failure lands AFTER hosts.json was written: the host edit is on
+    // disk even though the call rejected. Refresh the store's copy first, or the
+    // saved edit stays invisible in the UI and closing the panel discards it.
+    if (msg.includes('secrets-')) {
+      try {
+        store.hosts = await window.api.hosts.list()
+      } catch {
+        /* list failed: the next refresh picks it up */
+      }
+    }
     // The panel was closed / reopened for another host: the error belongs to
     // the previous edit, don't paint it onto the new form.
     if (seq !== openSeq || !props.open) return
@@ -749,7 +801,6 @@ async function save(): Promise<void> {
     // secrets vault. Those need different words: "保存失败" made the user retype
     // a password that had in fact been stored, while the real problem was the
     // vault (no OS encryption / unreadable secrets.bin).
-    const msg = (e as Error)?.message ?? ''
     // Keep the raw reason in the console: "保存失败" alone is unactionable, and
     // IPC/clone errors carry no user-facing wording of their own.
     console.error('host save failed:', msg)
@@ -874,8 +925,8 @@ async function remove(): Promise<void> {
                 </span>
               </div>
               <label class="row">
-                <span class="r-label">{{ t('host.username') }}</span>
-                <input v-model="form.username" class="r-input mono" :placeholder="t('host.usernamePh')" spellcheck="false" />
+                <span class="r-label" for="he-user">{{ t('host.username') }}</span>
+                <input id="he-user" v-model="form.username" class="r-input mono" :placeholder="t('host.usernamePh')" spellcheck="false" />
               </label>
               <div class="row">
                 <span class="r-label">{{ t('host.auth') }}</span>

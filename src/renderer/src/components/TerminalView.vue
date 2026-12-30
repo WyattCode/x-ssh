@@ -30,6 +30,8 @@ import { sanitizePasteText } from '../../../shared/fsUtils'
 import { pasteLineCount } from '../lib/pasteLines'
 import { isMac } from '../composables/platform'
 import { connectedSessionIds, isBroadcastInputEvent } from '../lib/broadcast'
+import { ANY_MODAL_SELECTOR } from '../lib/modals'
+import { loggingSessions } from '../lib/logSessions'
 
 const modKey = isMac ? '⌘' : 'Ctrl'
 import { attachImeBridge, type ImeBridge } from '../lib/imeBridge'
@@ -81,8 +83,15 @@ const fontFamilyFor = (f: string): string => (f.trim() ? `${f}, ${DEFAULT_FONT}`
 // Rolling tail so an OSC 7 sequence split across data chunks is still caught.
 let oscTail = ''
 function scanCwd(data: string): void {
-  if (!data.includes('\x1b]7;') && !oscTail) return
-  oscTail = (oscTail + data).slice(-1024)
+  const combined = oscTail + data
+  if (!combined.includes('\x1b]7;')) {
+    // The prefix itself (`\x1b]7;`) can be split across chunks too (tail is
+    // `\x1b]` or `\x1b]7`): without keeping that tail the sequence never
+    // matches and the SFTP / terminal cwd stays stale.
+    oscTail = combined.slice(-3)
+    return
+  }
+  oscTail = combined.slice(-1024)
   const re = /\x1b\]7;([^\x07\x1b]*)(?:\x07|\x1b\\)/g
   let m: RegExpExecArray | null
   let last: string | undefined
@@ -214,6 +223,13 @@ async function pasteClipboard(): Promise<void> {
 function focusInTabStrip(): boolean {
   return !!document.activeElement?.closest?.('[role="tablist"]')
 }
+/** Move DOM focus into the terminal unless a dialog is up: a background reconnect
+ *  completing (or a pane becoming visible) must not pull the keyboard out of
+ *  HostEditor / Settings — typing meant for a password field would go to the shell. */
+function focusTerminal(): void {
+  if (document.querySelector(ANY_MODAL_SELECTOR)) return
+  term?.focus()
+}
 
 // Keep printable text and whitespace; drop any C0/C1 control sequence (ESC,
 // bracketed-paste ESC[200~/201~, OSC, and other non-printing bytes). Tabs and
@@ -314,7 +330,16 @@ function toggleFollow(): void {
 // ---- Session log-to-file ----
 // Toggles appending the live session output to a local log file. The actual
 // file is chosen once via a save dialog (main), then caption follows main.
-const logOn = ref(false)
+// State lives in lib/logSessions (module-level, keyed by session id): splitting
+// the pane remounts TerminalView for the same live session while main keeps the
+// file open, and component-local state used to forget the recording.
+const logOn = computed({
+  get: () => loggingSessions.has(props.sessionId),
+  set: (v: boolean) => {
+    if (v) loggingSessions.add(props.sessionId)
+    else loggingSessions.delete(props.sessionId)
+  }
+})
 async function toggleLog(): Promise<void> {
   if (logOn.value) {
     window.api.ssh.stopLog(props.sessionId)
@@ -384,8 +409,13 @@ function openMenu(e: MouseEvent): void {
     menu.y = Math.max(8, Math.min(menu.y, window.innerHeight - r.height - 8))
   })
 }
+/** 右键 / 中键落在搜索栏或「回到最新输出」条上:那是它们自己的,别弹终端菜单 / 粘贴。 */
+function inTerminalChrome(e: MouseEvent): boolean {
+  return !!(e.target as HTMLElement | null)?.closest?.('.search-bar, .follow-bar')
+}
 /** Right-click pastes when that option is on; otherwise shows the menu. */
 function onContextMenu(e: MouseEvent): void {
+  if (inTerminalChrome(e)) return
   if (store.rightClickPaste) {
     e.preventDefault()
     void pasteClipboard()
@@ -395,6 +425,7 @@ function onContextMenu(e: MouseEvent): void {
 }
 /** Middle-click pastes the clipboard when that option is on. */
 function onAuxClick(e: MouseEvent): void {
+  if (inTerminalChrome(e)) return
   if (e.button === 1 && store.middleClickPaste) {
     e.preventDefault()
     void pasteClipboard()
@@ -414,6 +445,15 @@ const searchBar = reactive({ open: false, query: '', caseSensitive: false, regex
 const searchEl = ref<HTMLInputElement>()
 /** Match position reported by the addon: 1 of N, or 0 of 0 when nothing matches. */
 const searchHits = reactive({ index: 0, count: 0 })
+/** 「1/N」;SearchAddon 的高亮上限是 1000,超过后 resultCount 封顶 1000,选中的
+ *  匹配落在高亮集合外时 resultIndex 恒为 -1 —— 那时显示「1000+」而不是假的「1/1000」。 */
+const searchCountLabel = computed(() => {
+  const { index, count } = searchHits
+  if (!count) return '0/0'
+  const plus = count >= 1000 ? '+' : ''
+  if (index < 0 && count >= 1000) return `${count}${plus}`
+  return `${index >= 0 ? index + 1 : 1}/${count}${plus}`
+})
 
 /** Highlight colours for matches. The addon only fires `onDidChangeResults`
  *  when `decorations` is present, so this is also what makes the counter work. */
@@ -618,8 +658,9 @@ function fitDeferred(): void {
     if (!unmounted) doFit()
   }, DEFER_FIT_MS)
 }
-/** Output while a deferred fit waits: apply the fit, then this output, then paint once. */
-function writeWithPendingFit(data: string): void {
+/** Output while a deferred fit waits: apply the fit, then this output, then paint once.
+ *  `after` runs once the data has been parsed (synchronously with writeSync). */
+function writeWithPendingFit(data: string, after?: () => void): void {
   if (!term) return
   doFit(false)
   try {
@@ -628,9 +669,10 @@ function writeWithPendingFit(data: string): void {
       // writeSync parses directly and never fires onWriteParsed — sync here too.
       core.writeSync(data)
       syncProgramOwnership()
-    } else term.write(data)
+      after?.()
+    } else term.write(data, after)
   } catch {
-    term.write(data)
+    term.write(data, after)
   }
   paintNow()
 }
@@ -955,10 +997,10 @@ onMounted(() => {
     if (isMac && mod && !otherMod && !e.shiftKey && !e.altKey && c === 'KeyW') {
       return false
     }
-    // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs on every platform (macOS has no ⌘Tab
-    // to give — that is the system app switcher). Without this xterm consumes
-    // them (sending a literal tab to the shell) and the app handler never runs.
-    if (e.ctrlKey && !e.altKey && c === 'Tab') {
+    // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs on Windows/Linux (the default binding
+    // there). On macOS the tab chords are ⌥⌘→/← (matched by the rebindable loop
+    // below), so Ctrl+Tab belongs to the shell — swallowing it here only lost it.
+    if (!isMac && e.ctrlKey && !e.altKey && c === 'Tab') {
       return false
     }
     // More app chords that must reach the window handler. Every one of these
@@ -1019,13 +1061,24 @@ onMounted(() => {
   }
   imeBridge = attachImeBridge(term, send, imeAbort.signal)
   offData = window.api.ssh.onData((payload) => {
-    if (payload.sessionId === props.sessionId) {
-      if (pendingFit) writeWithPendingFit(payload.data)
-      else term?.write(payload.data)
-      scanCwd(payload.data)
-      // Keep pinned to the newest output unless the user is reading scrollback.
-      if (followOutput.value && !scrolledUp.value) term?.scrollToBottom()
+    if (payload.sessionId !== props.sessionId) return
+    const t = term
+    if (!t) return
+    // 「跟随输出:关」:xterm 自己在「贴底且不是用户滚动状态」时会跟着新行滚
+    // (ydisp = ybase),只跳过 scrollToBottom 并不够 —— 写完把视口钉回写之前那一行
+    // (往上的 scrollToLine 顺带把 xterm 置成用户滚动状态,后面的输出就不跟了)。
+    const pin = !followOutput.value && !scrolledUp.value ? t.buffer.active.viewportY : null
+    const after = (): void => {
+      if (term !== t) return
+      if (pin !== null) {
+        if (!followOutput.value) t.scrollToLine(Math.min(pin, t.buffer.active.baseY))
+      } else if (followOutput.value && !scrolledUp.value) {
+        t.scrollToBottom()
+      }
     }
+    if (pendingFit) writeWithPendingFit(payload.data, after)
+    else t.write(payload.data, after)
+    scanCwd(payload.data)
   })
   // A live log stream can fail mid-write (disk full, dir removed). Main stops
   // logging and tells us; clear the toggle so the caption and the next
@@ -1050,7 +1103,7 @@ onMounted(() => {
 
   nextTick(() => {
     doFit()
-    if (props.focused && !focusInTabStrip()) term?.focus()
+    if (props.focused && !focusInTabStrip()) focusTerminal()
   })
 })
 
@@ -1070,7 +1123,7 @@ watch(
 watch(
   () => props.visible,
   (v) => {
-    if (v) nextTick(() => { doFit(); if (props.focused && !focusInTabStrip()) term?.focus() })
+    if (v) nextTick(() => { doFit(); if (props.focused && !focusInTabStrip()) focusTerminal() })
     // Hidden behind another page (v-show) but still mounted: without this the
     // xterm textarea keeps document.activeElement and swallows typing meant
     // for the page now on screen.
@@ -1087,7 +1140,7 @@ watch(
     // Checked after the render, not before: a click on another tab switches it and asks for
     // focus in one go, and this pane only learns it is the focused one with that render.
     const take = (): void => {
-      if (props.focused && props.visible) term?.focus()
+      if (props.focused && props.visible) focusTerminal()
     }
     nextTick(take)
     setTimeout(take, 120)
@@ -1098,7 +1151,7 @@ watch(
 watch(
   () => props.focused,
   (f) => {
-    if (f && props.visible) nextTick(() => { if (!focusInTabStrip()) term?.focus() })
+    if (f && props.visible) nextTick(() => { if (!focusInTabStrip()) focusTerminal() })
     // Leaving this pane (another pane clicked, or the terminal page left):
     // drop DOM focus so keystrokes don't keep going to this live SSH session.
     else term?.blur()
@@ -1155,7 +1208,7 @@ watch(
 )
 
 defineExpose({
-  focus: () => term?.focus()
+  focus: () => focusTerminal()
 })
 
 onBeforeUnmount(() => {
@@ -1206,15 +1259,7 @@ onBeforeUnmount(() => {
         @input="onSearchInput"
       />
       <span v-if="searchBar.query" class="sb-count" :class="{ none: searchHits.count === 0 }" role="status" aria-live="polite">
-        {{
-          searchHits.count
-            ? // resultIndex is -1 in the beat between a new query and the
-              // addon resolving the active match. A "?" there read as an
-              // error; the count is already known, so show "1/N" and let the
-              // next event correct it.
-              `${Math.max(searchHits.index + 1, 1)}/${searchHits.count}`
-            : '0/0'
-        }}
+        {{ searchCountLabel }}
       </span>
       <button class="sb-btn case" :class="{ on: searchBar.caseSensitive || searchBar.regex }" :disabled="searchBar.regex" :title="searchBar.regex ? t('term.regexCaseTip') : t('term.caseTip')" @click="toggleCase">Aa</button>
       <button class="sb-btn regex" :class="{ on: searchBar.regex, bad: searchBar.invalid }" :title="t('term.regexTip')" :aria-label="t('term.regexTip')" :aria-pressed="searchBar.regex" @click="toggleRegex">.*</button>

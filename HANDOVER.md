@@ -1,3 +1,43 @@
+# 会话记录:M3.276(2026-12-30,全面审查项目:桌面终端/主机编辑三审 + Android 终端/主活动三审 + 修复 19 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) 桌面 `TerminalView.vue` / `HostEditor.vue` 三审(焦点、跟随、搜索、日志、表单校验、密钥库);2) Android `TerminalScreen.kt` / `MainActivity.kt` / `Duo.kt` 三审(导航、手势/粘滞键、双栏、平板工具栏、快捷键面板)。确认 19 条(桌面 14:P1 1 / P2 6 / P3 7;Android 5:P2 2 / P2-P3 1 / P3 2),全部修复;另手工发现并修复 TransferPanel 原始错误码显示(`05064d7`,单独提交)。
+
+## 改动
+
+### 桌面渲染层(`TerminalView.vue` / `HostEditor.vue` / `TransferPanel.vue` / `lib/logSessions.ts`)
+- **终端抢走打开中对话框的焦点**(P1,`TerminalView.vue`):后台自动重连完成或窗格变可见时无条件 `term.focus()`,输入进了 SSH。新增 `focusTerminal()` 检查 `ANY_MODAL_SELECTOR`(自动聚焦的四处 + `defineExpose.focus`)。
+- **「跟随输出:关」在贴底时仍然跟随**(P2):xterm 自己在 `ydisp == ybase` 且非用户滚动状态时跟着新行滚,只跳过 `scrollToBottom()` 不够。输出写完(`write(data, cb)` / `writeSync` 后)把视口 `scrollToLine` 钉回写之前那一行(往上的位移顺带把 xterm 置成用户滚动状态)。
+- **分屏重建后日志录制状态丢失**(P2):`logOn` 从组件内提升到 `lib/logSessions.ts`(模块级 Set,按 sessionId),重建后菜单仍显示「停止记录」。
+- **OSC 7 前缀被拆在两个 chunk 里时丢失**(P3):`\x1b]7;` 本身被拆开时保留最多 3 字符尾巴。
+- **搜索命中 >1000 时计数错误**(P3):SearchAddon 高亮上限 1000,`resultIndex` 恒为 -1 时显示 `1000+` 而不是假的 `1/1000`。
+- **搜索栏 / 跟随条上的右键、中键泄漏到终端菜单 / 粘贴**(P3):`onContextMenu` / `onAuxClick` 忽略 `.search-bar, .follow-bar` 内的目标。
+- **macOS 吞掉 Ctrl+Tab**(P3):macOS 切页键是 ⌥⌘→/←(可重绑循环处理),硬编码的 Ctrl+Tab 拦截只在非 macOS 生效。
+- **钥匙库写入失败后 `store.hosts` 不刷新**(P2,`HostEditor.vue`):`secrets-` 失败时 hosts.json 已经写入,先 `hosts.list()` 刷新再报错。
+- **换密钥后旧口令仍被复用**(P2):`setKeyPath()` 在 `keyPath` 变化时清空 `passphrase`(选择 / 导入 / 生成 / 删除密钥都走它)。
+- **校验缺口**(P2):`canSave` / `saveBlockReason` 用 trim 后的 host/username;主机端口与代理端口要求 1..65535 整数(`fw.badPort`);`onConnectDelayMs` 夹到 0..30000。
+- **生成密钥面板焦点**(P2):`openGenerate` 先 `open = true` 再 `nextTick` 聚焦(原来聚焦时输入框还没渲染);生成成功后焦点回面板。
+- **保存提示聚焦错的字段**(P3):给用户名输入框加 `id="he-user"`,按真正缺的字段聚焦。
+- **新建分组输入框 Enter/Esc 后焦点丢失**(P3):焦点回到 `#he-group`。
+- **删除密钥忙标记太晚**(P3):在 `confirm` 之前就占住 `deletingId`,双击不会排两个确认框再删两次。
+- **TransferPanel 显示原始错误码**(`05064d7`):活动残行 / 历史行的错误经 `formatTransferError` + `sftpErrorText` 翻译;历史徽章用 `histStatusLabel`(状态),错误单独一行。
+
+### Android(`MainActivity.kt` / `TerminalScreen.kt` / `Duo.kt`)
+- **双栏从右窗格进文件页再返回把左窗格折叠掉**(P2):`Screen.Files(terminal, host = terminal.host)` 保留原终端页作返回目标,文件页只记被点那一侧的主机;单栏窄屏也只把属于该主机的死会话传给终端(`initialSession = dead?.takeIf { hostId == shown.id }`)。
+- **粘滞 Ctrl/Alt 在粘贴 / 菜单清屏 / 拖放后残留**(P2):三处都清 `ctrl`/`alt` 并清选区(和按键 / 片段一致)。
+- **Duo:对端断线后点主机行不重连**(P2/P3):`onStatus` 已把 `gate` 清成 null 时,只要点的是当前主机且不在 `running`(且有过会话)就 `retryNonce++`。
+- **平板重连确认页没有工具栏**(P3):`TerminalView` 收 `frame` 参数,「密钥变了 / 跳板机没了」两处早返回包进 `frame { … }`。
+- **快捷键面板在手机上宣传平板专属键**(P3):`onProvideKeyboardShortcuts` 按 `detectChrome(this) == Chrome.Tablet` 过滤 Ctrl+Shift+E/S/W/O、Ctrl+Tab。
+
+## 验证
+
+- 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
+- Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域逐处核对)。
+- 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.275(2026-12-30,全面审查项目:桌面 ssh.ts 连接半区三审 + iOS 模型/界面三审 + 修复 12 条)
 
 ## 审查方式
@@ -37,6 +77,7 @@
 - 未改 Rust / Android;未发版、未改 Release;`v0.8.19` 仍为 Latest。
 - `main` CI `52634990999`(`749306a`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 - `main` CI `52637702396`(`40932c7`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+- `main` CI `52639480908`(`05064d7`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

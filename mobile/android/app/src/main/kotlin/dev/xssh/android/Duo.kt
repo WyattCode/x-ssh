@@ -263,11 +263,17 @@ fun DuoApp(
     fun connect(host: Host) {
         // 明确点主机打开终端:自动拨号,不继承文件页断线留下的「已断开」状态。
         deadFor = deadFor - host.id
-        // 点的是当前这台、而它已经失败(或会话被对端断掉了,右栏还停在旧的 Live):等于重试。
+        // 点的是当前这台、而它已经失败 / 需要确认 / 会话被对端断掉了:等于重试。
+        // 对端断线时 onStatus 会把 gate 清成 null(None),以前只认 gate 非空 —— 这时点主机行
+        // 什么都不发生(抽屉不收、终端还是「已断开」),只能去点轨道上的刷新。
         val g = gate
-        if (g != null && g.first == host.id && termHost?.id == host.id &&
-            ((g.second == DuoStatus.Failed || g.second == DuoStatus.Needs) || (g.second == DuoStatus.Live && !running.containsKey(host.id)))
-        ) {
+        val same = termHost?.id == host.id
+        val retry = same && !running.containsKey(host.id) &&
+            when {
+                g == null -> lastSessions.containsKey(host.id)
+                else -> g.first == host.id && g.second != DuoStatus.Connecting
+            }
+        if (retry) {
             retryNonce++
             gate = host.id to DuoStatus.Connecting
         }

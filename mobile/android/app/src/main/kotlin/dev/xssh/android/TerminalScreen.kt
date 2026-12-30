@@ -598,6 +598,7 @@ fun TerminalScreen(
             tablet,
             duo,
             onFiles,
+            frame = frame,
             // 对端断了:丢掉这条死会话、按原主机重连(会话表里它已经自己摘掉了)。
             onReconnect = {
                 live = null
@@ -626,6 +627,8 @@ private fun TerminalView(
     duo: DuoTerminalChrome?,
     onFiles: (() -> Unit)?,
     onReconnect: () -> Unit,
+    /** 平板右栏的工具栏壳(侧边栏开关 + 主机名):重连撞上确认页时也要包上,否则没有出口。 */
+    frame: @Composable (@Composable () -> Unit) -> Unit = { it() },
     embedded: Boolean = false,
     focused: Boolean = true,
     onFocusRequest: () -> Unit = {},
@@ -685,40 +688,44 @@ private fun TerminalView(
     if (halt != null && halt.jump && jumpHost == null) {
         // 跳板机已经被删了:指纹是它的,确认页上却只能摆目标主机的名字和旧指纹(张冠李戴),
         // 「信任」还会什么都不做。直接说清楚:它没了,要重新选一台。
-        ConnectGate(
-            host = host,
-            failure = stringResource(R.string.term_err_jump_gone),
-            waited = 0,
-            tablet = tablet != null,
-            retry = null,
-            fix = (tablet?.onEdit ?: onEditHost)?.let { edit -> stringResource(R.string.term_fix_pick_jump) to edit },
-            onExit = onExit,
-            inDrawer = duo != null,
-            onEdit = tablet?.onEdit ?: onEditHost,
-        )
+        frame {
+            ConnectGate(
+                host = host,
+                failure = stringResource(R.string.term_err_jump_gone),
+                waited = 0,
+                tablet = tablet != null,
+                retry = null,
+                fix = (tablet?.onEdit ?: onEditHost)?.let { edit -> stringResource(R.string.term_fix_pick_jump) to edit },
+                onExit = onExit,
+                inDrawer = duo != null,
+                onEdit = tablet?.onEdit ?: onEditHost,
+            )
+        }
         return
     }
     if (halt != null) {
         val keyHost = if (halt.jump) jumpHost ?: host else host
-        HostKeyGate(
-            inDrawer = duo != null,
-            host = keyHost,
-            fingerprint = halt.fingerprint,
-            changed = halt.changed,
-            tablet = tablet != null,
-            jumpFor = if (halt.jump) host else null,
-            onTrust = {
-                if (halt.jump && jumpHost == null) {
-                    // 跳板机已经被删了:这把指纹是它的,不能记到目标主机名下。
-                    onExit()
-                } else {
-                    live.clearReconnectHalt()
-                    if (halt.jump && jumpHost != null) onTrustJumpKey(jumpHost, halt.fingerprint)
-                    else onTrustKey(halt.fingerprint)
-                }
-            },
-            onExit = onExit,
-        )
+        frame {
+            HostKeyGate(
+                inDrawer = duo != null,
+                host = keyHost,
+                fingerprint = halt.fingerprint,
+                changed = halt.changed,
+                tablet = tablet != null,
+                jumpFor = if (halt.jump) host else null,
+                onTrust = {
+                    if (halt.jump && jumpHost == null) {
+                        // 跳板机已经被删了:这把指纹是它的,不能记到目标主机名下。
+                        onExit()
+                    } else {
+                        live.clearReconnectHalt()
+                        if (halt.jump && jumpHost != null) onTrustJumpKey(jumpHost, halt.fingerprint)
+                        else onTrustKey(halt.fingerprint)
+                    }
+                },
+                onExit = onExit,
+            )
+        }
         return
     }
     val scope = rememberCoroutineScope()
@@ -891,7 +898,14 @@ private fun TerminalView(
             return@paste
         }
         val text = PasteSanitize.sanitize(raw)
-        if (text.isNotEmpty()) live.paste(text)
+        if (text.isNotEmpty()) {
+            // 粘贴和按键一样用掉粘滞的 Ctrl / Alt(并清掉选区):不然粘完再打一个字就带着
+            // 上次的 Ctrl 发出去了(比如 c → ^C 打断正在跑的程序)。
+            ctrl = false
+            alt = false
+            if (live.hasSelection) live.selectClear()
+            live.paste(text)
+        }
     }
 
     // 选中的文字(鼠标拖选 / 双击选词 / 三击选行 / 手指长按)。选区在核心里,跟着内容滚动,
@@ -981,7 +995,13 @@ private fun TerminalView(
     fun terminalMenu(): List<MenuAction> = buildList {
         if (hasSelection) add(MenuAction(context.getString(R.string.term_menu_copy), shortcut = "Ctrl+Shift+C") { copySelection() })
         add(MenuAction(context.getString(R.string.term_menu_paste), shortcut = "Ctrl+Shift+V") { paste() })
-        add(MenuAction(context.getString(R.string.term_menu_clear), shortcut = "Ctrl+L") { live.sendRaw(byteArrayOf(12)) })
+        add(MenuAction(context.getString(R.string.term_menu_clear), shortcut = "Ctrl+L") {
+            // 和 send / type / 粘贴一样收掉粘滞的 Ctrl / Alt 并清掉选区。
+            ctrl = false
+            alt = false
+            clearSelection()
+            live.sendRaw(byteArrayOf(12))
+        })
         add(MenuAction(context.getString(R.string.term_menu_font_bigger), shortcut = "Ctrl+Shift+=") {
             fontSize = (fontSize + 1f).coerceIn(UiPrefs.FONT_MIN, UiPrefs.FONT_MAX)
         })
@@ -1033,6 +1053,10 @@ private fun TerminalView(
                 }
                 val text = PasteSanitize.sanitize(raw)
                 if (text.isEmpty()) return false
+                // 拖进来的文字同样用掉粘滞的 Ctrl / Alt、清掉选区(和粘贴 / 按键一致)。
+                ctrl = false
+                alt = false
+                clearSelection()
                 live.paste(text)
                 return true
             }
