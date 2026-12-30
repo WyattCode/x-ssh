@@ -80,6 +80,7 @@ struct ForwardsSheet: View {
                 .listRowBackground(card)
                 .swipeActions {
                     Button("Stop", role: .destructive) { model.removeForward(id: f.id) }
+                        .disabled(model.forwardBusy)
                 }
             }
         } header: {
@@ -179,6 +180,9 @@ struct ForwardsSheet: View {
     }
 
     private func submit() {
+        // 键盘上的「完成 / 下一步」不经过禁用状态的 Add 按钮:忙的时候直接忽略,
+        // 否则清掉错误提示、看起来提交了,实际被 model 的忙守卫丢掉。
+        guard !model.forwardBusy else { return }
         switch ForwardForm.makeSpec(mode: mode, localPort: listenPort, remoteHost: targetHost, remotePort: targetPort) {
         case .failure(let error):
             inputError = error
@@ -186,9 +190,13 @@ struct ForwardsSheet: View {
             inputError = nil
             focused = nil
             // 开成了才清空:失败(端口被占 / 服务器拒绝)时留着填的内容,改一个数就能再试。
+            // 只清提交时那一组值:远程转发可能要等几秒,等待期间用户已经在填下一条了,
+            // 迟到的成功回调不能把新输入抹掉。
+            let sentListen = listenPort
+            let sentTarget = targetPort
             model.addForward(spec) {
-                listenPort = ""
-                targetPort = ""
+                if listenPort == sentListen { listenPort = "" }
+                if targetPort == sentTarget { targetPort = "" }
             }
         }
     }

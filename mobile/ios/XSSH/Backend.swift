@@ -51,6 +51,9 @@ final class Backend: @unchecked Sendable {
                  completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let gen = bump()
         queue.async { [self] in
+            // 排队期间用户已经取消 / 又发起了一次连接:别再拨号(原来要等 TCP + 认证 + 开 shell
+            // 全做完才检查,取消掉的连接还会白拨一次)。
+            guard isCurrent(gen) else { return }
             tearDown()
             let term = Term(cols: cols, rows: rows)
             TermTheme.apply(to: term)
@@ -59,6 +62,7 @@ final class Backend: @unchecked Sendable {
             exitStatus = nil
             do {
                 let session = try Session.connect(config: config)
+                guard isCurrent(gen) else { session.disconnect(); return }
                 let shell: Shell
                 do { shell = try session.openShell(cols: cols, rows: rows, term: "xterm-256color") }
                 catch { session.disconnect(); throw error }   // 连上了但开不了 shell:别留下一条没人管的连接
@@ -161,7 +165,10 @@ final class Backend: @unchecked Sendable {
         for event in shell.poll() {
             switch event {
             case .data(let data): term.feed(data: data); dirty = true
-            case .eof, .close, .disconnected: closed = true
+            // EOF 只是半关闭(对端关了写端),通道关闭 / 断开才算结束:原来把 EOF 也当成
+            // 结束,后一拍才到的 exit-status 丢了,连接和转发也提前拆掉。
+            case .eof: break
+            case .close, .disconnected: closed = true
             case .exitStatus(let s): exitStatus = s
             }
         }

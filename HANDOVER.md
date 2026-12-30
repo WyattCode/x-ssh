@@ -1,3 +1,34 @@
+# 会话记录:M3.281(2026-12-30,全面审查项目:iOS 小组件 + Rust FFI 契约审查 + 修复 9 条)
+
+## 审查方式
+
+- 2 个只读审查代理:1) iOS `Backend.swift` / `ForwardsSheet.swift` / `FoldState.swift` / `HostKeyCard.swift` / `ForwardForm.swift` / `BrandMark.swift`;2) Rust FFI `xssh-ffi/src/lib.rs` 及其调用的 core 契约。确认 iOS 5 条(P2 2 / P3 3)+ Rust 4 条(P2 1 / P3 3),修复 9 条(其中 2 条 Rust P3——超时 `tcpip_forward` 遗留远端监听、超时 `Sftp::list` 泄漏目录句柄——需要改核心异步流程,记入已知问题)。
+
+## 改动
+
+### iOS(`Backend.swift` / `ForwardsSheet.swift`)
+- **EOF 被当成整条会话结束**(P2,`Backend.swift`):只 `close` / `disconnected` 置 `closed`,`.eof` 半关闭忽略,继续轮询等 exit-status / close(原来提前拆连接与转发、丢掉退出码)。
+- **添加转发的迟到成功回调清掉新输入**(P2,`ForwardsSheet.swift`):记录提交时的端口,回调里只在当前值仍等于提交值时清空。
+- **左滑 Stop 无视 `forwardBusy`**(P3):加 `.disabled(model.forwardBusy)`。
+- **键盘提交绕过禁用状态的 Add**(P3):`submit()` 开头 `guard !model.forwardBusy`。
+- **排队中被取消的 `connect` 仍会拨号**(P3,`Backend.swift`):队列块开头与 `Session.connect` 之后检查 `isCurrent(gen)`,过期直接断开返回。
+
+### Rust(`xssh-core/src/ssh.rs` / `xssh-ffi/src/lib.rs`)
+- **加密 PKCS#8 / PPK / 其它 cipher 旧 PEM 被当成无效私钥而不是 `KeyEncrypted`**(P2):`parse_private_key` 失败时先做「多余口令 + 未加密钥匙」回退(`decode_secret_key(pem, None)`),再按错误或容器头(`BEGIN ENCRYPTED PRIVATE KEY`、`Proc-Type: 4,ENCRYPTED`、PPK `Encryption: <cipher>`)判定 `KeyEncrypted`。
+- **`GeneratedKey` 的 `Debug` 暴露私钥 PEM**(P3):core 与 FFI 两处改为手写 `Debug`(`pem` 打 `<redacted>`),与 `Auth` / `AuthMethod` 一致。
+
+## 已知问题(记录,未改)
+
+- Rust:超时的 `tcpip_forward` 可能留下服务端远端监听(未发 `cancel_tcpip_forward`);超时的 `Sftp::list` 泄漏服务端目录句柄(需改 `read_dir` 为显式 `opendir/readdir/close` 带守卫)。
+
+## 验证
+
+- Rust:`cargo test --workspace` **78 通过**(live_ssh 7 ignored);`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- iOS:`swiftc -parse Backend.swift ForwardsSheet.swift` 通过。
+- 桌面未改;`git diff --check` 干净;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.280(2026-12-30,全面审查项目:桌面 SettingsDialog + Android HostEditor/ConnectGate/Form 审查 + 修复 20 条)
 
 ## 审查方式

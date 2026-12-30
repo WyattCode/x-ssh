@@ -87,23 +87,65 @@ pub struct KeyInfo {
 pub fn parse_private_key(pem: &str, passphrase: Option<&str>) -> Result<russh::keys::PrivateKey, SshError> {
     let pem = pem.trim();
     let passphrase = passphrase.filter(|p| !p.is_empty());
-    russh::keys::decode_secret_key(pem, passphrase).map_err(|err| {
-        if matches!(err, russh::keys::Error::KeyIsEncrypted) {
-            return SshError::KeyEncrypted;
+    match russh::keys::decode_secret_key(pem, passphrase) {
+        Ok(key) => Ok(key),
+        Err(err) => {
+            if matches!(err, russh::keys::Error::KeyIsEncrypted) {
+                return Err(SshError::KeyEncrypted);
+            }
+            // 给了口令但钥匙其实没加密(未加密 PKCS#8 带多余口令会走解密分支失败):
+            // 不带口令再试一次,能解开就用它。
+            if passphrase.is_some() && let Ok(key) = russh::keys::decode_secret_key(pem, None) {
+                return Ok(key);
+            }
+            // 口令填错时报的是解密 / 校验一类的错误,不是"已加密"。先确认这把钥匙本身带口令,
+            // 带的话就是口令不对 —— 别让用户以为文件格式有问题。
+            // PKCS#8 加密私钥 / PPK / 其它 cipher 的旧 PEM 不报 KeyIsEncrypted,按容器头认。
+            let locked = matches!(russh::keys::decode_secret_key(pem, None), Err(russh::keys::Error::KeyIsEncrypted))
+                || looks_encrypted(pem);
+            if locked { Err(SshError::KeyEncrypted) } else { Err(SshError::Key(err.to_string())) }
         }
-        // 口令填错时报的是解密 / 校验一类的错误,不是"已加密"。先确认这把钥匙本身带口令,
-        // 带的话就是口令不对 —— 别让用户以为文件格式有问题。
-        let locked = passphrase.is_some()
-            && matches!(russh::keys::decode_secret_key(pem, None), Err(russh::keys::Error::KeyIsEncrypted));
-        if locked { SshError::KeyEncrypted } else { SshError::Key(err.to_string()) }
-    })
+    }
+}
+
+/// 加密容器但不是 russh 认得的 `KeyIsEncrypted` 形态(PKCS#8 加密私钥、PuTTY PPK、
+/// 其它 cipher 的旧 PEM):界面要提示「这把私钥有口令」,而不是「格式不对」。
+fn looks_encrypted(pem: &str) -> bool {
+    if pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        return true;
+    }
+    for line in pem.lines().map(str::trim).take(64) {
+        if line.is_empty() {
+            break;
+        }
+        if line.eq_ignore_ascii_case("Proc-Type: 4,ENCRYPTED") {
+            return true;
+        }
+        if let Some(rest) = line.strip_prefix("Encryption:") {
+            let v = rest.trim();
+            if !v.is_empty() && !v.eq_ignore_ascii_case("none") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 在设备上新生成的一把私钥:OpenSSH 格式文本(给了口令就是加密过的)+ 公开信息。
-#[derive(Debug, Clone)]
+/// `Debug` 手写:私钥内容打成 `<redacted>`(和 `Auth` 一样,别让日志 / 崩溃报告带走私钥)。
+#[derive(Clone)]
 pub struct GeneratedKey {
     pub pem: String,
     pub info: KeyInfo,
+}
+
+impl std::fmt::Debug for GeneratedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedKey")
+            .field("pem", &"<redacted>")
+            .field("info", &self.info)
+            .finish()
+    }
 }
 
 /// 生成一把 ed25519 密钥(现在服务器都认、最短、最快)。[comment] 写进公钥末尾,

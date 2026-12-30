@@ -384,11 +384,22 @@ impl Sftp {
 }
 
 /// 在设备上生成的一把新私钥。
-#[derive(Debug, Clone, uniffi::Record)]
+/// `Debug` 手写:私钥内容打成 `<redacted>`(和 `AuthMethod` 一样)。
+/// 注意:UniFFI 生成的 Kotlin / Swift 类型自带 `toString`,**宿主那边也不要把它们记进日志**。
+#[derive(Clone, uniffi::Record)]
 pub struct GeneratedKey {
     /// OpenSSH 格式的私钥文本(宿主加密后保存)。
     pub pem: String,
     pub info: KeyInfo,
+}
+
+impl std::fmt::Debug for GeneratedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratedKey")
+            .field("pem", &"<redacted>")
+            .field("info", &self.info)
+            .finish()
+    }
 }
 
 /// 生成一把 ed25519 密钥。[comment] 写进公钥末尾(在服务器上认出是哪台设备)。
