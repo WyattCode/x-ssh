@@ -1,4 +1,4 @@
-# 会话记录:M3.282(2026-12-30,全面审查项目:Android Files.kt + 桌面 sessions store 余下部分审查 + 修复 7 条)
+# 会话记录:M3.282(2026-12-30,全面审查项目:Android Files.kt + 桌面 sessions store 余下部分审查 + 修复 8 条)
 
 ## 审查方式
 
@@ -24,6 +24,11 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n` / `lint-i18n-mobile`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域、import 逐处核对;`LocalRestoreFocus` 同包可见、`CancellationException` 已导入)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52752496531`(`316e434`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`7ead230..316e434`):确认 1 条并修复 —— 勾选模式里光标行被取消勾选后 `selected` 仍因 `entry.path == cursor` 画成已勾选(行上的勾与 `marked` / 操作集合不一致),改为 `(entry.path == cursor && !selectMode)`;其余复核点(括号配平、`LocalRestoreFocus` 可见性、`paneFocus` 作用域、Kotlin 标签、`toPlain` 类型与字段保留)无缺陷。
 
 ---
 

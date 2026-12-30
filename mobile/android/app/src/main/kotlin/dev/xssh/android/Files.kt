@@ -1221,8 +1221,10 @@ private fun PhoneFiles(
                                 end = endPad,
                                 checkMode = selectMode,
                                 // 双栏:右栏正在显示的那一项要看得出来(和主机页一样)。
-                                // 单栏键盘移动光标时也要看得见选中项(否则回车 / Delete 作用在看不见的一行上)。
-                                selected = (entry.path in marked && (selectMode || twoPane)) || entry.path == cursor,
+                                // 单栏键盘移动光标时也要看得见选中项(否则回车 / Delete 作用在看不见的一行上);
+                                // 但勾选模式里光标行可能被取消勾选(clickRow 置 cursor 并移出 marked),这时不能
+                                // 借 selected 画出勾 —— 行上的勾和 marked 必须一致,否则操作集合与看见的不符。
+                                selected = (entry.path in marked && (selectMode || twoPane)) || (entry.path == cursor && !selectMode),
                                 link = entry.isLink,
                                 accentIcon = entry.isDir,
                                 onClick = {
