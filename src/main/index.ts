@@ -412,8 +412,17 @@ const pendingTargets: string[] = []
 let launchTargetFetchDone = false
 /** The active window's webContents, used to push late-arriving targets. */
 let targetSender: Electron.WebContents | null = null
-/** Pending last-push of external-edit saves started by win.on('closed'); will-quit awaits it. */
-let closingEdits: Promise<void> | null = null
+/** Pending last-pushes of external-edit saves (window close / crash teardown); will-quit awaits them all. */
+const pendingEditFlushes = new Set<Promise<void>>()
+
+/** A remote file name used as a path segment under the staging temp dir. Windows
+ *  gets the full reserved-name / ADS rules; on POSIX a backslash is an ordinary
+ *  character and stays legal (remote names may contain it). */
+function isSafeStagedName(name: unknown): boolean {
+  if (typeof name !== 'string' || !name) return false
+  if (process.platform === 'win32') return isSafeEntryName(name).ok
+  return name !== '.' && name !== '..' && basename(name) === name && !name.includes('\0')
+}
 
 // macOS delivers protocol URLs via open-url, and emits it BEFORE 'ready' on a
 // cold launch — the listener must exist at module scope or that first URL is
@@ -1445,14 +1454,19 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
       const teardown = (): void => {
         if (!manager) return
         for (const id of ids) manager.disconnect(id)
-        manager.cancelAllTransfers()
+        manager.cancelTransfersForSessions(ids)
       }
       if (!stops.length) teardown()
       else {
-        void Promise.race([
+        const flush = Promise.race([
           Promise.all(stops.map((s) => s().catch(() => undefined))),
           new Promise((r) => setTimeout(r, 3000))
-        ]).finally(teardown)
+        ]).then(() => undefined)
+        pendingEditFlushes.add(flush)
+        void flush.finally(() => {
+          pendingEditFlushes.delete(flush)
+          teardown()
+        })
       }
       win.reload()
     }
@@ -1521,18 +1535,35 @@ function createWindow(saved?: SavedBounds, prefs: UiPrefs = {}): void {
       if (targetSender === closedSender) targetSender = null
       if (mainWindow === win) mainWindow = null
     }
-    if (!stops.length) return closeSessions()
+    // Wait for every pending external-edit flush (this window's, or a crashed
+    // renderer's still in flight) before disposing sessions: a save the user
+    // already made must not be cut off by a close or quit.
+    let closing = false
+    const closeOnce = (): void => {
+      if (closing) return
+      closing = true
+      closeSessions()
+    }
+    const finish = (): void => {
+      if (pendingEditFlushes.size) void Promise.all([...pendingEditFlushes]).finally(closeOnce)
+      else closeOnce()
+    }
+    if (!stops.length) return finish()
     // An open external edit may hold bytes the server has not seen. Give each
     // one last push BEFORE the session goes away — disposing first would turn
     // "saved in Notepad++" into a silently dropped save. Bounded: a dead
     // connection must not hang shutdown, and the sweep on next start collects
-    // whatever this leaves behind. will-quit awaits this promise so quitting
+    // whatever this leaves behind. will-quit awaits these promises so quitting
     // does not cut the push off mid-flight.
-    closingEdits = Promise.race([
+    const flush = Promise.race([
       Promise.all(stops.map((s) => s().catch(() => undefined))),
       new Promise((r) => setTimeout(r, 10_000))
     ]).then(() => undefined)
-    void closingEdits.finally(closeSessions)
+    pendingEditFlushes.add(flush)
+    void flush.finally(() => {
+      pendingEditFlushes.delete(flush)
+      finish()
+    })
   })
 }
 
@@ -2971,9 +3002,8 @@ function registerIpc(): void {
     IPC.sftpEditExternal,
     async (_e, sessionId: string, remotePath: string, name: string) => {
       try {
-        // `name` becomes a path segment under the temp dir — use the shared
-        // rules (Windows reserved chars / trailing dot / separators).
-        if (!isSafeEntryName(name).ok) {
+        // `name` becomes a path segment under the temp dir.
+        if (!isSafeStagedName(name)) {
           return { ok: false, error: 'invalid-name' }
         }
         // Refuse a stale setting BEFORE touching the network. The sibling
@@ -3108,9 +3138,8 @@ function registerIpc(): void {
   handle(IPC.sftpOpenWith, async (_e, sessionId: string, path: string, name: string, program?: string) => {
     try {
       const remotePath = path
-      // `name` becomes a path segment under the temp dir — use the shared
-      // rules (Windows reserved chars / trailing dot / separators).
-      if (!isSafeEntryName(name).ok) {
+      // `name` becomes a path segment under the temp dir.
+      if (!isSafeStagedName(name)) {
         return { ok: false, error: 'invalid-name' }
       }
       // Only an editor the user stored in settings may be launched from here;
@@ -3696,12 +3725,12 @@ app.on('will-quit', (e) => {
   if (settingsFlushed) return
   e.preventDefault()
   settingsFlushed = true
-  // A window's external-edit last push (win.on('closed')) may still be in
-  // flight; wait for it too, or quitting silently drops the save. Longer bound
-  // when one is pending (its own cap is 10 s).
-  const pending = closingEdits ?? Promise.resolve()
-  const timeout = new Promise<void>((r) => setTimeout(r, closingEdits ? 10_000 : 3000))
-  void Promise.race([Promise.all([settings.flush(), pending]), timeout]).finally(() => app.quit())
+  // A window's external-edit last push (win.on('closed')) or a crashed
+  // renderer's may still be in flight; wait for them too, or quitting silently
+  // drops the save. Longer bound when one is pending (its own cap is 10 s).
+  const pending = [...pendingEditFlushes]
+  const timeout = new Promise<void>((r) => setTimeout(r, pending.length ? 10_000 : 3000))
+  void Promise.race([Promise.all([settings.flush(), ...pending]), timeout]).finally(() => app.quit())
 })
 
 app.on('window-all-closed', () => {

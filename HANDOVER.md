@@ -1,4 +1,4 @@
-# 会话记录:M3.284(2026-12-30,全面审查项目:桌面 main index.ts 处理器与生命周期 + Android Components/Duo/ConnectGate 审查 + 修复 10 条)
+# 会话记录:M3.284(2026-12-30,全面审查项目:桌面 main index.ts 处理器与生命周期 + Android Components/Duo/ConnectGate 审查 + 修复 15 条)
 
 ## 审查方式
 
@@ -26,6 +26,18 @@
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **129 文件 1175 通过 | 2 skip**;`lint-i18n`、`lint-i18n-main`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(`onDelete` 签名、调用点、返回类型、`persist` 返回 Boolean)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52769769170`(`0ff4074`)成功。
+
+## 复核结果
+
+- 独立差异复核(只读代理,`3511e5a..0ff4074`):确认 5 条并全部修复 ——
+  - 崩溃重建时 `cancelAllTransfers()` 会连 reload 后新渲染进程刚开的传输一起取消;改为 `cancelTransfersForSessions(ids)`(只取消崩溃时那些 session 的任务)。
+  - `settings-write-failed` 没有 `MAIN_ERROR_KEYS` 行,`mainErrorText` 对未知 kebab 码原样透传,toast 会显示字面码;加 `'settings-write-failed': 'set.gen.writeFail'`。
+  - `closingEdits` 单槽:macOS 上先后关两个窗口时前一个的 flush 被覆盖、退出只等后一个;改为 `pendingEditFlushes` 集合,`will-quit` 等全部。
+  - 崩溃路径的编辑 flush 未进 `pendingEditFlushes`:若随后窗口关闭 / 退出,`closed` 见 `stops` 为空立即 `disposeAll`,截断崩溃前的最后推送;崩溃路径 flush 也登记进集合,`closed` 等全部挂起 flush 后再释放会话。
+  - `isSafeEntryName` 在所有平台拒绝 `\`,把 POSIX 远端合法(含反斜杠)的文件名也挡了;改为 `isSafeStagedName`:Windows 用完整规则,POSIX 只查空 / `.` / `..` / 分隔符 / NUL。
+- 其余复核点(`open-url` 模块顶层注册无 TDZ、`will-quit` 重入、`disconnect` 对复用主连接、`editCleanups` 清空时机、`scheduleAutoBackup` 重清、`keyFail`、权限处理器、`startWatchSync` 钳制、Android `onDelete` 签名)无缺陷。
+- 复核后验证:桌面 `tsc`(node)/ `vue-tsc` 通过 + vitest **129 文件 1175 通过 | 2 skip**;`git diff --check` 干净。
 
 ---
 

@@ -214,9 +214,13 @@ export class SshManager {
   sessionIds(): string[] {
     return [...this.sessions.keys()]
   }
-  /** Cancels every live transfer job (renderer crash / window teardown). */
-  cancelAllTransfers(): void {
-    for (const id of [...this.jobSession.keys()]) this.cancelTransfer(id)
+  /** Cancels live transfer jobs belonging to the given sessions only (a reloaded
+   *  renderer's fresh jobs must survive a crashed renderer's teardown). */
+  cancelTransfersForSessions(sessionIds: Iterable<string>): void {
+    const ids = new Set(sessionIds)
+    for (const [jobId, sessionId] of [...this.jobSession]) {
+      if (ids.has(sessionId)) this.cancelTransfer(jobId)
+    }
   }
 
   constructor(

@@ -59,6 +59,8 @@ export const MAIN_ERROR_KEYS: Record<string, string> = {
   'secrets-unavailable': 'err.secretsUnavailable',
   'known-hosts-unreadable': 'err.knownHostsUnreadable',
   'local-path-denied': 'err.localPathDenied',
+  // settings.json write refused/failed (settings:set, theme:set)
+  'settings-write-failed': 'set.gen.writeFail',
 
   // in-app update checks (stable codes from src/main/updater.ts classifyUpdateError;
   // raw exception text stays in the main-process log and never reaches the UI)
