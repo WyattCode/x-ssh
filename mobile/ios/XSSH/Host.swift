@@ -177,9 +177,15 @@ final class HostStore {
             Keychain.remove(id)
         }
         var next = hosts
+        let old = hosts.first(where: { $0.id == host.id })
         if let i = next.firstIndex(where: { $0.id == host.id }) { next[i] = host } else { next.append(host) }
         guard persist("hosts.json", next) else { restoreKeychain(); return false }
         hosts = next
+        // 改了地址 / 端口:旧目标上的信任记录若没有别的主机还在用,一起清掉 —— 否则
+        // 之后新加同一 address:port 的主机会静默继承旧指纹。
+        if let old, Self.knownKeyName(old) != Self.knownKeyName(host) {
+            pruneKnownKeys(removing: old, remaining: next)
+        }
         return true
     }
 
@@ -190,7 +196,20 @@ final class HostStore {
         hosts = next
         let id = host.id.uuidString
         Keychain.remove(id); Keychain.remove(Self.keyAccount(id)); Keychain.remove(Self.passphraseAccount(id))
+        // 删掉主机后它信任过的主机密钥也一并清掉:否则之后新加同一 address:port 的主机
+        // 会直接静默信任旧指纹(重装的服务器只报「密钥变了」,而不是首连确认)。
+        pruneKnownKeys(removing: host, remaining: next)
         return true
+    }
+
+    /// 清掉 `host` 的 address:port 上的信任记录,前提是没有其他现存主机还指向同一个目标。
+    private func pruneKnownKeys(removing host: Host, remaining: [Host]) {
+        let name = Self.knownKeyName(host)
+        guard known[name] != nil else { return }
+        if remaining.contains(where: { Self.knownKeyName($0) == name }) { return }
+        var next = known
+        next.removeValue(forKey: name)
+        if persist("known_hosts.json", next) { known = next }
     }
 
     func touch(_ host: Host) {

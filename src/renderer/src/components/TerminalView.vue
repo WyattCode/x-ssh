@@ -663,17 +663,21 @@ function fitDeferred(): void {
 function writeWithPendingFit(data: string, after?: () => void): void {
   if (!term) return
   doFit(false)
+  let syncDone = false
   try {
     const core = (term as unknown as { _core?: { writeSync?: (d: string) => void } })._core
     if (core?.writeSync) {
       // writeSync parses directly and never fires onWriteParsed — sync here too.
       core.writeSync(data)
       syncProgramOwnership()
-      after?.()
+      syncDone = true
     } else term.write(data, after)
   } catch {
-    term.write(data, after)
+    if (!syncDone) term.write(data, after)
   }
+  // Outside the try: a throw from `after` must not fall into the catch and
+  // write the same payload a second time.
+  if (syncDone) after?.()
   paintNow()
 }
 
@@ -1064,17 +1068,19 @@ onMounted(() => {
     if (payload.sessionId !== props.sessionId) return
     const t = term
     if (!t) return
-    // 「跟随输出:关」:xterm 自己在「贴底且不是用户滚动状态」时会跟着新行滚
-    // (ydisp = ybase),只跳过 scrollToBottom 并不够 —— 写完把视口钉回写之前那一行
-    // (往上的 scrollToLine 顺带把 xterm 置成用户滚动状态,后面的输出就不跟了)。
-    const pin = !followOutput.value && !scrolledUp.value ? t.buffer.active.viewportY : null
+    // Runs after the payload has been parsed (so a deferred fit has already
+    // reflowed the buffer — a viewport line captured before it would be stale).
     const after = (): void => {
       if (term !== t) return
-      if (pin !== null) {
-        if (!followOutput.value) t.scrollToLine(Math.min(pin, t.buffer.active.baseY))
-      } else if (followOutput.value && !scrolledUp.value) {
-        t.scrollToBottom()
+      if (followOutput.value) {
+        if (!scrolledUp.value) t.scrollToBottom()
+        return
       }
+      // 「跟随输出:关」:xterm 在「贴底且不是用户滚动状态」时会自己跟着新行滚
+      // (缓冲满时 ybase 不再增长,按行号回钉的差值是 0,一样拦不住)。要真的停住,
+      // 只能让它离开跟随状态:贴底时往上一行(scrollLines(-1) 置 isUserScrolling)。
+      const b = t.buffer.active
+      if (b.viewportY >= b.baseY) t.scrollLines(-1)
     }
     if (pendingFit) writeWithPendingFit(payload.data, after)
     else t.write(payload.data, after)

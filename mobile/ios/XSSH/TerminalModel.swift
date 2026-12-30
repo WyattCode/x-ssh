@@ -423,6 +423,15 @@ final class TerminalModel: Identifiable {
         backend.send(Data(out))
     }
 
+    /// 硬件 Option+键:固定 ESC + 原字符(清掉粘滞的 Ctrl / Alt,不再叠加)。
+    func sendMeta(_ text: String) {
+        userActive = true
+        resetAltScroll()
+        ctrlArmed = false
+        altArmed = false
+        backend.send(Data([0x1B] + Array(text.utf8)))
+    }
+
     /// Ctrl+字母 / 符号 → 控制字符;不适用就返回 nil(原样发)。
     static func control(_ scalar: Unicode.Scalar) -> [UInt8]? {
         switch scalar.value {
@@ -447,7 +456,17 @@ final class TerminalModel: Identifiable {
         let app = backend.currentTerm.inputModes().appCursor
         let csi = "\u{1B}["
         let ss3 = "\u{1B}O"
-        let cursorKey: (String) -> String = { (app ? ss3 : csi) + $0 }
+        // 粘滞的 Ctrl / Alt 对方向键等是 xterm 的修饰参数(CSI 1;mX / CSI n;m~),
+        // 不是给序列前面再贴一个 ESC(Alt + ↑ 原来发出 ESC ESC [ A,程序认不出来)。
+        let mods = (ctrlArmed ? 4 : 0) | (altArmed ? 2 : 0)
+        ctrlArmed = false
+        altArmed = false
+        let cursorKey: (String) -> String = { final in
+            mods == 0 ? (app ? ss3 : csi) + final : csi + "1;\(mods + 1)" + final
+        }
+        let tilde: (String) -> String = { num in
+            mods == 0 ? csi + num + "~" : csi + num + ";\(mods + 1)~"
+        }
         let seq: String
         switch key {
         case .esc: seq = "\u{1B}"
@@ -459,20 +478,20 @@ final class TerminalModel: Identifiable {
         case .left: seq = cursorKey("D")
         case .home: seq = cursorKey("H")
         case .end: seq = cursorKey("F")
-        case .pageUp: seq = csi + "5~"
-        case .pageDown: seq = csi + "6~"
+        case .pageUp: seq = tilde("5")
+        case .pageDown: seq = tilde("6")
         case .function(let n):
             switch n {
-            case 1...4: seq = ss3 + ["P", "Q", "R", "S"][n - 1]
-            case 5: seq = csi + "15~"
-            case 6...8: seq = csi + "\(n + 11)~"
-            case 9, 10: seq = csi + "\(n + 11)~"
-            case 11, 12: seq = csi + "\(n + 12)~"
+            case 1...4:
+                let finals = ["P", "Q", "R", "S"][n - 1]
+                seq = mods == 0 ? ss3 + finals : csi + "1;\(mods + 1)" + finals
+            case 5: seq = tilde("15")
+            case 6...8: seq = tilde("\(n + 11)")
+            case 9, 10: seq = tilde("\(n + 11)")
+            case 11, 12: seq = tilde("\(n + 12)")
             default: return
             }
         }
-        // Ctrl 只对可打印字符有意义:按过方向键等就取消待用状态。
-        ctrlArmed = false
         emit(Array(seq.utf8))
     }
 

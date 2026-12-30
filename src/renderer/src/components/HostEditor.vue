@@ -717,7 +717,7 @@ async function save(): Promise<void> {
   if (dropped) toast(t('host.fwDropped', { n: dropped }), 'error')
   const host: Host = {
     id: form.id,
-    label: form.label.trim() || `${form.username}@${form.host}`,
+    label: form.label.trim() || `${form.username.trim()}@${form.host.trim()}`,
     host: form.host.trim(),
     port: Number(form.port) || 22,
     username: form.username.trim(),

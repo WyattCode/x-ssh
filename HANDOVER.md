@@ -1,3 +1,24 @@
+# 会话记录:M3.277(2026-12-30,全面审查项目:iOS HostsView/KeyCapture 审查 + 修复 5 条)
+
+## 审查方式
+
+- 1 个只读审查代理:iOS `HostsView.swift` / `KeyCapture.swift` / `Host.swift`(主机列表、编辑校验、私钥粘贴/导入、硬件键盘与快捷键面板)。确认 5 条(P2 3 / P3 2),全部修复。
+
+## 改动(`mobile/ios/XSSH`)
+
+- **删除主机 / 改地址后 `known_hosts` 残留信任记录**(P2,`Host.swift`):`HostStore.delete` 与 `save` 改地址端口时调用 `pruneKnownKeys` —— 没有其他现存主机还指向同一 `address:port` 才删;之后新加同目标主机会重新走首连确认。
+- **快捷键面板长按的连发任务在手势被取消后不停**(P2,`KeyCapture.swift` `KeyCap`):SwiftUI 取消手势不走 `onEnded`。改用 `@GestureState`(`updating`) + `onChange` 驱动按下 / 松开,取消时状态复位即停连发;`onDisappear` 同样收尾。
+- **硬件 Option 与带修饰的方向键/功能键字节错误**(P2,`KeyCapture.swift` / `TerminalModel.swift`):注册 `.alternate` 字母 / 符号命令,`sendMeta` 固定发 `ESC` + 原字符(不再被系统组合成 `∫`);`press(_:)` 把粘滞 Ctrl / Alt 编码成 xterm 修饰参数 `CSI 1;mX` / `CSI n;m~`(原来 `Alt+↑` 发成 `ESC ESC [ A`),并同时收掉两个标志。
+- **粘贴 / 导入新密钥时旧 `keyInfo` 未作废**(P3,`HostsView.swift`):两处改 `refreshKeyInfo(clear: true)`;粘贴 / 导入失败时 `keyProblem` 在 `keyInfo` 非空时也显示出来。
+- **地址里带端口时非法手打端口被放行并悄悄覆盖**(P3,`HostsView.swift`):`canSave` 拒绝非空但非法的 `portText`;`applyTarget` 不再用地址里的端口覆盖非法输入(脚注错误保留)。
+
+## 验证
+
+- iOS:`swiftc -parse` 四个改动文件通过;`git diff --check` 干净。
+- 未改 Rust / Android / 桌面;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+
+---
+
 # 会话记录:M3.276(2026-12-30,全面审查项目:桌面终端/主机编辑三审 + Android 终端/主活动三审 + 修复 19 条)
 
 ## 审查方式
@@ -30,11 +51,18 @@
 - **平板重连确认页没有工具栏**(P3):`TerminalView` 收 `frame` 参数,「密钥变了 / 跳板机没了」两处早返回包进 `frame { … }`。
 - **快捷键面板在手机上宣传平板专属键**(P3):`onProvideKeyboardShortcuts` 按 `detectChrome(this) == Chrome.Tablet` 过滤 Ctrl+Shift+E/S/W/O、Ctrl+Tab。
 
+## 复核后补修(差异复核 3 条,`12318bd` 之上)
+
+- **延迟 fit 后 `pin` 失效 / 缓冲满时按行号回钉是空操作**(`TerminalView.vue`):「跟随输出:关」改为在写入完成回调里判断 —— 开着跟随且未上滚才 `scrollToBottom()`;关着跟随时若仍贴底(`viewportY >= baseY`,缓冲满时 ybase 不增长,差值回钉是 0)就 `scrollLines(-1)` 让 xterm 离开跟随状态。不再在 fit 之前抓行号。
+- **`writeWithPendingFit` 的 `after` 若抛错会重写一遍数据**(`TerminalView.vue`):`after` 移到 try/catch 之外,只有同步写成功才调用。
+- **默认标签用未 trim 的用户名 / 地址**(`HostEditor.vue`):改为 trim 后的值,和保存字段一致。
+
 ## 验证
 
 - 桌面:`tsc`(node)/ `vue-tsc` 通过;完整 vitest **1175 通过 | 2 skip**;`lint-i18n`、`check-esm-imports`、`git diff --check` 通过。
 - Android:本机无 SDK / kotlinc,静态复核(签名、调用点、作用域逐处核对)。
 - 未改 Rust / iOS;未发版、未改 Release;`v0.8.19` 仍为 Latest。
+- `main` CI `52644275938`(`12318bd`)成功:test-build / rust-core / release 成功,release-mac 按设计 skipped。
 
 ---
 

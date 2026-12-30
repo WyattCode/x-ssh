@@ -233,6 +233,9 @@ struct KeyCapture: UIViewRepresentable {
             add("\t", .shift)
             for f in functionKeys { add(f) }
             for ch in "abcdefghijklmnopqrstuvwxyz[]\\ " { add(String(ch), .control) }
+            // Option+字母 / 符号:系统会把它们组合成别的字符(⌥b → ∫)从 insertText 进来,
+            // 这里显式接住,按 xterm 的 Meta 约定发 ESC + 原字符。
+            for ch in "abcdefghijklmnopqrstuvwxyz[]\\" { add(String(ch), .alternate) }
             return list
         }()
 
@@ -246,6 +249,10 @@ struct KeyCapture: UIViewRepresentable {
                     if let scalar = input.unicodeScalars.first, let bytes = TerminalModel.control(scalar) {
                         model.sendRaw(bytes)
                     }
+                    return
+                }
+                if command.modifierFlags.contains(.alternate) {
+                    model.sendMeta(input)
                     return
                 }
                 if let n = Self.functionKeys.firstIndex(of: input) { model.press(.function(n + 1)); return }
@@ -385,7 +392,31 @@ private struct KeyCap: View {
 
     @State private var pressed = false
     @State private var repeating: Task<Void, Never>?
+    /// @GestureState resets to false when the gesture is cancelled as well as
+    /// when it ends — the only signal SwiftUI gives for a cancelled DragGesture
+    /// (onEnded is skipped on cancellation, which used to leave the repeat task
+    /// firing forever).
+    @GestureState private var pressing = false
     private static let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    private func beginPress() {
+        guard !pressed else { return }
+        pressed = true
+        fire()
+        if repeats {
+            repeating?.cancel()
+            repeating = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(400))
+                while !Task.isCancelled { fire(); try? await Task.sleep(for: .milliseconds(80)) }
+            }
+        }
+    }
+
+    private func endPress() {
+        pressed = false
+        repeating?.cancel()
+        repeating = nil
+    }
 
     var body: some View {
         content
@@ -395,23 +426,16 @@ private struct KeyCap: View {
             .background(Capsule().fill(fill))
             .contentShape(Capsule())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !pressed else { return }
-                    pressed = true
-                    fire()
-                    if repeats {
-                        repeating = Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(400))
-                            while !Task.isCancelled { fire(); try? await Task.sleep(for: .milliseconds(80)) }
-                        }
-                    }
-                }
-                .onEnded { _ in pressed = false; repeating?.cancel(); repeating = nil })
+                .updating($pressing) { _, state, _ in state = true }
+                .onEnded { _ in endPress() })
+            .onChange(of: pressing) { _, down in
+                if down { beginPress() } else { endPress() }
+            }
             // The panel can be torn down mid-press (connection leaves .connected,
             // the key row is toggled off, layout swap): SwiftUI drops the gesture
             // without onEnded, and the repeat task would fire forever (and retain
             // the model through `action`).
-            .onDisappear { repeating?.cancel(); repeating = nil; pressed = false }
+            .onDisappear { endPress() }
             .accessibilityElement()
             .accessibilityLabel(label)
             .accessibilityAddTraits(.isButton)

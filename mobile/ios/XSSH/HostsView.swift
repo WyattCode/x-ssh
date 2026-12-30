@@ -665,6 +665,9 @@ struct HostEditor: View {
 
     private var port: Int? { Int(portText).flatMap { Host.portRange.contains($0) ? $0 : nil } }
     private var canSave: Bool {
+        // 手打的端口不合法就不能保存:地址里带着端口时 normalized() 会用地址里的端口
+        // 盖掉它,以前这时校验反而放行、保存把用户的输入悄悄改掉。
+        if !portText.trimmingCharacters(in: .whitespaces).isEmpty, port == nil { return false }
         var h = host
         h.port = port ?? 0
         guard h.normalized().isValid else { return false }
@@ -798,6 +801,10 @@ struct HostEditor: View {
                     Task { try? await Task.sleep(for: .seconds(2)); copied = false }
                 }
                 .fullWidthSeparator()
+                // 粘贴 / 导入失败时旧密钥还在,keyProblem 不能因为 keyInfo 非空就被藏起来。
+                if let problem = keyProblem {
+                    Text(verbatim: problem).font(.footnote).foregroundStyle(Color.red)
+                }
             } else {
                 Text(keyProblem ?? String(localized: "No key yet. Generate one, or import an existing private key."))
                     .font(.footnote).foregroundStyle(keyProblem == nil ? Color.secondary : Color.red)
@@ -899,7 +906,8 @@ struct HostEditor: View {
             return
         }
         credentials.privateKey = text
-        refreshKeyInfo()
+        // 换了一把密钥:先把旧 keyInfo 作废,别让防抖 / 后台解析窗口里还能拿旧结论保存。
+        refreshKeyInfo(clear: true)
     }
 
     private func importKey(from result: Result<URL, Error>) {
@@ -917,7 +925,7 @@ struct HostEditor: View {
                 return
             }
             credentials.privateKey = text
-            refreshKeyInfo()
+            refreshKeyInfo(clear: true)
         }
     }
 
@@ -933,7 +941,8 @@ struct HostEditor: View {
         // `host:2222` then editing Port to 2200 used to snap back to 2222).
         // When the address supplies the port, keep `host.port` in step so the next
         // pasted `host:port` is not mistaken for a user-typed port.
-        if !typedChanged {
+        // 手打的端口不合法时保留它(脚注正在报错),别用地址里的端口盖掉用户的输入。
+        if !typedChanged && (portText.isEmpty || port != nil) {
             portText = String(n.port)
             host.port = n.port
         }
