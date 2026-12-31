@@ -1,3 +1,11 @@
+# 发版记录:v0.8.20(2026-12-31)
+
+- 提交 `425db35` `chore: release 0.8.20`(`package.json` / `package-lock.json` → 0.8.20;`CHANGELOG.md` `## [Unreleased]` → `## [0.8.20] - 2026-12-31`,汇总 M3.261–M3.291 全部修复);标注标签 `v0.8.20` 已推送。
+- tag CI `52905462837` 成功(test-build / rust-core / release / release-mac);main CI `52905458599` 成功。
+- GitHub Release `v0.8.20` 已发布且为 Latest(draft=false / pre=false):Windows `X-SSH-Setup-0.8.20.exe` + blockmap + `latest.yml`;macOS `X-SSH-0.8.20-arm64.dmg` / `X-SSH-0.8.20-arm64-mac.zip` + blockmap + `latest-mac.yml` + `SHA256SUMS-macos.txt`。
+
+---
+
 # 会话记录:M3.291(2026-12-31,全面审查项目:Android 余下模块 + iOS KeyCapture/TerminalModel/TerminalScreen 余下部分审查 + 修复 6 条)
 
 ## 审查方式
